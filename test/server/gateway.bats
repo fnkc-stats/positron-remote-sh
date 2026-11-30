@@ -52,6 +52,7 @@ ISO='^"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z"$'
 }
 
 @test "unknown request word, or a request without its file: code unknown-command" {
+  rm -f -- "$GW/requests/list.sh"
   for cmd in 'agent' 'agent frobnicate' 'agent list' 'agent PING' 'agent ../ping' 'agent request'; do
     run --separate-stderr gateway "$cmd"
     assert_status 1
