@@ -348,9 +348,9 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
 
 | Behaviour | Status | Source | Task | Done |
 | --- | --- | --- | --- | --- |
-| `remove-check` report via the unchanged `REMOVAL_SCRIPT` in a `read` helper container | kept | `removal-inspection.ts` | R17 | todo |
-| Fingerprint, recomputed under the project lock by `remove` | changed: sha256 of a canonical `jq -S` document (opaque 64 hex to the client, as before) | `agent.ts` `inspectRemoval`, `remove` | R17 | todo |
-| Refuse restored-archive volumes, running projects, recovery containers; delete without `-f` | kept | `agent.ts` `refuseRestored`, `remove` | R17 | todo |
+| `remove-check` report via the unchanged `REMOVAL_SCRIPT` in a `read` helper container | kept | `removal-inspection.ts` | R17 | done (R17, `server/lib/removal.sh`, `server/requests/remove-check.sh`): the script byte for byte (a test pins its hash), `parseRemovalOutput`, `outsideProject` and `writableContent` in jq and bash; without a container the newest trusted environment image reads the volumes; capability `content-removal-v1` |
+| Fingerprint, recomputed under the project lock by `remove` | changed: sha256 of a canonical `jq -S` document (opaque 64 hex to the client, as before) | `agent.ts` `inspectRemoval`, `remove` | R17 | done (R17): the RemovalCheck without sizes and `holds`, plus the volumes' content hash, the writable layer's hash and the container's image ID; `remove` deletes the container and network by their inspected IDs |
+| Refuse restored-archive volumes, running projects, recovery containers; delete without `-f` | kept; changed: an object under one of the project's names (recovery container, volume, network) that is not the user's is refused, not ignored; the legacy `<container>-previous` is not looked for (clean start) | `agent.ts` `refuseRestored`, `remove` | R17 | done (R17) |
 | Offboarding check before revocation, `--lose-work` | kept | `offboard.ts`, `cli.ts` | R19 | todo |
 
 ### Admin and install
