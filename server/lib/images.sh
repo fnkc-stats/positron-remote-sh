@@ -1,8 +1,7 @@
-# shellcheck shell=bash disable=SC2034 # IMAGE_* and RECORD_* are read by the callers
+# shellcheck shell=bash disable=SC2034 # IMAGE_*, ENV_* and RECORD_* are read by the callers
 # images.sh: environment images on this host, by digest pin and verified image ID (docs/spec.md «Images», «Names»;
 # ported from positron-remote src/host-image.ts, src/image-store.ts imageOnHost, loadedRecord, recordExistingImage,
-# src/validate.ts checkImage, src/oci.ts uploadedTag, src/agent.ts pinsOf, images). The start's image resolution on
-# top of image_on_host (agent.ts environment, imageId, untagStray, pullImages) is not here yet.
+# src/validate.ts checkImage, src/oci.ts uploadedTag, src/agent.ts pinsOf, images, environment, imageId, untagStray).
 #
 #   source "$FNKC_LIB/config.sh"; config_require ...   first: the CFG_* settings are read from there
 #   source "$FNKC_LIB/images.sh"                       sets FNKC_LOCK_DIR from lockDir unless it is set, sources
@@ -22,6 +21,8 @@
 #   images_pins_of                    stdin: one image inspect object; stdout: its pins in allowedImages, one a line
 #   images_list_json <user>           the `images` request's HostImage[]
 #   images_provenance_verified <image>   hook for R16, see below
+#   images_environment <image> [running-id]
+#                                     the start's image (environment): sets ENV_ID and ENV_TRUSTED, see below
 #
 # image_on_host sets (from imageOnHost):
 #   IMAGE_STATE     ready | absent | unrecorded | invalid | moved
@@ -36,6 +37,22 @@
 # Functions that report a refusal through variables return 0: a caller's `||` or `if` would turn errexit off inside
 # them (CLAUDE.md «Bash rules»). Call image_on_host and images_record_existing as plain commands, never in "$(...)"
 # (their variables would be lost) and never as a condition.
+#
+# images_environment (agent.ts environment, imageId) sets:
+#   ENV_ID          the immutable image ID to run, or empty when the host has no usable image: the start then answers
+#                   image-missing and the client sends the image
+#   ENV_TRUSTED     true for a ready image (image_on_host); false only for an upload tag without a record that names
+#                   exactly <running-id>, the image ID of the project's running container: it serves only to reconnect
+#                   to that container as it is and to read its checkout, never to create, replace or start one
+# A missing image is pulled (docker pull <repository>@<digest>) only with pullImages, under the image-store lock, and
+# checked again under that lock first (another start may have pulled or an upload loaded it meanwhile); a failed pull
+# is a warning and leaves ENV_ID empty. A moved tag, a damaged record, or an unrecorded tag naming another image is
+# never used (a warning). When the upload tag names another image than the pulled one in use (IMAGE_STRAY_ID), the tag
+# is removed with a warning; while a container still uses that image Docker refuses, which is only noted (info), so
+# it does not warn on every start; any other failure to remove it warns. IMAGE_STATE and the other IMAGE_* variables
+# are those of the last check, so a caller can tell an absent image (IMAGE_STATE=absent) from an untrusted tag.
+# Like image_on_host, call it as a plain command; it returns 0 and dies only on what image_on_host dies on, an invalid
+# <running-id>, or a busy image-store lock.
 #
 # IMAGES_RUN_AS: a command prefix (array) the record is written with; admin commands running as root set it to the
 # gateway account (setpriv), so a link placed in that account's folder is never followed as root. Empty: as this
@@ -63,6 +80,7 @@ readonly IMAGES_INSPECT_CHUNK=200
 declare -a IMAGES_RUN_AS=()
 IMAGE_STATE='' IMAGE_ID='' IMAGE_TAG='' IMAGE_RECORDED='' IMAGE_STRAY_ID=''
 IMAGE_PROVENANCE_OK=false
+ENV_ID='' ENV_TRUSTED=false
 RECORD_STATE='' RECORD_ERROR='' RECORD_CONTAINERS=''
 
 # pinsOf on one inspect object: the digests it was pulled by and the upload tags it carries, both only in the
@@ -392,4 +410,86 @@ images_record_existing() {
   images_record_loaded "$image" "$IMAGE_ID"
   RECORD_STATE=recorded
   RECORD_CONTAINERS="$(jq -r '.proof | join(", ")' <<<"$found")"
+}
+
+# A pull may take long on a slow registry; the image-store lock is waited for as long as a pull and a load take
+# (agent.ts environment: 20 and 35 minutes).
+readonly IMAGES_PULL_TIMEOUT=1200 IMAGES_STORE_LOCK_TIMEOUT=2100
+
+# _images_untag_stray <image>: untagStray for IMAGE_TAG naming IMAGE_STRAY_ID, not the pulled image in use.
+_images_untag_stray() {
+  local image="$1" tag="$IMAGE_TAG" stray="$IMAGE_STRAY_ID" what why nl=$'\n'
+  what="$tag names $stray, not the image Docker pulled for $image, which is used"
+  docker_capture -- image rm --no-prune -- "$tag"
+  if ((DOCKER_STATUS == 0)); then
+    log warning "$what; the stray tag was removed"
+    return 0
+  fi
+  why="$(_docker_why)"
+  docker_capture -- ps -aq --no-trunc --filter "ancestor=$stray"
+  if ((DOCKER_STATUS == 0)) && [[ -n "${DOCKER_OUT//[[:space:]]/}" ]]; then
+    log info "$what; the stray tag stays while a container uses that image, and is removed on a later start"
+    return 0
+  fi
+  log warning "$what; could not remove the stray tag (${why##*"$nl"})"
+}
+
+# _images_env_id <image> <warn|quiet> [running-id]: imageId; sets ENV_ID and ENV_TRUSTED (ENV_ID empty: none usable).
+_images_env_id() {
+  local image="$1" warn="$2" running="${3-}" why
+  ENV_ID='' ENV_TRUSTED=false
+  image_on_host "$image"
+  if [[ "$IMAGE_STATE" == ready ]]; then
+    # In an if body, not after ||, so errexit stays on inside.
+    if [[ -n "$IMAGE_STRAY_ID" ]]; then _images_untag_stray "$image"; fi
+    ENV_ID="$IMAGE_ID" ENV_TRUSTED=true
+    return 0
+  fi
+  if [[ "$IMAGE_STATE" == unrecorded && -n "$running" && "$IMAGE_ID" == "$running" ]]; then
+    if [[ "$warn" == warn ]]; then
+      log warning "$IMAGE_TAG on this host has no record of its upload; the running project keeps it until it stops," \
+        "then the image will be sent from your computer again"
+    fi
+    ENV_ID="$IMAGE_ID"
+    return 0
+  fi
+  [[ "$warn" == warn && "$IMAGE_STATE" != absent ]] || return 0
+  case "$IMAGE_STATE" in
+    moved) why='names another image than was uploaded' ;;
+    invalid) why='has a damaged record of its upload' ;;
+    *) why='has no record of its upload' ;;
+  esac
+  log warning "$IMAGE_TAG on this host $why; it is not used, and the image will be sent from your computer again"
+}
+
+# _images_env_pull <image>: under the image-store lock, check again, then pull by digest and check once more.
+_images_env_pull() {
+  local image="$1" pin why nl=$'\n'
+  is_lock_held image-store || die "_images_env_pull: hold the image-store lock"
+  _images_env_id "$image" quiet
+  [[ -z "$ENV_ID" ]] || return 0
+  pin="$(images_pin "$image")"
+  log info "Pulling immutable environment $pin"
+  docker_capture -t "$IMAGES_PULL_TIMEOUT" -- pull -q -- "$pin"
+  if ((DOCKER_STATUS == 0)); then
+    _images_env_id "$image" quiet
+    [[ -z "$ENV_ID" ]] || return 0
+    why='Docker does not show it by its digest'
+  else
+    why="$(_docker_why)"
+    why="${why##*"$nl"}"
+  fi
+  log warning "could not pull $pin ($why); it will be sent from your computer"
+}
+
+images_environment() {
+  local image="${1-}" running="${2-}"
+  ENV_ID='' ENV_TRUSTED=false
+  images_check "$image"
+  if [[ -n "$running" ]]; then
+    is_match "$IMAGES_ID_RE" "$running" 71 || die "images_environment: invalid running image ID"
+  fi
+  _images_env_id "$image" warn "$running"
+  [[ -z "$ENV_ID" && "$CFG_PULL_IMAGES" == true ]] || return 0
+  with_lock image-store "$IMAGES_STORE_LOCK_TIMEOUT" -- _images_env_pull "$image"
 }
