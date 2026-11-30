@@ -307,7 +307,7 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
 | Key recheck on every request and during `connect` | kept | `agent.ts` `authorized`, `connectProject` | R3, R7 | done (#8) per request; `connect` done (R7): a key gone or changed ends the stream with an error on stderr |
 | `connect` to the container's sshd | changed: `docker exec -i --user root -- <container ID> /usr/sbin/sshd -i` (confirmed by R7 against a real environment image under the hardening flags, `test/integration/connect.sh`); no published port | `agent.ts` `connectProject` | R7 | done (R7) |
 | `list` with memory and idle fields (`/run/fnkc-idle`) | kept | `agent.ts` `list`, `idleState` | R8 | todo |
-| Container scripts (entrypoint, idle watch, `fnkc-projects`, R profile, snapshot, environment) | kept, Bash rules | `ctl/container/*` | R9 | todo |
+| Container scripts (entrypoint, idle watch, `fnkc-projects`, R profile, snapshot, environment) | kept, Bash rules | `ctl/container/*` | R9 | done (#13): env values checked against the gateway patterns; autosave still in Positron's node (image has no jq) |
 | Create with hardening: capabilities `AUDIT_WRITE CHOWN DAC_OVERRIDE FOWNER KILL NET_BIND_SERVICE SETGID SETUID SYS_CHROOT` only, limits, own network, log rotation 10m×3, `--restart no`, read-only Positron server, extensions helper with `ext-owner-seccomp.json` | kept | `agent.ts` `createArgs`, `docker.ts`, `positron-server.ts`, `ctl/server/ext-owner-seccomp.json` | R10 | todo |
 | Admission: `quota`, `capacity` under lock `host` | kept | `capacity.ts` | R10 | todo |
 | Removal of the legacy `-ext` volume | dropped: clean start (Decision 4) | `layout.ts` | R10 | todo |
