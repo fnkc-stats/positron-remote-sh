@@ -1,0 +1,7 @@
+**
+!dist/extension.cjs
+!dist/background-stop.cjs
+!package.json
+!README.md
+!media/logo.svg
+!media/icon.png
