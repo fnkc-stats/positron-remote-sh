@@ -1,0 +1,10 @@
+{
+  "allowedImages": ["ghcr.io/fnkc-stats/r-env"],
+  "keysDir": "/etc/fnkc-ctl-sh/keys",
+  "limits": { "memory": "4g", "cpus": "2", "pids": 512 },
+  "idleMinutes": 0,
+  "maxProjectsPerUser": 2,
+  "pullImages": false,
+  "requireProvenance": true,
+  "trustedRootFile": "/etc/fnkc-ctl-sh/trusted-root.jsonl"
+}

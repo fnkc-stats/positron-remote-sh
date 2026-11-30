@@ -12,6 +12,7 @@ How the code is laid out and how to add a gateway request, an admin command or a
 | `server/lib/` | sourced libraries: `core.sh` (below), then `grammar.sh`, `reply.sh`, `config.sh`, `names.sh`, `docker.sh`, `lock.sh`, `capacity.sh`, `container.sh`, … |
 | `server/requests/<request>.sh` | one file per gateway request |
 | `server/admin/<command>.sh` | one file per admin command |
+| `server/install.sh` | installer and rollback on a host (releases under `/opt/fnkc-ctl-sh`); `server/agent.example.json` is the first `agent.json` |
 | `container/` | scripts copied into project containers (entrypoint, idle watch, R profile) |
 | `client/` | the bash `fnkc` (list, stop, doctor); runs on macOS, Linux and Git Bash |
 | `extension/` | positron-remote's Positron extension under this repo's id (TypeScript, built in CI) |

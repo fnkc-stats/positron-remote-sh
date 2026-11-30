@@ -1,0 +1,361 @@
+#!/usr/bin/env bats
+# shellcheck disable=SC2154 # stderr is set by bats' run --separate-stderr
+# server/install.sh: releases with a MANIFEST, the current/previous-release switch, rollback, recovery of an
+# interrupted switch, dependency checks, /etc/fnkc-ctl-sh, the account and the sshd drop-in.
+#
+# Every path is under FNKC_INSTALL_TEST_ROOT; root-only commands (id, chown, useradd, usermod, getent, setpriv, sshd)
+# are fakes. The fake setpriv runs the command as this user, except the program itself (its check-config needs the
+# real host), which it only records.
+
+bats_require_minimum_version 1.5.0
+
+setup() {
+  load '../helpers/common'
+  local uid gid
+  uid="$(id -u)"
+  gid="$(id -g)"
+  setup_fakes id chown useradd usermod getent setpriv sshd logger journalctl
+  export FNKC_INSTALL_TEST_ROOT="$BATS_TEST_TMPDIR/root"
+  R="$FNKC_INSTALL_TEST_ROOT"
+  P="$R/opt/fnkc-ctl-sh"
+  E="$R/etc/fnkc-ctl-sh"
+  ACCOUNT_HOME="$BATS_TEST_TMPDIR/home"
+  BUNDLE="$BATS_TEST_TMPDIR/bundle"
+  mkdir -p -- "$R/etc/ssh" "$ACCOUNT_HOME" "$BUNDLE"
+  printf 'Include /etc/ssh/sshd_config.d/*.conf\nPort 22\n' >"$R/etc/ssh/sshd_config"
+  cp -R -- "$REPO_ROOT/server" "$REPO_ROOT/container" "$BUNDLE/"
+  fake_reply -o 0 -- id -u
+  fake_reply -- chown
+  fake_reply -- usermod
+  fake_reply -- useradd
+  fake_reply -- logger
+  fake_reply -- docker info
+  fake_reply -o 'docker:x:999:' -- getent group docker
+  fake_reply -o "fnkcsh:x:$uid:$gid::$ACCOUNT_HOME:/bin/sh" -- getent passwd -- fnkcsh
+  fake_reply -- sshd -t
+  fake_reply -o $'disableforwarding yes\npermituserenvironment no\nacceptenv LANG LC_*' -- sshd -T
+  local d
+  d="$(fake_dir setpriv)"
+  cat >"$d/run" <<'EOF'
+#!/usr/bin/env bash
+while (($#)) && [[ "$1" != -- ]]; do shift; done
+shift
+case "$1" in
+  */fnkc-ctl)
+    printf '%s\n' "$*" >>"$FAKE_DIR/program.log"
+    exit "${CHECK_STATUS:-0}"
+    ;;
+esac
+exec "$@"
+EOF
+  chmod +x -- "$d/run"
+  # The journal holds what the fake logger was given
+  d="$(fake_dir journalctl)"
+  printf '#!/bin/sh\ncat -- "$FAKE_DIR/calls.log"\n' >"$d/run"
+  chmod +x -- "$d/run"
+  export R P E ACCOUNT_HOME BUNDLE
+}
+
+# shellcheck disable=SC2120 # called through bats run with arguments
+install_sh() { bash "$BUNDLE/server/install.sh" "$@"; }
+installed() { bash "$P/install.sh" "$@"; }
+link() { readlink -- "$P/$1"; }
+bump() { printf '%s\n' "$1" >"$BUNDLE/server/VERSION"; }
+
+@test "a fresh install stages a complete release, switches current and sets up /etc, the account and sshd" {
+  run --separate-stderr install_sh
+  [ "$status" -eq 0 ]
+  cur="$(link current)"
+  [[ "$cur" =~ ^releases/0\.1\.0-dev-[0-9a-f]{12}$ ]]
+  refute test -e "$P/previous-release"
+  (cd "$P/$cur" && sha256sum --quiet --strict -c MANIFEST)
+  grep -qx '[0-9a-f]\{64\}  server/fnkc-ctl' "$P/$cur/MANIFEST"
+  grep -qx '[0-9a-f]\{64\}  container/entrypoint.sh' "$P/$cur/MANIFEST"
+  [ -x "$P/$cur/server/fnkc-ctl" ]
+  [ "$(stat -c %a "$P/$cur/server/lib/core.sh")" = 644 ]
+  [ "$(cat "$P/fnkc-ctl")" = "$(printf '#!/bin/bash -p\nexec %s/current/server/fnkc-ctl "$@"' "$P")" ]
+  [ -x "$P/fnkc-ctl" ]
+  [ ! -L "$P/fnkc-ctl" ]
+  cmp -- "$BUNDLE/server/install.sh" "$P/install.sh"
+  [ "$(stat -c %a "$E/keys")" = 755 ]
+  assert_called chown root:root -- "$E/keys"
+  assert_called chown root:root -- "$E"
+  cmp -- "$BUNDLE/server/agent.example.json" "$E/agent.json"
+  [ "$(stat -c %a "$E/agent.json")" = 644 ]
+  [[ "$stderr" == *"trusted-root.jsonl is missing"* ]]
+  refute_called useradd
+  assert_called usermod -a -G docker -- fnkcsh
+  [ "$(stat -c %a "$ACCOUNT_HOME/.ssh")" = 700 ]
+  grep -qx 'Match User fnkcsh' "$R/etc/ssh/sshd_config.d/00-fnkc-ctl-sh.conf"
+  grep -qx '    DisableForwarding yes' "$R/etc/ssh/sshd_config.d/00-fnkc-ctl-sh.conf"
+  assert_called sshd -t
+  grep -qxF -- "$P/fnkc-ctl admin check-config --account fnkcsh $E/agent.json" "$FAKE_DIR/program.log"
+  [[ "$output" == *"Done: fnkc-ctl 0.1.0-dev"* ]]
+}
+
+@test "the example agent.json passes check-config" {
+  run --separate-stderr bash "$REPO_ROOT/server/admin/check-config.sh" --account fnkcsh "$REPO_ROOT/server/agent.example.json"
+  [ "$status" -eq 0 ]
+  [ -z "$stderr" ]
+  [ "$(jq -r .keysDir <<<"$output")" = /etc/fnkc-ctl-sh/keys ]
+}
+
+@test "the account is created when it is missing" {
+  fake_reply -n 1 -s 2 -- getent passwd -- fnkcsh
+  run --separate-stderr install_sh --account fnkcsh
+  [ "$status" -eq 0 ]
+  assert_called useradd --system --create-home --shell /bin/sh -- fnkcsh
+}
+
+@test "an upgrade keeps the replaced release as previous; a third prunes the oldest; the same bundle switches nothing" {
+  install_sh
+  first="$(link current)"
+  bump 0.2.0
+  install_sh
+  second="$(link current)"
+  [ "$second" != "$first" ]
+  [[ "$second" == releases/0.2.0-* ]]
+  [ "$(link previous-release)" = "$first" ]
+  bump 0.3.0
+  install_sh
+  [ "$(link previous-release)" = "$second" ]
+  refute test -e "$P/$first"
+  [ "$(find "$P/releases" -mindepth 1 -maxdepth 1 | wc -l)" -eq 2 ]
+  run --separate-stderr install_sh
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"is installed already"* ]]
+  [ "$(link previous-release)" = "$second" ]
+}
+
+@test "a changed file makes a new release even with the same version" {
+  install_sh
+  first="$(link current)"
+  printf '# changed\n' >>"$BUNDLE/server/lib/core.sh"
+  install_sh
+  [ "$(link current)" != "$first" ]
+  [ "$(link previous-release)" = "$first" ]
+}
+
+@test "--rollback swaps current and previous-release, and again rolls forward" {
+  install_sh
+  first="$(link current)"
+  bump 0.2.0
+  install_sh
+  second="$(link current)"
+  run --separate-stderr installed --rollback --yes
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Rolled back: fnkc-ctl 0.1.0-dev is active"* ]]
+  [ "$(link current)" = "$first" ]
+  [ "$(link previous-release)" = "$second" ]
+  installed --rollback --yes
+  [ "$(link current)" = "$second" ]
+  [ "$(link previous-release)" = "$first" ]
+}
+
+@test "--rollback refuses without confirmation, without a previous release, or when it is damaged" {
+  install_sh
+  run --separate-stderr installed --rollback --yes
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"there is no previous release"* ]]
+  first="$(link current)"
+  bump 0.2.0
+  install_sh
+  second="$(link current)"
+  run --separate-stderr installed --rollback </dev/null
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"confirmation needed"* ]]
+  printf 'tampered\n' >>"$P/$first/server/lib/serve.sh"
+  run --separate-stderr installed --rollback --yes
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"is incomplete or its files changed"* ]]
+  [ "$(link current)" = "$second" ]
+  [ "$(link previous-release)" = "$first" ]
+  # An extra file is as bad as a changed one
+  sed -i '$d' "$P/$first/server/lib/serve.sh"
+  touch "$P/$first/server/requests/planted.sh"
+  run --separate-stderr installed --rollback --yes
+  [ "$status" -eq 1 ]
+  [ "$(link current)" = "$second" ]
+}
+
+@test "the installed copy only rolls back" {
+  install_sh
+  run --separate-stderr installed
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"here it only rolls back"* ]]
+}
+
+@test "an interrupted switch is completed by the next run" {
+  install_sh
+  first="$(link current)"
+  bump 0.2.0
+  install_sh
+  second="$(link current)"
+  # Stopped after previous-release was set, before current: as a rollback to first would leave it
+  ln -sfn -- "$second" "$P/previous-release"
+  ln -sfn -- "$second" "$P/current"
+  printf '%s\n' "$first" "$second" "$second" "$first" >"$P/.release-switch"
+  run --separate-stderr installed --rollback --yes
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Completed an interrupted switch of releases: ${first#releases/} is active"* ]]
+  [ "$(link current)" = "$first" ]
+  [ "$(link previous-release)" = "$second" ]
+  refute test -e "$P/.release-switch"
+}
+
+@test "an interrupted switch to a damaged release is undone" {
+  install_sh
+  first="$(link current)"
+  bump 0.2.0
+  install_sh
+  second="$(link current)"
+  ln -sfn -- "$second" "$P/previous-release"
+  printf '%s\n' "$first" "$second" "$second" "$first" >"$P/.release-switch"
+  printf 'x\n' >>"$P/$first/server/VERSION"
+  run --separate-stderr installed --rollback --yes
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Undid an interrupted switch"* ]]
+  [ "$(link current)" = "$second" ]
+  [ "$(link previous-release)" = "$first" ]
+}
+
+@test "a switch record that matches neither state is dropped with a warning" {
+  install_sh
+  bump 0.2.0
+  install_sh
+  printf '%s\n' releases/x releases/y releases/z releases/w >"$P/.release-switch"
+  cur="$(link current)"
+  run --separate-stderr installed --rollback --yes
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *"does not match current and previous-release"* ]]
+  [ "$(link previous-release)" = "$cur" ]
+  refute test -e "$P/.release-switch"
+}
+
+@test "refuses: not root, unknown option, bad account, another installer running" {
+  fake_reply -o 1000 -- id -u
+  run --separate-stderr install_sh
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"run as root"* ]]
+  fake_reply -o 0 -- id -u
+  run --separate-stderr install_sh --force
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"unknown option"* ]]
+  run --separate-stderr install_sh --account 'Fnkc;rm'
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"invalid account name"* ]]
+  mkdir -p -- "$P"
+  exec 8>"$P/.install.lock"
+  flock 8
+  run --separate-stderr install_sh
+  exec 8>&-
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"another install.sh is running"* ]]
+  refute test -e "$P/current"
+}
+
+# missing <command> <message>: without that command the install stops before anything is staged. Skipped where the
+# command is really installed (the CI runner has sshd and gh); the Linux test image has neither.
+missing() {
+  rm -- "$FAKE_BIN/$1"
+  if command -v "$1" >/dev/null; then skip "$1 is installed on this machine"; fi
+  run --separate-stderr install_sh
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"$2"* ]]
+  refute test -e "$P/current"
+  [ -z "$(ls -A "$P/releases")" ]
+}
+
+@test "a missing gh stops the install before anything is staged" {
+  missing gh "GitHub CLI is required"
+}
+
+@test "a missing sshd stops the install before anything is staged" {
+  missing sshd "OpenSSH server"
+}
+
+@test "Docker not running, no docker group, or a non-GNU tar stop the install" {
+  fake_reply -s 1 -- docker info
+  run --separate-stderr install_sh
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"Docker is not running"* ]]
+  fake_reply -s 0 -- docker info
+  fake_reply -s 2 -- getent group docker
+  run --separate-stderr install_sh
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"no docker group"* ]]
+  fake_reply -o 'docker:x:999:' -s 0 -- getent group docker
+  printf '#!/bin/sh\necho "bsdtar 3.7.2"\n' >"$FAKE_BIN/tar"
+  chmod +x -- "$FAKE_BIN/tar"
+  run --separate-stderr install_sh
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"GNU tar is required"* ]]
+  refute test -e "$P/current"
+}
+
+@test "a bundle with a link or an odd file name is refused and nothing changes" {
+  ln -s /etc/passwd "$BUNDLE/server/lib/evil.sh"
+  run --separate-stderr install_sh
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"link or special file"* ]]
+  rm -- "$BUNDLE/server/lib/evil.sh"
+  touch "$BUNDLE/server/lib/a b.sh"
+  run --separate-stderr install_sh
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"unexpected name"* ]]
+  refute test -e "$P/current"
+  [ -z "$(ls -A "$P/releases")" ]
+}
+
+@test "an existing agent.json is kept; a linked one is refused" {
+  mkdir -p -- "$E"
+  printf '{"idleMinutes": 30}\n' >"$E/agent.json"
+  install_sh
+  [ "$(cat "$E/agent.json")" = '{"idleMinutes": 30}' ]
+  rm -- "$E/agent.json"
+  ln -s /etc/passwd "$E/agent.json"
+  run --separate-stderr install_sh
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"agent.json is a symbolic link"* ]]
+}
+
+@test "sshd -t failing puts the previous drop-in back" {
+  mkdir -p -- "$R/etc/ssh/sshd_config.d"
+  printf 'old\n' >"$R/etc/ssh/sshd_config.d/00-fnkc-ctl-sh.conf"
+  fake_reply -s 255 -e 'bad config' -- sshd -t
+  run --separate-stderr install_sh
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"sshd configuration validation failed"* ]]
+  [ "$(cat "$R/etc/ssh/sshd_config.d/00-fnkc-ctl-sh.conf")" = old ]
+  rm -- "$R/etc/ssh/sshd_config.d/00-fnkc-ctl-sh.conf"
+  run --separate-stderr install_sh
+  [ "$status" -eq 1 ]
+  refute test -e "$R/etc/ssh/sshd_config.d/00-fnkc-ctl-sh.conf"
+}
+
+@test "an sshd policy that allows forwarding or extra environment fails the install" {
+  printf 'Port 22\n' >"$R/etc/ssh/sshd_config"
+  run --separate-stderr install_sh
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"must include /etc/ssh/sshd_config.d"* ]]
+  printf 'Include /etc/ssh/sshd_config.d/*.conf\n' >"$R/etc/ssh/sshd_config"
+  fake_reply -o $'disableforwarding no\npermituserenvironment no' -- sshd -T
+  run --separate-stderr install_sh
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"does not disable forwarding"* ]]
+  fake_reply -o $'disableforwarding yes\npermituserenvironment no\nacceptenv LANG PATH' -- sshd -T
+  run --separate-stderr install_sh
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"AcceptEnv may only allow"* ]]
+}
+
+@test "the account failing Docker or check-config fails the install" {
+  fake_reply -s 1 -n 2 -- docker info
+  run --separate-stderr install_sh
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"fnkcsh cannot use Docker"* ]]
+  export CHECK_STATUS=1
+  run --separate-stderr install_sh
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"fix $E/agent.json"* ]]
+}
