@@ -144,8 +144,8 @@ From `src/errors.ts`; the complete list (a new one is its own task).
 | Capability | Required by the extension | Behaviour | Task |
 | --- | --- | --- | --- |
 | `content-removal-v1` | yes | remove-check / remove with fingerprint | R17 |
-| `explicit-snapshot-v1` | yes | container scripts: renv snapshot only when asked (`snapshot.R`) | R9, R11 |
-| `project-locks-v1` | yes | per-project locks, `busy` code | R6, R11 |
+| `explicit-snapshot-v1` | yes | container scripts: renv snapshot only when asked (`snapshot.R`); advertised by `start` (R11) | R9, R11 |
+| `project-locks-v1` | yes | per-project locks, `busy` code; advertised by `start` (R11) | R6, R11 |
 | `resumable-init-v1` | yes | start resumes an interrupted clone/init | R11 |
 | `image-provenance-v1` | yes | provenance on start, `requiresProvenance` in ping | R16 |
 | `long-running-v1` | yes | `busy`, `keep`, idle notice fields in `list` | R13 |
@@ -325,7 +325,7 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
 | Create with hardening: capabilities `AUDIT_WRITE CHOWN DAC_OVERRIDE FOWNER KILL NET_BIND_SERVICE SETGID SETUID SYS_CHROOT` only, limits, own network, log rotation 10m×3, `--restart no`, read-only Positron server, extensions helper with `ext-owner-seccomp.json` | kept | `agent.ts` `createArgs`, `docker.ts`, `positron-server.ts`, `ctl/server/ext-owner-seccomp.json` | R10 | create arguments, volumes, network, script copy and the Positron build check done (R10, `server/lib/container.sh`); changed, all stricter: an existing volume under a project's name must carry the project's labels (the source used unlabelled ones too), and `docker create` gets the verified image ID and the inspected network ID after `--`; the extensions helper (`prepareExtensions`, `ext-owner-seccomp.json`) is todo (follow-up) |
 | Admission: `quota`, `capacity` under lock `host` | kept | `capacity.ts` | R10 | done (R10, `server/lib/capacity.sh` `capacity_admit`; refuses unless the caller holds lock `host`; Docker names that do not look like names are shown as `?`) |
 | Removal of the legacy `-ext` volume | dropped: clean start (Decision 4) | `layout.ts` | R10 | dropped (R10): nothing ported |
-| Start: validate, create or start, readiness (30 checks, log tail 20 lines / 4000 chars) | kept | `agent.ts` `startLocked`, `ready` | R11 | todo |
+| Start: validate, create or start, readiness (30 checks, log tail 20 lines / 4000 chars) | kept | `agent.ts` `startLocked`, `ready` | R11 | done (R11, `server/requests/start.sh`): StartRequest checked with `jq` and the gateway patterns, image by `images_environment`, create, script copy, admission and `docker start` by container ID under lock `host`, readiness by container ID; changed: no published-port check in readiness and `sshPort` is 22 (see «connect»); the key is rechecked under lock `host` and must equal the one the container is created with; a container this start created that does not become ready is removed (never its volumes). Until R12 a running container that needs an update, and a stopped one of another setup, are refused with a message instead of `updatePending` or a replacement; until R51 the checkout is not read (no `checkout-pins`, the request's revision and image are used); until R16 `requireProvenance` refuses every new container (`provenance-refused`) |
 | Update pending: never replace a running container (`updatePending: true`) | kept | `agent.ts` `connectPending` | R12 | todo |
 | Recovery container, `replacement-not-ready`, `discardReplacement` | kept | `agent.ts` `startLocked` | R12 | todo |
 | Rename of legacy `<container>-previous` | dropped: clean start | `agent.ts` `startLocked` | R12 | todo |

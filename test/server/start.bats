@@ -1,0 +1,401 @@
+#!/usr/bin/env bats
+# shellcheck disable=SC2154 # stderr is set by bats run --separate-stderr
+# server/requests/start.sh through the gateway, with the fake docker: create, start of a stopped container,
+# reconnect to a running one, refusals (image missing, architecture, Positron build, variant base, repository,
+# ownership, provenance, admission), readiness with its log tail, removal of a container that did not become ready,
+# hostile request fields, and the journal fields.
+
+bats_require_minimum_version 1.5.0
+
+setup() {
+  load '../helpers/common'
+  load '../helpers/gateway'
+  setup_gateway sleep
+  fake_reply -- sleep
+  # serve's copy of server/ finds the container scripts next to it, as in a release.
+  cp -R -- "$REPO_ROOT/container" "$BATS_TEST_TMPDIR/container"
+  LOCKS="$BATS_TEST_TMPDIR/locks"
+  set_config --arg d "$LOCKS" --arg s "$BATS_TEST_TMPDIR/staging" \
+    '.lockDir = $d | .imageStagingDir = $s | .requireProvenance = false'
+  NAME=fnkcsh-alice-proj
+  REPO=ghcr.io/fnkc-stats/r-env
+  IMAGE="$REPO@sha256:$(printf 'd%.0s' {1..64})"
+  VARIANT="$REPO@sha256:$(printf 'e%.0s' {1..64})"
+  ID="sha256:$(printf 'a%.0s' {1..64})"
+  VID="sha256:$(printf 'f%.0s' {1..64})"
+  OLD_ID="sha256:$(printf 'b%.0s' {1..64})"
+  CTR_ID="$(printf 'c%.0s' {1..64})"
+  NET_ID="$(printf '9%.0s' {1..64})"
+  REV="$(printf '1%.0s' {1..40})"
+  PCOMMIT="$(printf '2%.0s' {1..40})"
+  PVERSION=2026.07.1-5
+  REPOSITORY=ssh://git@git.example.org/team/proj.git
+  HOST_KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHostKeyForTests root@proj'
+  export LOCKS
+
+  fake_reply -o 'x86_64 8 33554432000' -- docker info
+  # docker image inspect -- <ref>: $FAKE_DIR/objects/<ref with "/" as "_">, else "No such".
+  mkdir -p -- "$FAKE_DIR/objects"
+  script "$(fake_dir docker image inspect)" '
+f="$FAKE_DIR/objects/${4//\//_}"
+if [[ -f "$f" ]]; then jq -cs . "$f"; else echo "Error: No such object: $4" >&2; echo "[]"; exit 1; fi'
+  image_on_host "$IMAGE" "$ID"
+  # Volumes and the network exist and are the project's.
+  script "$(fake_dir docker volume inspect)" '
+jq -cn --arg n "$4" '"'"'[{Name: $n, Labels: {"fnkcsh.managed": "1", "fnkcsh.user": "alice", "fnkcsh.project": "proj"}}]'"'"
+  fake_reply -o "$(jq -cn --arg id "$NET_ID" \
+    '[{Id: $id, Name: "fnkcsh-alice-proj-net", Labels: {"fnkcsh.managed": "1", "fnkcsh.user": "alice", "fnkcsh.project": "proj"}}]')" \
+    -- docker network inspect
+  fake_reply -o "$CTR_ID" -- docker create
+  fake_reply -- docker cp
+  fake_reply -o '' -- docker ps
+  fake_reply -o "$CTR_ID" -- docker start
+  fake_reply -o "$HOST_KEY" -- docker exec -- "$CTR_ID" cat
+  fake_reply -- docker exec -- "$CTR_ID" sh
+  fake_reply -o 'entrypoint: sshd started' -- docker logs
+  fake_reply -o "$CTR_ID" -- docker rm
+  fresh
+}
+
+# fresh: a new call log, and no container until the first inspect; afterwards the one created, running.
+fresh() {
+  : >"$FAKE_DIR/calls.log"
+  inspect_as "$(ctr true)"
+  fake_reply -e "Error: No such container: $NAME" -s 1 -n 1 -- docker container inspect -- "$NAME"
+}
+
+set_config() {
+  jq "$@" "$GW_CONFIG" >"$GW_CONFIG.new" && mv -- "$GW_CONFIG.new" "$GW_CONFIG"
+}
+
+# script <scenario dir> <body>: an executable run file for the fake.
+script() {
+  printf '#!/usr/bin/env bash\n%s\n' "$2" >"$1/run"
+  chmod +x -- "$1/run"
+}
+
+# image_on_host <pin> <id> [arch] [labels-json]: Docker has the image pulled by its digest.
+image_on_host() {
+  local obj extra="${4-}"
+  [[ -n "$extra" ]] || extra='{}'
+  obj="$(jq -cn --arg id "$2" --arg pin "$1" --arg arch "${3:-amd64}" --arg v "$PVERSION" --arg c "$PCOMMIT" \
+    --argjson extra "$extra" \
+    '{Id: $id, RepoDigests: [$pin], RepoTags: [], Architecture: $arch,
+      Config: {Labels: ({"positron.version": $v, "positron.commit": $c} + $extra)}}')"
+  printf '%s\n' "$obj" >"$FAKE_DIR/objects/${1//\//_}"
+  printf '%s\n' "$obj" >"$FAKE_DIR/objects/$2"
+}
+
+# ctr <running> [setup] [image id] [repository] [user]: docker container inspect output for $NAME.
+ctr() {
+  jq -cn --arg name "/$NAME" --arg id "$CTR_ID" --argjson running "$1" --arg setup "${2-}" --arg image "${3:-$ID}" \
+    --arg repo "${4:-$REPOSITORY}" --arg user "${5:-alice}" '
+    [{Name: $name, Id: $id, Image: $image, State: {Running: $running},
+      Config: {Labels: {"fnkcsh.managed": "1", "fnkcsh.user": $user, "fnkcsh.project": "proj",
+        "fnkcsh.repository": $repo, "fnkcsh.setup": $setup}}}]'
+}
+
+# inspect_as <json>: every docker container inspect -- $NAME answers it.
+inspect_as() {
+  rm -rf -- "$FAKE_DIR/docker/container/inspect/--/$NAME"
+  fake_reply -o "$1" -- docker container inspect -- "$NAME"
+}
+
+# req [jq filter]: a valid StartRequest, changed by the filter.
+req() {
+  jq -cn --arg p proj --arg r "$REPOSITORY" --arg rev "$REV" --arg i "$IMAGE" --arg v "$PVERSION" --arg c "$PCOMMIT" \
+    "{project: \$p, repository: \$r, revision: \$rev, image: \$i, positron: {version: \$v, commit: \$c},
+      client: \"0.9.0\", sshPublicKey: \"ignored\", provenanceBundle: \"{}\"} | ${1:-.}"
+}
+
+start() {
+  run --separate-stderr gateway 'agent start' <<<"$(req "${1-}")"
+}
+
+docker_verbs() {
+  sed -nE 's/^docker ([a-z]+).*/\1/p' "$FAKE_DIR/calls.log" | sort -u | tr '\n' ' '
+}
+
+refute_docker_verb() {
+  refute grep -qE "^docker ($1)( |\$)" "$FAKE_DIR/calls.log"
+}
+
+# setup_of_create: the fnkcsh.setup label of the docker create call.
+setup_of_create() {
+  grep -E '^docker create ' "$FAKE_DIR/calls.log" | grep -oE 'fnkcsh.setup=[0-9a-f]{64}' | head -n 1 | cut -d= -f2
+}
+
+# --- create and start -------------------------------------------------------------------------------------------
+
+@test "start: a new project is created, its scripts copied, admitted, started and ready" {
+  start
+  assert_status 0
+  [[ "$(reply_field .result)" == "$(jq -cn --arg n "$NAME" --arg i "$IMAGE" --arg r "$REV" --arg k "$HOST_KEY" \
+    '{container: $n, sshPort: 22, created: true, image: $i, revision: $r, hostKey: $k}')" ]]
+  local create
+  create="$(grep -E '^docker create ' "$FAKE_DIR/calls.log")"
+  [[ "$create" == "docker create --label fnkcsh.setup="*" --label fnkcsh.revision=$REV --name $NAME "* ]]
+  # The verified image ID and the inspected network ID, never the names.
+  [[ "$create" == *" --network $NET_ID "* && "$create" == *" -- $ID" ]]
+  [[ "$create" == *"SSH_PUBLIC_KEY=ssh-ed25519\\ AAAAC3NzaC1lZDI1NTE5AAAAIOfakeKeyForTestsOnly\\ alice@laptop"* ]]
+  assert_called docker cp - "$CTR_ID:/"
+  assert_called docker start -- "$CTR_ID"
+  assert_called docker exec -- "$CTR_ID" sh -c 'kill -0 "$(cat /run/fnkc-sshd.pid)" && /usr/sbin/sshd -t'
+  # Order: create, copy, admission (docker ps under the host lock), start.
+  [[ "$(sed -nE 's/^docker (create|cp|ps|start) .*/\1/p' "$FAKE_DIR/calls.log" | tr '\n' ' ')" == 'create cp ps start ' ]]
+  refute_docker_verb 'rm|pull|volume create|network create'
+  [[ -f "$LOCKS/project-alice-proj.kernel" && -f "$LOCKS/host.kernel" ]]
+  local line
+  line="$(journal_lines)"
+  [[ "$line" == "fnkc-ctl-sh user.info user=alice from=203.0.113.5 command=start project=proj revision=$REV image=$IMAGE positron=$PVERSION client=0.9.0 running=$IMAGE created=true ms="*" result=ok ctl="* ]]
+}
+
+@test "start: a stopped container with the same setup is started again, not created" {
+  start
+  assert_status 0
+  local setup
+  setup="$(setup_of_create)"
+  [[ -n "$setup" ]]
+  : >"$FAKE_DIR/calls.log"
+  inspect_as "$(ctr false "$setup")"
+  fake_reply -o "$(ctr true "$setup")" -n 2 -- docker container inspect -- "$NAME"
+  start
+  assert_status 0
+  [[ "$(reply_field .result.created)" == false ]]
+  refute_docker_verb 'create|rm'
+  assert_called docker cp - "$CTR_ID:/"
+  assert_called docker start -- "$CTR_ID"
+}
+
+@test "start: a running unchanged container is reconnected to as it is" {
+  start
+  local setup
+  setup="$(setup_of_create)"
+  : >"$FAKE_DIR/calls.log"
+  inspect_as "$(ctr true "$setup")"
+  start
+  assert_status 0
+  [[ "$(reply_field .result.created)" == false && "$(reply_field .result.hostKey)" == "\"$HOST_KEY\"" ]]
+  [[ "$(docker_verbs)" == 'container exec image info ' ]]
+}
+
+@test "start: a running container is never replaced: another setup or a missing image is refused (R12 pending)" {
+  inspect_as "$(ctr true 0000)"
+  start
+  assert_status 1
+  [[ "$(reply_field .error)" == *'proj is running with another setup or environment'*'then open it again"' ]]
+  refute_docker_verb 'create|cp|start|stop|rm|rename'
+  # Its image is not on the host at all: the update waits, no upload is asked for.
+  rm -f -- "$FAKE_DIR/objects/"*
+  : >"$FAKE_DIR/calls.log"
+  inspect_as "$(ctr true 0000 "$OLD_ID")"
+  start
+  assert_status 1
+  [[ "$(reply_field 'has("code")')" == false ]]
+  refute_docker_verb 'create|cp|start|stop|rm|rename'
+}
+
+@test "start: a stopped container of another setup is left as it is (replacement is R12)" {
+  inspect_as "$(ctr false 0000)"
+  start
+  assert_status 1
+  [[ "$(reply_field .error)" == *'created with another setup'*'ask the administrator"' ]]
+  refute_docker_verb 'create|cp|start|rm|rename'
+}
+
+# --- refusals ---------------------------------------------------------------------------------------------------
+
+@test "start: an image not on the host answers image-missing with the image and the host's architecture" {
+  rm -f -- "$FAKE_DIR/objects/"*
+  start
+  assert_status 1
+  [[ "$(reply_field '{code, imageMissing}')" == "{\"code\":\"image-missing\",\"imageMissing\":{\"image\":\"$IMAGE\",\"arch\":\"x64\"}}" ]]
+  refute_docker_verb 'create|cp|start|volume|network'
+  [[ "$(journal_lines)" == *' result=error code=image-missing '* ]]
+}
+
+@test "start: an image of another architecture, or for another Positron build, is refused before any create" {
+  image_on_host "$IMAGE" "$ID" arm64
+  start
+  assert_status 1
+  [[ "$(reply_field .error)" == '"image architecture differs from host; use a native image or the remote server"' ]]
+  image_on_host "$IMAGE" "$ID" amd64 '{"positron.commit": "3333333333333333333333333333333333333333"}'
+  start
+  assert_status 1
+  [[ "$(reply_field .error)" == *"this project's image is built for Positron $PVERSION (333333333333), but this computer has Positron $PVERSION (222222222222)"* ]]
+  refute_docker_verb 'create|cp|start'
+}
+
+@test "start: a positronImage runs when built on the pin and reports pinnedImage; another base is refused" {
+  image_on_host "$VARIANT" "$VID" amd64 "$(jq -cn --arg i "$IMAGE" '{"r-env.base": $i}')"
+  start "$(printf '.positronImage = {image: "%s"}' "$VARIANT")"
+  assert_status 0
+  [[ "$(reply_field '[.result.image, .result.pinnedImage]')" == "[\"$VARIANT\",\"$IMAGE\"]" ]]
+  [[ "$(grep -E '^docker create ' "$FAKE_DIR/calls.log")" == *" -- $VID" ]]
+  fresh
+  image_on_host "$VARIANT" "$VID" amd64 '{"r-env.base": "other"}'
+  start "$(printf '.positronImage = {image: "%s"}' "$VARIANT")"
+  assert_status 1
+  [[ "$(reply_field .error)" == "\"$VARIANT is not built on $IMAGE (its r-env.base label is 'other'): it would not run the project's environment\"" ]]
+  refute_docker_verb 'create'
+}
+
+@test "start: a container of another repository, another user or with spoofed labels is refused, never touched" {
+  local c
+  for c in "$(ctr true '' "$ID" ssh://git@git.example.org/other/proj.git)" "$(ctr true '' "$ID" "$REPOSITORY" bob)" \
+    "$(ctr true | jq -c '.[0].Config.Labels |= del(."fnkcsh.managed")')" \
+    "$(ctr true | jq -c '.[0].Name = "/fnkcsh-alice-proj.b"')"; do
+    : >"$FAKE_DIR/calls.log"
+    inspect_as "$c"
+    start
+    assert_status 1
+    [[ "$(reply_field .ok)" == false ]]
+    refute_docker_verb 'create|cp|start|exec|rm|stop'
+  done
+}
+
+@test "start: with requireProvenance an unverified image is refused with provenance-refused before any create" {
+  set_config '.requireProvenance = true'
+  start
+  assert_status 1
+  [[ "$(reply_field .code)" == '"provenance-refused"' ]]
+  refute_docker_verb 'create|cp|start|volume|network'
+}
+
+@test "start: admission refuses with its code and the container just created is removed, never its volumes" {
+  set_config '.maxProjectsPerUser = 0'
+  start
+  assert_status 1
+  [[ "$(reply_field .code)" == '"capacity"' ]]
+  refute_docker_verb start
+  assert_called docker rm -f -- "$CTR_ID"
+  refute_docker_verb 'volume rm|volume prune'
+}
+
+@test "start: docker failures surface: create, copy, start" {
+  fake_reply -e 'Error response from daemon: Conflict' -s 1 -- docker create
+  start
+  assert_status 1
+  refute_docker_verb 'cp|start|rm'
+  fresh
+  rm -rf -- "$FAKE_DIR/docker/create"
+  fake_reply -o "$CTR_ID" -- docker create
+  fake_reply -e 'Error: No such container' -s 1 -- docker cp
+  start
+  assert_status 1
+  refute_docker_verb start
+  assert_called docker rm -f -- "$CTR_ID"
+  fresh
+  rm -rf -- "$FAKE_DIR/docker/cp"
+  fake_reply -- docker cp
+  fake_reply -e 'Error response from daemon: OCI runtime create failed' -s 1 -- docker start
+  start
+  assert_status 1
+  assert_called docker rm -f -- "$CTR_ID"
+  refute_docker_verb exec
+}
+
+# --- readiness --------------------------------------------------------------------------------------------------
+
+@test "start: a container that never passes readiness fails after 30 checks with the log tail and is removed" {
+  fake_reply -e 'sshd: no hostkeys available' -s 1 -- docker exec -- "$CTR_ID" sh
+  printf 'line one\n\033[31mred\033[0m\r\n\001bell\n' >"$(fake_dir docker logs)/stdout"
+  start
+  assert_status 1
+  [[ "$(reply_field .error)" == "\"container host key was not initialized: $NAME; last lines of its readiness log:\\nsshd: no hostkeys available\\nline one\\nred\\nbell\"" ]]
+  [[ "$(grep -c '^docker exec -- .* sh -c ' "$FAKE_DIR/calls.log")" == 30 ]]
+  [[ "$(fake_calls sleep | wc -l)" == 30 ]]
+  assert_called docker logs --tail 20 -- "$CTR_ID"
+  assert_called docker rm -f -- "$CTR_ID"
+}
+
+@test "start: readiness passes on a later check" {
+  fake_reply -s 1 -e 'cat: /etc/ssh/ssh_host_ed25519_key.pub: No such file' -n 1 -- docker exec -- "$CTR_ID" cat
+  fake_reply -s 1 -n 1 -- docker exec -- "$CTR_ID" sh
+  start
+  assert_status 0
+  [[ "$(fake_calls sleep | wc -l)" == 1 ]]
+  refute_docker_verb rm
+}
+
+@test "start: a container that stops is not ready at once; the log tail is cut to 4000 characters" {
+  # Call 1: none yet; the readiness inspect after docker start sees it stopped.
+  inspect_as "$(ctr false)"
+  fake_reply -e "Error: No such container: $NAME" -s 1 -n 1 -- docker container inspect -- "$NAME"
+  awk 'BEGIN { for (i = 0; i < 300; i++) printf "log line %04d xxxxxxxxxxxxxxxxxxxx\n", i }' >"$(fake_dir docker logs)/stdout"
+  start
+  assert_status 1
+  local error
+  error="$(jq -r .error <<<"$output")"
+  [[ "$error" == "container failed to start: $NAME; last lines of its readiness log:"$'\n'"…"* ]]
+  local tail="${error#*$'\n'}"
+  [[ "${#tail}" == 4001 && "$error" == *'log line 0299 xxxxxxxxxxxxxxxxxxxx' ]]
+  refute_docker_verb exec
+  assert_called docker rm -f -- "$CTR_ID"
+}
+
+@test "start: a host key that is not an SSH key is refused and the container removed" {
+  fake_reply -o 'not a key; $(id)' -- docker exec -- "$CTR_ID" cat
+  start
+  assert_status 1
+  [[ "$(reply_field .error)" == *'not an SSH public key'* ]]
+  assert_called docker rm -f -- "$CTR_ID"
+}
+
+# --- the request itself -----------------------------------------------------------------------------------------
+
+@test "start: hostile or invalid request fields are refused before any docker call" {
+  local f
+  for f in '.project = "other"' '.project = "-rf"' '.project = "../x"' '.project = 1' 'del(.project)' \
+    '.repository = "ssh://h/a/../proj"' '.repository = "file:///proj"' '.repository = "ssh://h/x;id/proj"' \
+    '.revision = "HEAD"' '.revision = "\(.revision)\n"' '.image = "ghcr.io/fnkc-stats/r-env:latest"' \
+    '.image = "ghcr.io/evil/r-env@sha256:'"$(printf 'd%.0s' {1..64})"'"' 'del(.image)' \
+    '.positron = "2026.07.1-5"' '.positron.version = "x"' '.positron.commit = "\u0000"' \
+    '.positronImage = null' '.positronImage = {image: "ghcr.io/evil/x@sha256:'"$(printf 'e%.0s' {1..64})"'"}'; do
+    start "$f"
+    assert_status 1
+    [[ "$(reply_field .ok)" == false && "$(reply_field 'has("code")')" == false &&
+    "$(reply_field .error)" != '"start: expected a JSON request on stdin"' ]] || {
+      echo "accepted: $f -> $output" >&2
+      return 1
+    }
+  done
+  local body
+  for body in '[]' '"start"' '{"project":"proj"} {"project":"proj"}' 'not json'; do
+    run --separate-stderr gateway 'agent start' <<<"$body"
+    assert_status 1
+    [[ "$(reply_field .error)" == '"start: expected a JSON request on stdin"' ]]
+  done
+  refute_called docker
+}
+
+@test "start: messages for the request fields come from the gateway patterns" {
+  start '.project = "other"'
+  [[ "$(reply_field .error)" == '"project name does not match repository"' ]]
+  start '.image = "ghcr.io/evil/r-env@sha256:'"$(printf 'd%.0s' {1..64})"'"'
+  [[ "$(reply_field .error)" == *'image not allowed on this host: ghcr.io/evil/r-env@sha256:'* ]]
+  start '.positron.version = "x"'
+  [[ "$(reply_field .error)" == "\"not a Positron version: 'x' (expected something like 2026.07.1-5)\"" ]]
+}
+
+@test "start: the journal keeps the raw request fields of a refused start" {
+  start '.revision = "HEAD" | .client = "0.9.0 beta"'
+  assert_status 1
+  [[ "$(journal_lines)" == "fnkc-ctl-sh user.warning user=alice from=203.0.113.5 command=start project=proj revision=HEAD image=$IMAGE positron=$PVERSION client=\"0.9.0 beta\" ms="*' result=error error="not a Positron commit: '"'"'HEAD'"'"'"'* ]]
+}
+
+@test "start: unknown fields and sshPublicKey are ignored; the key is the enrolled one" {
+  start '.sshPublicKey = "ssh-ed25519 AAAAevil mallory" | .future = {x: 1}'
+  assert_status 0
+  refute grep -q 'mallory' "$FAKE_DIR/calls.log"
+}
+
+@test "start: a key removed while the start runs (offboarding) stops it under the host lock, before docker start" {
+  rm -rf -- "$FAKE_DIR/docker/cp"
+  script "$(fake_dir docker cp)" "rm -f -- $(printf '%q' "$GW_KEYS/alice.pub")"
+  start
+  assert_status 1
+  [[ "$(reply_field .error)" == "\"no SSH key for user 'alice' on this host\"" ]]
+  refute_docker_verb 'start|ps'
+  assert_called docker rm -f -- "$CTR_ID"
+}
