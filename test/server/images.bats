@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+# shellcheck disable=SC2154 # stderr is set by bats run --separate-stderr
 # server/lib/images.sh, server/requests/images.sh, server/admin/{resolve-image,record-image}.sh with the fake docker:
 # digest pins, verified image IDs on the classic and containerd image stores, the moved-tag refusal, records, the
 # images request, and docker failures that must surface.
