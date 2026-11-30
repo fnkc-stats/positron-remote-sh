@@ -361,9 +361,24 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
 | `add-user`, `remove-user` (revoke and stop), `list-users` | kept; command line in `authorized_keys` without Node; files under the account's home written as the account; `remove-user` needs `--lose-work` until R19 | `admin.ts`, `cli.ts` | R18 | done (#14) |
 | `status`, `projects` | kept | `admin-status.ts` | R21 | todo |
 | `remove-project`, `stop-all`, `support-export` | kept | `cli.ts`, `journal.ts` | gap | todo |
-| `install.sh`: releases with `MANIFEST`, one `current` link, rollback, switch recovery, installer lock | kept; checks bash ≥ 5, docker, OpenSSH, flock, GNU tar, jq, gh instead of Node | `ctl/server/install.sh` | R20 | todo |
+| `install.sh`: releases with `MANIFEST`, one `current` link, rollback, switch recovery, installer lock | kept, changed (see below); checks bash ≥ 5, docker, OpenSSH, flock, setpriv, getent, GNU tar, jq, gh instead of Node | `ctl/server/install.sh` | R20 | done (`server/install.sh`) |
 | `volume-backup.sh`, `render-reviewed.py` | kept | `ctl/server/` | R22 | todo |
-| Node runtime on the host | dropped (plan) | — | R20 | todo |
+| Node runtime on the host | dropped (plan) | — | R20 | done |
+
+`server/install.sh` (R20), changed from `ctl/server/install.sh`:
+
+- A release is the bundle's `server/` and `container/` trees, `releases/<version from server/VERSION>-<12 hex of the
+  MANIFEST's sha256>`; complete means every MANIFEST checksum matches **and** the release holds no other file and no
+  link. `/opt/fnkc-ctl-sh/fnkc-ctl` is a fixed two-line wrapper that execs `current/server/fnkc-ctl`, so the program
+  finds `lib/` and `container/` in its own release (`FNKC_CONTAINER_DIR` default).
+- No command on `PATH`: positron-remote owns `/usr/local/bin/fnkc-ctl`; admins run `sudo /opt/fnkc-ctl-sh/fnkc-ctl
+  admin …`.
+- `/etc/fnkc-ctl-sh` and `keys/` root-owned, mode 755; `agent.json` created once from `server/agent.example.json`.
+  No settings migration and no re-enrolment of keys (clean start, decision 4).
+- sshd drop-in `00-fnkc-ctl-sh.conf` (`Match User <account>`, no forwarding, no TTY); when `sshd -t` refuses it, the
+  previous drop-in is put back. Without systemd it asks the admin to reload sshd instead of failing.
+- The trust root and its weekly refresh timer come with `refresh-trust-root.sh` (R16); until then the installer warns
+  when `/etc/fnkc-ctl-sh/trusted-root.jsonl` is missing.
 
 ### Extension and client
 
