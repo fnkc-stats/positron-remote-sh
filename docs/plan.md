@@ -28,7 +28,7 @@ Everything there that is not explicitly dropped below must keep working the same
 | --- | --- | --- |
 | Server program | `fnkc-ctl.cjs` on Node | bash scripts under `/opt/fnkc-ctl-sh/current/` |
 | Wire protocol | `fnkc-ctl agent <request> <args>` in, JSON on stdin for `start`, one JSON reply line out | the same protocol, versions and capabilities (decision 7); argv validated by anchored regexes, JSON read and written only with `jq` |
-| Container SSH path | agent pipes to the container's port | `docker exec -i <container> /usr/sbin/sshd -i` (inetd mode: no port, no network piping), to be confirmed in phase 2 |
+| Container SSH path | agent pipes to the container's port | `docker exec -i <container> /usr/sbin/sshd -i` (inetd mode: no port, no network piping), confirmed by R7 (`test/integration/connect.sh`) |
 | Client | Positron extension (sidebar, buttons, self-update) + Node CLI `fnkc-ctl.cjs` | the same extension under its own id (coexists with positron-remote's), without the Node CLI and the in-process agent; a small bash `fnkc` (list, stop, doctor) for the terminal |
 | Local Docker mode | in-process agent | dropped in v1 (server is priority 1); the TypeScript agent is not imported |
 | Tests | node:test, in-process | server: bats-core with a fake `docker` on PATH, integration in a disposable server container; extension: its node:test suite in CI (or `docker run node`), never a local Node install; parity: the extension's transport against the bash server |
