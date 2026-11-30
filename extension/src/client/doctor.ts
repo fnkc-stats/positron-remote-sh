@@ -10,7 +10,7 @@ import type { ClientConfig, SettingSources } from './config.ts';
 import { DEFAULT_WSL_DISTRO, detectEngine, Engine } from './engine.ts';
 import { localPositron } from './positron.ts';
 import { teamPositronNote } from './variant.ts';
-import { gitSshTarget, INCLUDE_MARKER, parseSshTarget, sshIncludePresent, type SshTarget } from './ssh.ts';
+import { gitSshTarget, INCLUDE_MARKER, parseSshTarget, sshIncludePresent, SSH_ENTRY_DIR, type SshTarget } from './ssh.ts';
 import { LOCAL_IDLE_MINUTES, transportFor } from './transport.ts';
 
 export interface Check {
@@ -243,7 +243,7 @@ async function checkGitea(cfg: ClientConfig, c: Ctx): Promise<Check[]> {
   }
   // Without any configuration the Configuration row says what to do; this would only repeat it
   if (!cfg.gitRemotes.length && cfg.hosts.length) {
-    out.push({ name: 'Gitea', ok: false, detail: 'gitRemotes is not set', fix: 'Set FNKC Projects -> Git Remotes, e.g. ssh://git@gitea.example.lan:2221/stats' });
+    out.push({ name: 'Gitea', ok: false, detail: 'gitRemotes is not set', fix: 'Set FNKC Projects SH -> Git Remotes, e.g. ssh://git@gitea.example.lan:2221/stats' });
   }
   return out;
 }
@@ -276,7 +276,7 @@ async function checkGpg(cfg: ClientConfig, c: Ctx): Promise<Check[]> {
   if (cfg.gitCryptKey) {
     return existsSync(cfg.gitCryptKey)
       ? [{ name: 'Data key', ok: true, detail: `git-crypt key file ${cfg.gitCryptKey}` }]
-      : [{ name: 'Data key', ok: false, detail: `gitCryptKey ${cfg.gitCryptKey} is not found`, fix: 'Fix the path in FNKC Projects -> Git Crypt Key, or clear it to use your GPG key' }];
+      : [{ name: 'Data key', ok: false, detail: `gitCryptKey ${cfg.gitCryptKey} is not found`, fix: 'Fix the path in FNKC Projects SH -> Git Crypt Key, or clear it to use your GPG key' }];
   }
   const keys = await tryRun('gpg', ['--list-secret-keys', '--with-colons']);
   if (!keys) {
@@ -346,7 +346,7 @@ async function checkHosts(cfg: ClientConfig, log: Logger, c: Ctx): Promise<Check
       out.push(days > TRUST_ROOT_MAX_DAYS
         // Refreshed weekly while the server reaches GitHub: this old, new images may soon be refused
         ? { name, ok: false, detail: `${detail}; its GitHub trust root was last refreshed ${days} days ago`,
-          fix: `Ask the server's admin to refresh it: sudo /opt/fnkc-ctl/refresh-trust-root.sh (without GitHub access: refresh-trust-root.sh --from <file>, see the admin guide)` }
+          fix: `Ask the server's admin to refresh it: sudo /opt/fnkc-ctl-sh/refresh-trust-root.sh (without GitHub access: refresh-trust-root.sh --from <file>, see the admin guide)` }
         : { name, ok: true, detail });
     } catch (e) {
       const msg = (e as Error).message;
@@ -362,7 +362,7 @@ async function checkHosts(cfg: ClientConfig, log: Logger, c: Ctx): Promise<Check
           name, ok: false, detail: msg,
           fix: /permission denied/i.test(msg)
             ? 'The server does not know your key yet: send your .pub file to its admin (fnkc-ctl admin add-user)'
-            : 'Check the network (VPN?) and the address in FNKC Projects -> Hosts',
+            : 'Check the network (VPN?) and the address in FNKC Projects SH -> Hosts',
         });
       }
     }
@@ -396,7 +396,7 @@ async function checkLocalDocker(cfg: ClientConfig, c: Ctx): Promise<Check> {
     if (installed) return { name, ok: true, detail: 'Docker Desktop, starts when a project runs here' };
     return {
       name, ok: false, detail: 'no Docker found',
-      fix: c.win ? 'Run "FNKC Projects: Set Up Docker on This Computer" (Docker in WSL, no Docker Desktop needed)'
+      fix: c.win ? 'Run "FNKC Projects SH: Set Up Docker on This Computer" (Docker in WSL, no Docker Desktop needed)'
         : 'Install Colima and the docker command (only needed to run projects on this computer)',
       command: c.mac ? 'brew install colima docker' : undefined,
       manual: c.mac ? 'Install Docker Desktop from docker.com/products/docker-desktop instead (check whether your organization needs a license for it)' : undefined,
@@ -425,8 +425,8 @@ async function checkLocalDocker(cfg: ClientConfig, c: Ctx): Promise<Check> {
 }
 
 export const CONFIGURATION_CHECK = 'Configuration';
-export const GET_CONFIG = 'Get config.json from your administrator and choose FNKC Projects: Import Configuration… ' +
-  '(or put it in ~/.config/fnkc-ctl/config.json)';
+export const GET_CONFIG = 'Get config.json from your administrator and choose FNKC Projects SH: Import Configuration… ' +
+  '(or put it in ~/.config/fnkc-ctl-sh/config.json)';
 
 /** Projects run on the team's servers: a configuration without one is not set up yet (or was never placed). */
 export function checkConfiguration(cfg: ClientConfig): Check {
@@ -446,9 +446,9 @@ function checkSshConfig(cfg: ClientConfig): Check {
     return { name, ok: true, detail: '~/.ssh/config does not include project connections yet: the next Open asks to add one line' };
   }
   let n = 0;
-  try { n = readdirSync(join(cfg.sshDir, 'fnkc')).filter((f) => f.endsWith('.conf')).length; } catch { /* none yet */ }
+  try { n = readdirSync(join(cfg.sshDir, SSH_ENTRY_DIR)).filter((f) => f.endsWith('.conf')).length; } catch { /* none yet */ }
   const marked = readFileSync(join(cfg.sshDir, 'config'), 'utf8').includes(INCLUDE_MARKER);
-  return { name, ok: true, detail: `~/.ssh/config includes ~/.ssh/fnkc (${n} project connection${n === 1 ? '' : 's'})` +
+  return { name, ok: true, detail: `~/.ssh/config includes ~/.ssh/fnkcsh (${n} project connection${n === 1 ? '' : 's'})` +
     `${marked ? '' : '; the line gets its explanatory comment on the next Open'}. To remove: FNKC: Remove SSH Configuration` };
 }
 

@@ -206,7 +206,7 @@ async function choose(deps: StartDeps, request: StartRequest, pinned: string): P
     deps.forgetChoice(pinned);
     const refreshed = await deps.imageToRun(pinned);
     if (!refreshed || refreshed.image === run.image) {
-      throw new Error(`${e.message}; rebuild this environment with FNKC Projects: Build Environment`);
+      throw new Error(`${e.message}; rebuild this environment with FNKC Projects SH: Build Environment`);
     }
     run = refreshed;
     request.positronImage = run;

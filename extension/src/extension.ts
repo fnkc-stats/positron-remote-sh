@@ -12,7 +12,7 @@ import { busyProcesses, type HostListing, type HostStop, keepProject, listProjec
 import { checkRemoval, deletedObjects, deleteProject, lostWork, nothingLost, removalReport, tagNote } from './client/remove.ts';
 import { NoPositronImage, teamPositron, teamPositronNote } from './client/variant.ts';
 import { pinImage, ProjectUnreachable } from './client/project.ts';
-import { downloadRelease, latestRelease, newer, serverReadiness, type ServerState } from './client/update.ts';
+import { downloadRelease, latestRelease, newer, RELEASE_REPOSITORY, serverReadiness, type ServerState } from './client/update.ts';
 import { localPositron } from './client/positron.ts';
 import { TransferCancelled } from './client/start.ts';
 import { type Check, CONFIGURATION_CHECK, GET_CONFIG, runChecks, type SettingLine, settingLines, settingSourceText } from './client/doctor.ts';
@@ -37,40 +37,40 @@ let pendingUpdates: PendingUpdates;
 
 export function activate(ctx: vscode.ExtensionContext) {
   extendPath();
-  output = vscode.window.createOutputChannel('FNKC Projects', { log: true });
+  output = vscode.window.createOutputChannel('FNKC Projects SH', { log: true });
   state = ctx.globalState;
   pendingUpdates = new PendingUpdates(ctx.globalState);
   // A lost lock must not end the extension host (and every other extension with it): say so instead
   setLockLossHandler((path) => {
     output.error(`lost the lock ${path} while an operation held it`);
-    void vscode.window.showErrorMessage('FNKC Projects lost a lock while it was working. Let the operation finish, then reload the window before the next one.', 'Reload Window')
+    void vscode.window.showErrorMessage('FNKC Projects SH lost a lock while it was working. Let the operation finish, then reload the window before the next one.', 'Reload Window')
       .then((c) => { if (c) void vscode.commands.executeCommand('workbench.action.reloadWindow'); });
   });
   void reportBackgroundStops(ctx);
   ctx.subscriptions.push(
     output,
-    command('fnkcProjects.open', () => open()),
-    command('fnkcProjects.stop', stop),
+    command('fnkcshProjects.open', () => open()),
+    command('fnkcshProjects.stop', stop),
     // Not passed directly: a view's title button hands the command its own argument, which is no preset
-    command('fnkcProjects.buildEnvironment', () => buildEnvironment()),
-    vscode.commands.registerCommand('fnkcProjects.showLog', () => output.show()),
-    vscode.commands.registerCommand('fnkcProjects.setupWindows', () => setupWindows(ctx)),
-    command('fnkcProjects.stopCurrent', () => stopCurrent(ctx)),
+    command('fnkcshProjects.buildEnvironment', () => buildEnvironment()),
+    vscode.commands.registerCommand('fnkcshProjects.showLog', () => output.show()),
+    vscode.commands.registerCommand('fnkcshProjects.setupWindows', () => setupWindows(ctx)),
+    command('fnkcshProjects.stopCurrent', () => stopCurrent(ctx)),
   );
   showStopButton(ctx);
   showProjectsPanel(ctx);
   showImagesPanel(ctx);
-  ctx.subscriptions.push(command('fnkcProjects.checkSetup', checkSetup));
-  ctx.subscriptions.push(command('fnkcProjects.removeSshConfig', removeSshConfiguration));
+  ctx.subscriptions.push(command('fnkcshProjects.checkSetup', checkSetup));
+  ctx.subscriptions.push(command('fnkcshProjects.removeSshConfig', removeSshConfiguration));
   ctx.subscriptions.push(reportChanged, vscode.workspace.registerTextDocumentContentProvider(REPORT_SCHEME,
     { onDidChange: reportChanged.event, provideTextDocumentContent: (u) => reports.get(u.path) ?? '' }));
-  ctx.subscriptions.push(command('fnkcProjects.checkForUpdates', () => checkForUpdates(ctx, true)));
-  ctx.subscriptions.push(command('fnkcProjects.clearImageCache', clearDownloadCache));
-  ctx.subscriptions.push(command('fnkcProjects.importConfig', importConfiguration));
+  ctx.subscriptions.push(command('fnkcshProjects.checkForUpdates', () => checkForUpdates(ctx, true)));
+  ctx.subscriptions.push(command('fnkcshProjects.clearImageCache', clearDownloadCache));
+  ctx.subscriptions.push(command('fnkcshProjects.importConfig', importConfiguration));
   watchConfiguration(ctx);
   void firstRunCheck(ctx);
   watchLongRunning(ctx);
-  if (vscode.workspace.getConfiguration('fnkcProjects').get<boolean>('checkForUpdates', true)) void checkForUpdates(ctx, false);
+  if (vscode.workspace.getConfiguration('fnkcshProjects').get<boolean>('checkForUpdates', true)) void checkForUpdates(ctx, false);
 }
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -88,14 +88,14 @@ async function checkForUpdates(ctx: vscode.ExtensionContext, manual: boolean) {
   }
   let release;
   try {
-    release = await latestRelease(config().envRepository);
+    release = await latestRelease(RELEASE_REPOSITORY);
   } catch (e) {
     output.warn(`update check: ${(e as Error).message}`);
     if (manual) throw e;
     return;
   }
   if (!release || !newer(release.version, mine)) {
-    if (manual) vscode.window.showInformationMessage(`FNKC Projects ${mine} is the newest version.`);
+    if (manual) vscode.window.showInformationMessage(`FNKC Projects SH ${mine} is the newest version.`);
     return;
   }
   if (!manual && ctx.globalState.get<string>('updateSkipped') === release.version) return;
@@ -104,7 +104,7 @@ async function checkForUpdates(ctx: vscode.ExtensionContext, manual: boolean) {
   if (behind.length) {
     output.info(`update ${release.version} waits for the server update of ${behind.join(', ')}`);
     if (manual) {
-      const notes = await vscode.window.showWarningMessage(`FNKC Projects ${release.version} needs a newer fnkc-ctl on ${behind.join(', ')}. ` +
+      const notes = await vscode.window.showWarningMessage(`FNKC Projects SH ${release.version} needs a newer fnkc-ctl on ${behind.join(', ')}. ` +
         'Ask your administrator to install the server bundle of the same release; the update is offered after that.', 'Release Notes');
       if (notes) void vscode.env.openExternal(vscode.Uri.parse(release.url));
     }
@@ -118,17 +118,17 @@ async function checkForUpdates(ctx: vscode.ExtensionContext, manual: boolean) {
   }
   const caution = unknown.length ? ` Could not check whether ${unknown.join(', ')} is ready for it.` : '';
   const choice = await vscode.window.showInformationMessage(
-    `FNKC Projects ${release.version} is available (you have ${mine}).${caution}`, 'Update', 'Release Notes', 'Skip This Version');
+    `FNKC Projects SH ${release.version} is available (you have ${mine}).${caution}`, 'Update', 'Release Notes', 'Skip This Version');
   if (choice === 'Release Notes') return void vscode.env.openExternal(vscode.Uri.parse(release.url));
   if (choice === 'Skip This Version') return void ctx.globalState.update('updateSkipped', release.version);
   if (choice !== 'Update') return;
-  const file = join(ctx.globalStorageUri.fsPath, `fnkc-projects-${release.version}.vsix`);
-  await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Updating FNKC Projects to ${release.version}` }, async () => {
+  const file = join(ctx.globalStorageUri.fsPath, `fnkcsh-projects-${release.version}.vsix`);
+  await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Updating FNKC Projects SH to ${release.version}` }, async () => {
     await downloadRelease(release, file);
     await vscode.commands.executeCommand('workbench.extensions.installExtension', vscode.Uri.file(file));
   });
-  output.info(`Installed FNKC Projects ${release.version} from ${release.vsix}`);
-  const reload = await vscode.window.showInformationMessage(`FNKC Projects ${release.version} is installed. Reload the window to use it.`, 'Reload Window');
+  output.info(`Installed FNKC Projects SH ${release.version} from ${release.vsix}`);
+  const reload = await vscode.window.showInformationMessage(`FNKC Projects SH ${release.version} is installed. Reload the window to use it.`, 'Reload Window');
   if (reload) await vscode.commands.executeCommand('workbench.action.reloadWindow');
 }
 
@@ -149,7 +149,7 @@ async function serverStates(cfg: ClientConfig): Promise<ServerState[]> {
 function showProjectsPanel(ctx: vscode.ExtensionContext) {
   const log: Logger = { info: (m) => output.info(m), warn: (m) => output.warn(m) };
   tree = new ProjectsTree(config, log, pendingUpdates);
-  const view = vscode.window.createTreeView('fnkcProjects.list', { treeDataProvider: tree });
+  const view = vscode.window.createTreeView('fnkcshProjects.list', { treeDataProvider: tree });
   projectsView = view;
   showConfigState();
   // Containers stop themselves when idle, so the panel refreshes while it is visible. A server's starts and stops
@@ -161,14 +161,14 @@ function showProjectsPanel(ctx: vscode.ExtensionContext) {
     // Coming back to the panel or the window shows the servers' containers as they are now, not up to a minute ago
     view.onDidChangeVisibility((e) => { if (e.visible) tree.refreshIfOlder(10_000); }),
     vscode.window.onDidChangeWindowState((w) => { if (w.focused && view.visible) tree.refreshIfOlder(10_000); }),
-    vscode.commands.registerCommand('fnkcProjects.refresh', () => tree.refresh()),
-    command('fnkcProjects.openItem', async (item?: Item) => {
+    vscode.commands.registerCommand('fnkcshProjects.refresh', () => tree.refresh()),
+    command('fnkcshProjects.openItem', async (item?: Item) => {
       if (item?.kind === 'project') await open({ project: item.container.repository ?? item.container.project, host: item.host });
     }),
-    command('fnkcProjects.openHere', async (item?: Item) => {
+    command('fnkcshProjects.openHere', async (item?: Item) => {
       if (item?.kind === 'host') await open({ host: item.host });
     }),
-    command('fnkcProjects.deleteItem', async (item?: Item) => {
+    command('fnkcshProjects.deleteItem', async (item?: Item) => {
       if (item?.kind !== 'project') return;
       if (item.container.running) {
         vscode.window.showWarningMessage(`${item.container.project} is running: stop it first, then delete it.`);
@@ -176,10 +176,10 @@ function showProjectsPanel(ctx: vscode.ExtensionContext) {
       }
       await deleteFlow(item.container.project, item.host, item.container.repository ?? item.container.project);
     }),
-    command('fnkcProjects.stopItem', async (item?: Item) => {
+    command('fnkcshProjects.stopItem', async (item?: Item) => {
       if (item?.kind !== 'project') return;
       const p = item.container.project;
-      if (currentProject() === p && currentConnection()?.host === item.host) return vscode.commands.executeCommand('fnkcProjects.stopCurrent');
+      if (currentProject() === p && currentConnection()?.host === item.host) return vscode.commands.executeCommand('fnkcshProjects.stopCurrent');
       if (!(await confirmStop(p, item.host))) return;
       const results = await Promise.resolve(vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Stopping ${p}` },
         () => stopProject(config(), p, item.host, log))).finally(() => tree.refresh());
@@ -258,8 +258,8 @@ async function confirmSshInclude(): Promise<boolean> {
   const add = 'Add the Line';
   const answer = await vscode.window.showInformationMessage('Add one line to your ~/.ssh/config?', {
     modal: true,
-    detail: 'Positron connects to project containers through SSH entries that FNKC Projects keeps apart from yours, in ' +
-      `~/.ssh/fnkc. One line at the top of ~/.ssh/config includes them:\n\n${INCLUDE_MARKER}\nInclude fnkc/*.conf\n\n` +
+    detail: 'Positron connects to project containers through SSH entries that FNKC Projects SH keeps apart from yours, in ' +
+      `~/.ssh/fnkcsh. One line at the top of ~/.ssh/config includes them:\n\n${INCLUDE_MARKER}\nInclude fnkcsh/*.conf\n\n` +
       'Your own entries are not changed. To take it out again: FNKC: Remove SSH Configuration.',
   }, add);
   return answer === add;
@@ -267,16 +267,16 @@ async function confirmSshInclude(): Promise<boolean> {
 
 async function removeSshConfiguration() {
   const remove = 'Remove';
-  const answer = await vscode.window.showWarningMessage('Remove the SSH configuration of FNKC Projects?', {
+  const answer = await vscode.window.showWarningMessage('Remove the SSH configuration of FNKC Projects SH?', {
     modal: true,
-    detail: 'Removes the Include line from ~/.ssh/config and the project connections in ~/.ssh/fnkc. Your own SSH entries, ' +
+    detail: 'Removes the Include line from ~/.ssh/config and the project connections in ~/.ssh/fnkcsh. Your own SSH entries, ' +
       'the containers and their files are not touched. Open project windows lose their connection; the next Open sets it up again (and asks first).',
   }, remove);
   if (answer !== remove) return;
   const cfg = config();
   const done = await removeSshSetup(cfg.sshDir, cfg.cacheDir);
-  output.info(`Removed: ${done.join('; ') || 'nothing (there was no FNKC Projects SSH configuration)'}`);
-  vscode.window.showInformationMessage(done.length ? `Removed ${done.join(' and ')}.` : 'There was no FNKC Projects SSH configuration to remove.');
+  output.info(`Removed: ${done.join('; ') || 'nothing (there was no FNKC Projects SH SSH configuration)'}`);
+  vscode.window.showInformationMessage(done.length ? `Removed ${done.join(' and ')}.` : 'There was no FNKC Projects SH SSH configuration to remove.');
 }
 
 /**
@@ -297,7 +297,7 @@ function showImagesPanel(ctx: vscode.ExtensionContext) {
     try { envRepository = config().envRepository; } catch { /* the default */ }
     return { envRepository, positron };
   });
-  const view = vscode.window.createTreeView('fnkcProjects.images', { treeDataProvider: images });
+  const view = vscode.window.createTreeView('fnkcshProjects.images', { treeDataProvider: images });
   // The badge counts templates that do not pin the newest image of their series
   images.onLoaded = (o) => {
     const behind = o.series.filter((g) => g.templateState === 'older' || g.templateState === 'not-published');
@@ -312,36 +312,36 @@ function showImagesPanel(ctx: vscode.ExtensionContext) {
   };
   ctx.subscriptions.push(
     view,
-    vscode.commands.registerCommand('fnkcProjects.images.refresh', () => images.refresh()),
-    command('fnkcProjects.images.copyPin', async (item?: ImageItem) => {
+    vscode.commands.registerCommand('fnkcshProjects.images.refresh', () => images.refresh()),
+    command('fnkcshProjects.images.copyPin', async (item?: ImageItem) => {
       const pin = pinOf(item);
       if (!pin) return;
       await vscode.env.clipboard.writeText(pin);
       vscode.window.showInformationMessage(`Copied: ${pin}`);
     }),
-    command('fnkcProjects.images.pinHere', async (item?: ImageItem) => {
+    command('fnkcshProjects.images.pinHere', async (item?: ImageItem) => {
       const pin = pinOf(item);
       if (pin) await pinInWorkspace(pin);
     }),
-    command('fnkcProjects.images.openRun', async (item?: ImageItem) => open(links(item).run)),
-    command('fnkcProjects.images.openCommit', async (item?: ImageItem) => open(links(item).commit)),
-    command('fnkcProjects.images.openPackages', async (item?: ImageItem) => open(links(item).packages)),
-    command('fnkcProjects.images.compare', async (item?: ImageItem) => {
+    command('fnkcshProjects.images.openRun', async (item?: ImageItem) => open(links(item).run)),
+    command('fnkcshProjects.images.openCommit', async (item?: ImageItem) => open(links(item).commit)),
+    command('fnkcshProjects.images.openPackages', async (item?: ImageItem) => open(links(item).packages)),
+    command('fnkcshProjects.images.compare', async (item?: ImageItem) => {
       if (item?.kind !== 'image') return;
       const newest = item.group.rows.find((r) => r.newest && r.variant === item.row.variant);
       if (newest?.commit && item.row.commit) open(compareLink(config().envRepository, item.row.commit, newest.commit));
     }),
-    command('fnkcProjects.images.openRegistry', async () => {
+    command('fnkcshProjects.images.openRegistry', async () => {
       const [owner] = config().envRepository.split('/');
       open(`https://github.com/orgs/${owner}/packages/container/package/r-env`);
     }),
-    command('fnkcProjects.images.copyRemoval', async (item?: ImageItem) => {
+    command('fnkcshProjects.images.copyRemoval', async (item?: ImageItem) => {
       if (item?.kind !== 'hostImage') return;
       const cmd = removalCommand(item.group, item.row);
       await vscode.env.clipboard.writeText(cmd);
       vscode.window.showInformationMessage(`Copied. Run it on ${item.group.ssh ?? item.group.host} as an administrator: ${cmd}`);
     }),
-    command('fnkcProjects.images.remove', async (item?: ImageItem) => {
+    command('fnkcshProjects.images.remove', async (item?: ImageItem) => {
       // Only Docker on this computer had images to remove here; a server's are the administrator's (copyRemoval)
       if (item?.kind !== 'hostImage' || item.group.ssh) return;
       throw new LocalDockerUnsupported(item.group.host);
@@ -421,11 +421,11 @@ function command<A extends unknown[]>(id: string, fn: (...args: A) => Promise<un
 export function errorActions(e: unknown, retry: () => Promise<void>): { label: string; run: () => Promise<unknown> }[] {
   const message = (e as Error).message;
   if (e instanceof QuotaExceeded) {
-    return [{ label: 'Stop a Project', run: () => Promise.resolve(vscode.commands.executeCommand('fnkcProjects.stop')) }];
+    return [{ label: 'Stop a Project', run: () => Promise.resolve(vscode.commands.executeCommand('fnkcshProjects.stop')) }];
   }
   if (e instanceof LockBusy) return [{ label: 'Retry', run: retry }];
   if (e instanceof ProjectUnreachable && /^Gitea has no repository/.test(message)) {
-    return [{ label: 'Open Project…', run: () => Promise.resolve(vscode.commands.executeCommand('fnkcProjects.open')) }, checkSetupAction];
+    return [{ label: 'Open Project…', run: () => Promise.resolve(vscode.commands.executeCommand('fnkcshProjects.open')) }, checkSetupAction];
   }
   // Failures on the server, which Check Setup on this computer cannot find: by their code, or by their wording for those
   // that have no code yet
@@ -438,7 +438,7 @@ export function errorActions(e: unknown, retry: () => Promise<void>): { label: s
   }
   return [checkSetupAction];
 }
-const checkSetupAction = { label: 'Check Setup', run: () => Promise.resolve(vscode.commands.executeCommand('fnkcProjects.checkSetup')) };
+const checkSetupAction = { label: 'Check Setup', run: () => Promise.resolve(vscode.commands.executeCommand('fnkcshProjects.checkSetup')) };
 
 function config(): ClientConfig {
   return clientConfig(rawConfig());
@@ -459,7 +459,7 @@ function showConfigState() {
     setup = 'error';
     error = (e as Error).message.replace(/^config: /, '');
   }
-  void vscode.commands.executeCommand('setContext', 'fnkcProjects.setup', setup);
+  void vscode.commands.executeCommand('setContext', 'fnkcshProjects.setup', setup);
   if (projectsView) projectsView.message = error && `The configuration has an error: ${error}`;
 }
 
@@ -479,7 +479,7 @@ function watchConfiguration(ctx: vscode.ExtensionContext) {
   const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(dirname(file)), basename(file)));
   ctx.subscriptions.push(
     watcher, watcher.onDidCreate(changed), watcher.onDidChange(changed), watcher.onDidDelete(changed),
-    vscode.workspace.onDidChangeConfiguration((e) => { if (e.affectsConfiguration('fnkcProjects')) changed(); }),
+    vscode.workspace.onDidChangeConfiguration((e) => { if (e.affectsConfiguration('fnkcshProjects')) changed(); }),
     { dispose: () => clearTimeout(timer) },
   );
 }
@@ -517,7 +517,7 @@ async function importConfiguration() {
   if (existsSync(to)) {
     if (readFileSync(to, 'utf8') === text) {
       vscode.window.showInformationMessage(`${to} already has this configuration.`, 'Check Setup')
-        .then((b) => { if (b) void vscode.commands.executeCommand('fnkcProjects.checkSetup'); });
+        .then((b) => { if (b) void vscode.commands.executeCommand('fnkcshProjects.checkSetup'); });
       return;
     }
     const replace = await vscode.window.showWarningMessage(`Replace the configuration in ${to}?`,
@@ -532,20 +532,20 @@ async function importConfiguration() {
   // Settings win over the file (rawConfig): say so when they would hide what was just imported
   const { user } = settingValues();
   const overridden = ['hosts', 'gitRemotes'].filter((k) => settingSet(user[k]));
-  const note = overridden.length ? ` Your Settings still set ${overridden.map((k) => `FNKC Projects → ${k}`).join(' and ')}, which win over the file.` : '';
+  const note = overridden.length ? ` Your Settings still set ${overridden.map((k) => `FNKC Projects SH → ${k}`).join(' and ')}, which win over the file.` : '';
   showConfigState();
   tree?.refresh();
   images?.refresh();
   const b = await vscode.window.showInformationMessage(`The configuration is in ${to}.${kept}${note} Check the setup now?`, 'Check Setup');
-  if (b) await vscode.commands.executeCommand('fnkcProjects.checkSetup');
+  if (b) await vscode.commands.executeCommand('fnkcshProjects.checkSetup');
 }
 
 /**
- * The FNKC Projects settings: the user's own values, and which keys a workspace sets too. Connection and secret
+ * The FNKC Projects SH settings: the user's own values, and which keys a workspace sets too. Connection and secret
  * policy is personal machine configuration, never repository settings: only the user's values are used.
  */
 function settingValues(): SettingValues {
-  const s = vscode.workspace.getConfiguration('fnkcProjects');
+  const s = vscode.workspace.getConfiguration('fnkcshProjects');
   const user: Record<string, unknown> = {};
   const workspace: string[] = [];
   for (const k of [...SETTING_KEYS, 'idleMinutes']) {
@@ -583,7 +583,7 @@ async function confirmEmptyAgent(): Promise<boolean> {
   const choice = await vscode.window.showWarningMessage(
     'Your SSH key is not loaded (ssh-agent has no keys), so the project cannot be cloned from Gitea. ' +
     'Run Check Setup → ssh-agent, then open again.', check, anyway);
-  if (choice === check) void vscode.commands.executeCommand('fnkcProjects.checkSetup');
+  if (choice === check) void vscode.commands.executeCommand('fnkcshProjects.checkSetup');
   return choice === anyway;
 }
 
@@ -616,10 +616,10 @@ async function pickHost(cfg: ClientConfig): Promise<string | undefined> {
 /** Without a host nothing can open or stop: says how to set up (the panel's welcome says the same). */
 async function notSetUp(cfg: ClientConfig): Promise<boolean> {
   if (cfg.hosts.length) return false;
-  const b = await vscode.window.showWarningMessage('FNKC Projects is not set up yet: get config.json from your administrator, then import it.',
+  const b = await vscode.window.showWarningMessage('FNKC Projects SH is not set up yet: get config.json from your administrator, then import it.',
     'Import Configuration…', 'Check Setup');
-  if (b === 'Import Configuration…') await vscode.commands.executeCommand('fnkcProjects.importConfig');
-  else if (b) await vscode.commands.executeCommand('fnkcProjects.checkSetup');
+  if (b === 'Import Configuration…') await vscode.commands.executeCommand('fnkcshProjects.importConfig');
+  else if (b) await vscode.commands.executeCommand('fnkcshProjects.checkSetup');
   return true;
 }
 
@@ -914,7 +914,7 @@ async function stop() {
   }
   if (!pick) return;
   // This window's own project: its files are saved first, and the window closes
-  if (currentProject() === pick.label && currentConnection()?.host === pick.host) return void vscode.commands.executeCommand('fnkcProjects.stopCurrent');
+  if (currentProject() === pick.label && currentConnection()?.host === pick.host) return void vscode.commands.executeCommand('fnkcshProjects.stopCurrent');
   if (!(await confirmStop(pick.label, pick.host))) return;
   const log: Logger = { info: (m) => output.info(m), warn: (m) => output.warn(m) };
   const results = await Promise.resolve(vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Stopping ${pick.label}` },
@@ -926,7 +926,7 @@ async function stop() {
 function setupWindows(ctx: vscode.ExtensionContext) {
   const script = vscode.Uri.joinPath(ctx.extensionUri, 'windows', 'setup-wsl.ps1').fsPath;
   const t = vscode.window.createTerminal({
-    name: 'FNKC Projects setup',
+    name: 'FNKC Projects SH setup',
     shellPath: 'powershell.exe',
     shellArgs: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-NoExit', '-File', script],
   });
@@ -953,11 +953,11 @@ function showStopButton(ctx: vscode.ExtensionContext) {
   const project = currentProject();
   if (!project) return;
   const host = currentConnection()?.host ?? 'unknown host';
-  const item = vscode.window.createStatusBarItem('fnkcProjects.stop', vscode.StatusBarAlignment.Left, 100);
-  item.name = 'FNKC Projects: stop this project';
+  const item = vscode.window.createStatusBarItem('fnkcshProjects.stop', vscode.StatusBarAlignment.Left, 100);
+  item.name = 'FNKC Projects SH: stop this project';
   item.text = `$(debug-stop) ${project} (${host})`;
   item.tooltip = `Stop the container of ${project} on '${host}' and close this window. Files are kept.`;
-  item.command = 'fnkcProjects.stopCurrent';
+  item.command = 'fnkcshProjects.stopCurrent';
   item.show();
   ctx.subscriptions.push(item);
 }
@@ -969,7 +969,7 @@ function showStopButton(ctx: vscode.ExtensionContext) {
 async function stopCurrent(ctx: vscode.ExtensionContext) {
   const project = currentProject();
   if (!project) {
-    await vscode.commands.executeCommand('fnkcProjects.stop');
+    await vscode.commands.executeCommand('fnkcshProjects.stop');
     return;
   }
   const raw = rawConfig();
@@ -1027,7 +1027,7 @@ async function reportBackgroundStops(ctx: vscode.ExtensionContext) {
         `Stopping ${s.project ?? 'a project'}${s.host ? ` on '${s.host}'` : ''} after its window closed did not succeed: ${s.message ?? 'no details'}. It may still be running.`,
         again, 'Show Log');
       if (choice === 'Show Log') output.show();
-      if (choice === again) await vscode.commands.executeCommand('fnkcProjects.stop');
+      if (choice === again) await vscode.commands.executeCommand('fnkcshProjects.stop');
     } else if (/^stop-\d+-\d+\.json$/.test(f)) {
       try { if (Date.now() - statSync(join(dir, f)).mtimeMs > DAY) rmSync(join(dir, f), { force: true }); } catch { /* gone */ }
     }
@@ -1064,7 +1064,7 @@ async function checks(): Promise<Check[]> {
   } catch (e) {
     // A broken setting is a problem to show like the others, not an error that hides them all
     return [{ name: CONFIGURATION_CHECK, ok: false, detail: (e as Error).message.replace(/^config: /, ''),
-      fix: `Correct it in Settings (search for FNKC Projects) or in ${clientConfigPath()}, then run Check Setup again; ` +
+      fix: `Correct it in Settings (search for FNKC Projects SH) or in ${clientConfigPath()}, then run Check Setup again; ` +
         'if the file came from your administrator, ask them for a corrected one' }, updatesCheck()];
   }
   return [...await runChecks(cfg, log, { appRoot: vscode.env.appRoot, platform: fixPlatform, osRelease: fixOsRelease,
@@ -1135,11 +1135,11 @@ async function fixCheck(c: Check): Promise<void> {
     return;
   }
   if (c.name === CONFIGURATION_CHECK && c.fix === GET_CONFIG) {
-    await vscode.commands.executeCommand('fnkcProjects.importConfig');
+    await vscode.commands.executeCommand('fnkcshProjects.importConfig');
     return;
   }
   if (/Set Up Docker on This Computer/.test(c.fix ?? '')) {
-    await vscode.commands.executeCommand('fnkcProjects.setupWindows');
+    await vscode.commands.executeCommand('fnkcshProjects.setupWindows');
     return;
   }
   if (!c.command) {
@@ -1165,7 +1165,7 @@ async function fixCheck(c: Check): Promise<void> {
   const result = elevated ? await runElevated(c.command) : await runInTerminal(c);
   if (!result) {
     vscode.window.showInformationMessage('The command runs in the terminal below. When it has finished, run Check Setup again.', 'Check Setup')
-      .then((b) => { if (b) void vscode.commands.executeCommand('fnkcProjects.checkSetup'); });
+      .then((b) => { if (b) void vscode.commands.executeCommand('fnkcshProjects.checkSetup'); });
     return;
   }
   output.info(`Check Setup: the fix of ${c.name} ended (exit code ${result.exitCode ?? 'unknown'})`);
@@ -1175,7 +1175,7 @@ async function fixCheck(c: Check): Promise<void> {
   if (!now || now.ok) {
     const more = left ? ` ${left} other problem${left > 1 ? 's are' : ' is'} left.` : '';
     const b = await vscode.window.showInformationMessage(`${c.name} is ready now.${more}`, ...(left ? ['Check Setup'] : []));
-    if (b) await vscode.commands.executeCommand('fnkcProjects.checkSetup');
+    if (b) await vscode.commands.executeCommand('fnkcshProjects.checkSetup');
     return;
   }
   const o = explainFailure(c, result.exitCode, result.output, now);
@@ -1257,13 +1257,13 @@ async function firstRunCheck(ctx: vscode.ExtensionContext) {
     await ctx.globalState.update('setupRemindedAt', Date.now());
     const unconfigured = failed.find((c) => c.name === CONFIGURATION_CHECK && c.fix === GET_CONFIG);
     const choice = unconfigured
-      ? await vscode.window.showWarningMessage('FNKC Projects is not set up yet: get config.json from your administrator, then import it.',
+      ? await vscode.window.showWarningMessage('FNKC Projects SH is not set up yet: get config.json from your administrator, then import it.',
         'Import Configuration…', 'Check Setup', DONT_REMIND)
       : await vscode.window.showWarningMessage(
-        `FNKC Projects: ${failed.map((c) => c.name).join(', ')} need${failed.length > 1 ? '' : 's'} attention.`, 'Check Setup', DONT_REMIND);
+        `FNKC Projects SH: ${failed.map((c) => c.name).join(', ')} need${failed.length > 1 ? '' : 's'} attention.`, 'Check Setup', DONT_REMIND);
     if (choice === DONT_REMIND) await ctx.globalState.update('setupChecked', true);
-    else if (choice === 'Import Configuration…') await vscode.commands.executeCommand('fnkcProjects.importConfig');
-    else if (choice) await vscode.commands.executeCommand('fnkcProjects.checkSetup');
+    else if (choice === 'Import Configuration…') await vscode.commands.executeCommand('fnkcshProjects.importConfig');
+    else if (choice) await vscode.commands.executeCommand('fnkcshProjects.checkSetup');
   } catch (e) {
     output.warn(`first-run check: ${(e as Error).message}`);
   } finally {

@@ -47,7 +47,7 @@ export async function gh(args: string[]): Promise<string> {
 export function buildRequest(req: Partial<BuildRequest>): string {
   const positron = req.positron ?? '<Positron version>';
   return `Please build the environment ${req.environment ?? '<environment image or R series>'} for Positron ${positron} ` +
-    `(FNKC Projects: Build Environment, or: fnkc-ctl build ${req.environment ?? '<environment>'} --positron ${positron}).`;
+    `(FNKC Projects SH: Build Environment, or: fnkc-ctl build ${req.environment ?? '<environment>'} --positron ${positron}).`;
 }
 
 /** This computer cannot start builds: what is missing, for whom the fix is, and the request for an administrator. */

@@ -101,7 +101,7 @@ export function explainFailure(c: Check, exitCode: number | undefined, output: s
 export function adminReport(c: Check, platform: NodeJS.Platform, output = ''): string {
   const tail = strip(output).trim().split('\n').slice(-30).join('\n');
   return [
-    `FNKC Projects, Check Setup on ${platform === 'win32' ? 'Windows' : platform === 'darwin' ? 'macOS' : 'Linux'}: "${c.name}" is not ready`,
+    `FNKC Projects SH, Check Setup on ${platform === 'win32' ? 'Windows' : platform === 'darwin' ? 'macOS' : 'Linux'}: "${c.name}" is not ready`,
     `Found: ${c.detail}`,
     c.fix && `Suggested fix: ${c.fix}`,
     c.command && `Command${c.admin ? ' (needs administrator rights)' : ''}: ${c.command}`,

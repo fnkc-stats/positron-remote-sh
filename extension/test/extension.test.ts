@@ -18,7 +18,7 @@ const DIGEST = `sha256:${createHash('sha256').update(INDEX).digest('hex')}`;
 const fetched: string[] = [];
 /** The extension's newest GitHub release (extension.yml), served by the fetch stub; undefined: none. */
 let release: { version: string; vsix: Buffer; sum?: string } | undefined;
-const RELEASES = 'https://api.github.com/repos/fnkc-stats/positron-remote/releases/latest';
+const RELEASES = 'https://api.github.com/repos/fnkc-stats/positron-remote-sh/releases/latest';
 
 // gh as the build needs it: the repository's series and team Positron, Positron releases, a dispatched run
 const FAKE_GH = `#!/usr/bin/env node
@@ -67,13 +67,13 @@ before(async () => {
       return new Response(INDEX, { status: 200, headers: { 'content-type': 'application/vnd.oci.image.index.v1+json' } });
     }
     if (String(url) === RELEASES && release) {
-      return Response.json({ tag_name: `fnkc-projects-v${release.version}`, html_url: 'https://github.test/release', assets: [
-        { name: 'fnkc-projects.vsix', browser_download_url: 'https://github.test/dl/fnkc-projects.vsix' },
-        { name: 'fnkc-projects.vsix.sha256', browser_download_url: 'https://github.test/dl/fnkc-projects.vsix.sha256' }] });
+      return Response.json({ tag_name: `fnkcsh-projects-v${release.version}`, html_url: 'https://github.test/release', assets: [
+        { name: 'fnkcsh-projects.vsix', browser_download_url: 'https://github.test/dl/fnkcsh-projects.vsix' },
+        { name: 'fnkcsh-projects.vsix.sha256', browser_download_url: 'https://github.test/dl/fnkcsh-projects.vsix.sha256' }] });
     }
-    if (String(url) === 'https://github.test/dl/fnkc-projects.vsix' && release) return new Response(release.vsix);
-    if (String(url) === 'https://github.test/dl/fnkc-projects.vsix.sha256' && release) {
-      return new Response(`${release.sum ?? createHash('sha256').update(release.vsix).digest('hex')}  fnkc-projects.vsix\n`);
+    if (String(url) === 'https://github.test/dl/fnkcsh-projects.vsix' && release) return new Response(release.vsix);
+    if (String(url) === 'https://github.test/dl/fnkcsh-projects.vsix.sha256' && release) {
+      return new Response(`${release.sum ?? createHash('sha256').update(release.vsix).digest('hex')}  fnkcsh-projects.vsix\n`);
     }
     return new Response('not found', { status: 404 });
   }) as typeof fetch;
@@ -100,7 +100,7 @@ test('every setting the extension reads is declared in package.json', () => {
   const src = readFileSync(join(ROOT, 'src', 'extension.ts'), 'utf8');
   const keys = /for \(const k of \[([^\]]+)\]\)/.exec(src)![1].match(/'([^']+)'/g)!.map((k) => k.slice(1, -1));
   const declared = Object.keys(manifest.contributes.configuration.properties ?? manifest.contributes.configuration[0].properties);
-  for (const k of [...keys, 'idleMinutes']) assert.ok(declared.includes(`fnkcProjects.${k}`), `setting fnkcProjects.${k} is not declared`);
+  for (const k of [...keys, 'idleMinutes']) assert.ok(declared.includes(`fnkcshProjects.${k}`), `setting fnkcshProjects.${k} is not declared`);
 });
 
 test('Build Environment: an environment and a Positron release, a dispatched run, the published image found by its tag', async () => {
@@ -118,7 +118,7 @@ test('Build Environment: an environment and a Positron release, a dispatched run
     return items.find((i) => i.label === (asked.length === 1 ? 'R 4.6' : '2026.07.1-5'));
   };
 
-  await vscode.commands.executeCommand('fnkcProjects.buildEnvironment');
+  await vscode.commands.executeCommand('fnkcshProjects.buildEnvironment');
 
   assert.deepEqual(vscode.ui.shown.filter((s) => s.kind === 'error'), []);
   assert.deepEqual(asked[0].labels, ["This project's environment", 'R 4.6', 'R 4.5'], "the open project's, then the newest of each series");
@@ -162,7 +162,7 @@ test('Build Environment: cancelling the watch leaves the run going; Resume Watch
     };
 
     try {
-      await vscode.commands.executeCommand('fnkcProjects.buildEnvironment');
+      await vscode.commands.executeCommand('fnkcshProjects.buildEnvironment');
     } finally {
       delete process.env.FAKE_GH_RUN;
     }
@@ -192,7 +192,7 @@ test("Build Environment for the open project's environment", async () => {
   vscode.ui.workspaceFolders = [{ uri: vscode.Uri.file(join(work, 'project')), name: 'project', index: 0 }];
   let n = 0;
   vscode.ui.quickPick = (items) => items[n++ === 0 ? 0 : items.findIndex((i) => i.label === '2026.07.1-5')];
-  await vscode.commands.executeCommand('fnkcProjects.buildEnvironment');
+  await vscode.commands.executeCommand('fnkcshProjects.buildEnvironment');
   const dispatch = readFileSync(ghLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[]).find((c) => c[0] === 'workflow')!;
   assert.ok(dispatch.includes(`base=${own}`), dispatch.join(' '));
 });
@@ -213,7 +213,7 @@ test('Build Environment in a multi-root window: the environments of the folders 
       asked ??= { labels: items.map((i) => i.label), descriptions: items.map((i) => i.description) };
       return undefined;
     };
-    await vscode.commands.executeCommand('fnkcProjects.buildEnvironment');
+    await vscode.commands.executeCommand('fnkcshProjects.buildEnvironment');
     assert.deepEqual(vscode.ui.shown.filter((s) => s.kind === 'error'), []);
     return asked!;
   };
@@ -239,8 +239,8 @@ test('Build Environment in a multi-root window: the environments of the folders 
 test("This window's project: the first workspace folder on a project container, not only the first folder", () => {
   vscode.ui.reset();
   const alias = 'fnkc-demo-lab';
-  mkdirSync(join(work, '.ssh', 'fnkc'), { recursive: true });
-  writeFileSync(join(work, '.ssh', 'fnkc', `${alias}.json`), JSON.stringify({ project: 'demo', host: 'lab', alias }));
+  mkdirSync(join(work, '.ssh', 'fnkcsh'), { recursive: true });
+  writeFileSync(join(work, '.ssh', 'fnkcsh', `${alias}.json`), JSON.stringify({ project: 'demo', host: 'lab', alias }));
   const remote = (authority: string, index: number) =>
     ({ uri: vscode.Uri.from({ scheme: 'vscode-remote', authority, path: '/home/analyst/demo' }), name: 'demo', index });
   const local = { uri: vscode.Uri.file(join(work, 'notes')), name: 'notes', index: 0 };
@@ -257,7 +257,7 @@ test('Build Environment: cancelling the series question starts nothing', async (
   process.env.PATH = pathWithGh;
   writeFileSync(ghLog, '');
   vscode.ui.quickPick = () => undefined;
-  await vscode.commands.executeCommand('fnkcProjects.buildEnvironment');
+  await vscode.commands.executeCommand('fnkcshProjects.buildEnvironment');
   assert.ok(!readFileSync(ghLog, 'utf8').includes('"workflow"'));
 });
 
@@ -280,7 +280,7 @@ test('Build Environment says exactly what keeps this computer from building, and
     let buttons: string[] = [];
     vscode.ui.warning = (_m, b) => { buttons = b; return 'Copy Request'; };
     vscode.ui.quickPick = () => assert.fail(`${name}: no question before the access check`);
-    await vscode.commands.executeCommand('fnkcProjects.buildEnvironment');
+    await vscode.commands.executeCommand('fnkcshProjects.buildEnvironment');
     const warning = vscode.ui.shown.find((s) => s.kind === 'warning');
     assert.ok(warning && found.test(warning.message) && next.test(warning.message), `${name}: ${JSON.stringify(vscode.ui.shown)}`);
     assert.deepEqual(vscode.ui.shown.filter((s) => s.kind === 'error'), [], `${name}: a warning, not an error`);
@@ -328,8 +328,8 @@ test('Environment Images with no registry, Gitea or host: every line says what i
   // A registry that has nothing (the other tests' stub serves tags)
   const served = globalThis.fetch;
   globalThis.fetch = (async () => new Response('not found', { status: 404 })) as typeof fetch;
-  await vscode.commands.executeCommand('fnkcProjects.images.refresh');
-  const { provider, view } = vscode.trees.get('fnkcProjects.images')!;
+  await vscode.commands.executeCommand('fnkcshProjects.images.refresh');
+  const { provider, view } = vscode.trees.get('fnkcshProjects.images')!;
   const tree = provider as import('../src/images-view.ts').ImagesTree;
   const lines = await Promise.all((await tree.getChildren()).map(async (i) => {
     const t = tree.getTreeItem(i) as unknown as { label: string; description?: string; tooltip?: string };
@@ -347,13 +347,13 @@ test('Copy Pin and Pin Here from the Environment Images panel', async () => {
   vscode.ui.reset();
   const image = `ghcr.io/fnkc-stats/r-env@sha256:${'c'.repeat(64)}`;
   const row = { tag: 't', reference: image, digest: `sha256:${'c'.repeat(64)}`, variant: '4.6', architectures: [], labels: {} };
-  await vscode.commands.executeCommand('fnkcProjects.images.copyPin', { kind: 'image', row, group: { rows: [row] } });
+  await vscode.commands.executeCommand('fnkcshProjects.images.copyPin', { kind: 'image', row, group: { rows: [row] } });
   assert.equal(vscode.ui.clipboard, image);
   const project = join(work, 'pin-here');
   mkdirSync(project, { recursive: true });
   writeFileSync(join(project, 'container.json'), JSON.stringify({ image: 'old' }));
   vscode.ui.workspaceFolders = [{ uri: vscode.Uri.file(project), name: 'p', index: 0 }];
-  await vscode.commands.executeCommand('fnkcProjects.images.pinHere', { kind: 'image', row, group: { rows: [row] } });
+  await vscode.commands.executeCommand('fnkcshProjects.images.pinHere', { kind: 'image', row, group: { rows: [row] } });
   assert.equal(JSON.parse(readFileSync(join(project, 'container.json'), 'utf8')).image, image);
   assert.deepEqual(vscode.ui.shown.filter((s) => s.kind === 'error'), []);
   assert.ok(vscode.ui.shown.some((s) => s.message.startsWith(`Pinned in ${join(project, 'container.json')}.`)), 'names the edited file');
@@ -374,7 +374,7 @@ test('Pin Here with several workspace folders: only those with container.json co
   vscode.ui.workspaceFolders = folders;
   let asked = 0;
   vscode.ui.quickPick = () => { asked++; return undefined; };
-  await vscode.commands.executeCommand('fnkcProjects.images.pinHere', item);
+  await vscode.commands.executeCommand('fnkcshProjects.images.pinHere', item);
   assert.equal(asked, 0, 'one eligible folder: no picker');
   assert.equal(pinned(second), image);
   assert.ok(vscode.ui.shown.some((s) => s.message.startsWith(`Pinned in ${join(second, 'container.json')}.`)), JSON.stringify(vscode.ui.shown));
@@ -386,7 +386,7 @@ test('Pin Here with several workspace folders: only those with container.json co
   vscode.ui.workspaceFolders = folders;
   let labels: string[] = [];
   vscode.ui.quickPick = (items) => { labels = items.map((i) => i.label); return items.find((i) => i.label === 'multi-b'); };
-  await vscode.commands.executeCommand('fnkcProjects.images.pinHere', item);
+  await vscode.commands.executeCommand('fnkcshProjects.images.pinHere', item);
   assert.deepEqual(labels, ['multi-a', 'multi-b']);
   assert.equal(pinned(second), image);
   assert.equal(pinned(first), 'old');
@@ -397,7 +397,7 @@ test('Pin Here with several workspace folders: only those with container.json co
   writeFileSync(join(second, 'container.json'), JSON.stringify({ image: 'old' }));
   vscode.ui.workspaceFolders = folders;
   vscode.ui.quickPick = () => undefined;
-  await vscode.commands.executeCommand('fnkcProjects.images.pinHere', item);
+  await vscode.commands.executeCommand('fnkcshProjects.images.pinHere', item);
   assert.equal(pinned(first), 'old');
   assert.equal(pinned(second), 'old');
   assert.deepEqual(vscode.ui.shown, []);
@@ -405,7 +405,7 @@ test('Pin Here with several workspace folders: only those with container.json co
   // No folder has it: the pin is copied instead
   vscode.ui.reset();
   vscode.ui.workspaceFolders = [folders[0]];
-  await vscode.commands.executeCommand('fnkcProjects.images.pinHere', item);
+  await vscode.commands.executeCommand('fnkcshProjects.images.pinHere', item);
   assert.equal(vscode.ui.clipboard, image);
   assert.match((vscode.ui.shown as { message: string }[]).map((s) => s.message).join('\n'), /No open folder has container\.json/);
 });
@@ -414,7 +414,7 @@ test('Check for Updates: a newer release is downloaded, checked against its chec
   vscode.ui.reset();
   release = { version: '0.3.12', vsix: Buffer.from('a vsix') };
   vscode.ui.info = (m, buttons) => (/0\.3\.12 is available \(you have 0\.3\.5\)/.test(m) ? 'Update' : buttons.includes('Reload Window') ? 'Reload Window' : undefined);
-  await vscode.commands.executeCommand('fnkcProjects.checkForUpdates');
+  await vscode.commands.executeCommand('fnkcshProjects.checkForUpdates');
   const install = vscode.ui.ran.find((r) => r.id === 'workbench.extensions.installExtension');
   assert.ok(install, JSON.stringify(vscode.ui.shown));
   const file = (install.args[0] as vscode.Uri).fsPath;
@@ -426,7 +426,7 @@ test('Check for Updates: a download that does not match its checksum is not inst
   vscode.ui.reset();
   release = { version: '0.3.13', vsix: Buffer.from('tampered'), sum: 'f'.repeat(64) };
   vscode.ui.info = () => 'Update';
-  await vscode.commands.executeCommand('fnkcProjects.checkForUpdates');
+  await vscode.commands.executeCommand('fnkcshProjects.checkForUpdates');
   assert.equal(vscode.ui.ran.length, 0);
   assert.ok(vscode.ui.shown.some((s) => s.kind === 'error' && /does not match its checksum/.test(s.message)), JSON.stringify(vscode.ui.shown));
 });
@@ -435,7 +435,7 @@ test('Check for Updates: the installed version is the newest, or there is no rel
   for (const r of [{ version: '0.3.5', vsix: Buffer.from('') }, undefined]) {
     vscode.ui.reset();
     release = r;
-    await vscode.commands.executeCommand('fnkcProjects.checkForUpdates');
+    await vscode.commands.executeCommand('fnkcshProjects.checkForUpdates');
     assert.equal(vscode.ui.ran.length, 0);
     assert.ok(vscode.ui.shown.some((s) => /0\.3\.5 is the newest version/.test(s.message)), JSON.stringify(vscode.ui.shown));
   }
@@ -497,7 +497,7 @@ test('Stop with no host answering says which could not be checked, not "No runni
   vscode.ui.settings.hosts = [{ name: 'server', ssh: 'fnkc@127.0.0.1:9' }];
   let asked = 0;
   vscode.ui.warning = (_m, buttons) => (++asked === 1 ? buttons.find((b) => b === 'Retry') : undefined);
-  await vscode.commands.executeCommand('fnkcProjects.stop');
+  await vscode.commands.executeCommand('fnkcshProjects.stop');
   assert.equal(asked, 2, 'Retry listed the hosts again');
   assert.deepEqual(vscode.ui.shown.map((s) => [s.kind, s.message]),
     [['warning', "Could not check 'server'. Reconnect and retry."], ['warning', "Could not check 'server'. Reconnect and retry."]]);

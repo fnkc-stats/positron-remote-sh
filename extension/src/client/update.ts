@@ -1,5 +1,6 @@
-// Updates of the extension: CI publishes each version as a GitHub release of the infrastructure repository
-// (extension.yml: tag fnkc-projects-v<version>, assets fnkc-projects.vsix and its .sha256). The repository is public,
+// Updates of the extension: the release workflow publishes each version as a GitHub release of this repository,
+// RELEASE_REPOSITORY (tag fnkcsh-projects-v<version>, assets fnkcsh-projects.vsix and its .sha256), never of
+// positron-remote, whose own extension is a different one (plan.md decisions 4, 7). The repository is public,
 // so the newest release is read without credentials. The extension asks once a day and on request; the vsix is
 // checked against its checksum before Positron installs it.
 import { createHash } from 'node:crypto';
@@ -7,16 +8,18 @@ import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { serves } from '../protocol.ts';
 
-export const VSIX = 'fnkc-projects.vsix';
+/** Where this extension's releases are published; not envRepository, which only builds the images. */
+export const RELEASE_REPOSITORY = 'fnkc-stats/positron-remote-sh';
+export const VSIX = 'fnkcsh-projects.vsix';
 /** The release's server requirements (extension.yml writes it from `fnkc-ctl --version --json`). */
-export const COMPAT = 'fnkc-projects-compat.json';
+export const COMPAT = 'fnkcsh-projects-compat.json';
 
 /** What a release needs from every server it talks to (protocol.ts: PROTOCOL_VERSION, CAPABILITIES). */
 export interface Requirements {
   protocol: number;
   capabilities: string[];
 }
-const TAG_RE = /^fnkc-projects-v([0-9]+\.[0-9]+\.[0-9]+)$/;
+const TAG_RE = /^fnkcsh-projects-v([0-9]+\.[0-9]+\.[0-9]+)$/;
 
 export interface Release {
   version: string;
@@ -36,7 +39,7 @@ export function newer(a: string, b: string): boolean {
   return false;
 }
 
-const get = (url: string, accept: string) => fetch(url, { headers: { accept, 'user-agent': 'fnkc-projects' }, signal: AbortSignal.timeout(30_000) });
+const get = (url: string, accept: string) => fetch(url, { headers: { accept, 'user-agent': 'fnkcsh-projects' }, signal: AbortSignal.timeout(30_000) });
 
 /** The newest release of the extension in `repository` (owner/name), or undefined if there is none. */
 export async function latestRelease(repository: string): Promise<Release | undefined> {
@@ -88,11 +91,11 @@ export function serverReadiness(requires: Requirements | undefined, servers: Ser
 /** Downloads the release's vsix to `file` after checking it against the published checksum. */
 export async function downloadRelease(release: Release, file: string): Promise<void> {
   const [vsix, sum] = await Promise.all([get(release.vsix, 'application/octet-stream'), get(release.sha256, 'text/plain')]);
-  if (!vsix.ok || !sum.ok) throw new Error(`download of FNKC Projects ${release.version} failed: HTTP ${vsix.ok ? sum.status : vsix.status}`);
+  if (!vsix.ok || !sum.ok) throw new Error(`download of FNKC Projects SH ${release.version} failed: HTTP ${vsix.ok ? sum.status : vsix.status}`);
   const body = Buffer.from(await vsix.arrayBuffer());
   const want = (await sum.text()).trim().split(/\s+/)[0];
   const got = createHash('sha256').update(body).digest('hex');
-  if (got !== want) throw new Error(`FNKC Projects ${release.version}: the download does not match its checksum (${got}, expected ${want})`);
+  if (got !== want) throw new Error(`FNKC Projects SH ${release.version}: the download does not match its checksum (${got}, expected ${want})`);
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(`${file}.tmp`, body);
   renameSync(`${file}.tmp`, file);
