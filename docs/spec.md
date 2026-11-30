@@ -174,10 +174,16 @@ project runs and, with `requireProvenance`, carries the current verified-image m
 `<FNKC_IMAGE_DIGEST>|<provenanceRepository>|<provenanceWorkflow>`). Then stdin/stdout carry the container's sshd.
 The user's key is rechecked every 5 s; when it is gone or changed, the stream ends.
 
-*Changed* (plan «What changes», R7 confirms): `docker exec -i <container> /usr/sbin/sshd -i` instead of piping to
-the published port. If R7 keeps that, containers publish no port and `StartResult.sshPort` / `ContainerInfo.sshPort`
-are `22` (the extension writes it into its SSH entry, but the ProxyCommand carries the stream); otherwise they stay
-the published port on `127.0.0.1`.
+*Changed* (plan «What changes», confirmed by R7): `docker exec -i --user root -- <container ID> /usr/sbin/sshd -i`
+(sshd in inetd mode inside the container) instead of piping to the published port. The ID is the one of the inspect
+that passed the ownership, running and provenance checks, so a container replaced in between is never entered. The
+exec'd sshd keeps the container's capabilities, `no-new-privileges` and cgroup limits, uses the container's own host
+keys, and its sessions are analyst's `sshd`/`sshd-session` processes, which the idle watch counts. Containers
+therefore publish no port, and `StartResult.sshPort` / `ContainerInfo.sshPort` are `22` (the extension writes it
+into its SSH entry, but the ProxyCommand carries the stream). Exit: docker's own failures (status 125, 126, 127) →
+`cannot reach the project's sshd (docker exec status N)`; any other status is sshd's at the end of the connection
+and counts as ok (connectProject resolves on close). A revoked or changed key → `the SSH key of user '<user>' was
+removed or changed; connection closed`. Server: `server/requests/connect.sh`.
 
 ### Journal
 
@@ -298,8 +304,8 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
 | Behaviour | Status | Source | Task | Done |
 | --- | --- | --- | --- | --- |
 | Forced command, `parseCommand`, 2 MiB / 10 s stdin cap, reply envelope, journal | kept; environment cleared first (changed) | `cli.ts`, `serve.ts`, `journal.ts` | R3 | changed (#8): Unicode whitespace is not a separator (refused); an unknown first word is always `unknown-command` |
-| Key recheck on every request and during `connect` | kept | `agent.ts` `authorized`, `connectProject` | R3, R7 | done (#8) per request; `connect` R7 |
-| `connect` to the container's sshd | changed: `docker exec -i … sshd -i` (R7 confirms) | `agent.ts` `connectProject` | R7 | todo |
+| Key recheck on every request and during `connect` | kept | `agent.ts` `authorized`, `connectProject` | R3, R7 | done (#8) per request; `connect` done (R7): a key gone or changed ends the stream with an error on stderr |
+| `connect` to the container's sshd | changed: `docker exec -i --user root -- <container ID> /usr/sbin/sshd -i` (confirmed by R7 against a real environment image under the hardening flags, `test/integration/connect.sh`); no published port | `agent.ts` `connectProject` | R7 | done (R7) |
 | `list` with memory and idle fields (`/run/fnkc-idle`) | kept | `agent.ts` `list`, `idleState` | R8 | todo |
 | Container scripts (entrypoint, idle watch, `fnkc-projects`, R profile, snapshot, environment) | kept, Bash rules | `ctl/container/*` | R9 | todo |
 | Create with hardening: capabilities `AUDIT_WRITE CHOWN DAC_OVERRIDE FOWNER KILL NET_BIND_SERVICE SETGID SETUID SYS_CHROOT` only, limits, own network, log rotation 10m×3, `--restart no`, read-only Positron server, extensions helper with `ext-owner-seccomp.json` | kept | `agent.ts` `createArgs`, `docker.ts`, `positron-server.ts`, `ctl/server/ext-owner-seccomp.json` | R10 | todo |
