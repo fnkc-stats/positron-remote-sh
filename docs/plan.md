@@ -33,7 +33,7 @@ Everything there that is not explicitly dropped below must keep working the same
 | Local Docker mode | in-process agent | dropped in v1 (server is priority 1); the TypeScript agent is not imported |
 | Tests | node:test, in-process | server: bats-core with a fake `docker` on PATH, integration in a disposable server container; extension: its node:test suite in CI (or `docker run node`), never a local Node install; parity: the extension's transport against the bash server |
 
-Server needs: bash ≥ 5, Docker, OpenSSH, util-linux (`flock`), coreutils, GNU tar, `jq`, `git` (removal preview reads
+Server needs: bash ≥ 5, Docker, OpenSSH, util-linux (`flock`, `setpriv` for admin commands writing as the gateway account), coreutils, GNU tar, `jq`, `git` (removal preview reads
 volumes inside a helper container, so git on the host is optional). Client needs: bash, OpenSSH, git, GnuPG (for
 git-crypt projects), Positron.
 
