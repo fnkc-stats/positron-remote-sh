@@ -295,6 +295,20 @@ clear error.
 | `stop-all <user> \| --all-users [--yes]` | lists running projects, asks (`--yes` for scripts), stops each under its project lock | `cli.ts`, `agent.ts` `stopAll` | R19 (gap) |
 | `support-export [--since <time>] [--identifiers] [--json]` | journal summary for a support ticket, identifiers left out unless asked | `journal.ts` | gap (no task yet) |
 
+Implemented in R18: the dispatcher (`server/fnkc-ctl admin`, root checked there; a command whose file is missing →
+`admin <sub>: no such command in this release`; `$SUDO_USER` is the only variable it keeps, for `by`), and
+`server/admin/{add-user,remove-user,list-users}.sh` on `server/lib/users.sh`. Changed from `admin.ts`:
+
+- Every read, write and rename under the account's home (`~/.ssh`, `authorized_keys`, the lock directory) runs as the
+  account (`setpriv`), never as root, so a symlink or swapped temp file planted there gains nothing. Lines without
+  our marker are kept as they are.
+- The account must exist (`getent passwd`), not be root, and have a plain absolute home.
+- `remove-user` without `--lose-work` refuses (`not revoked: this release cannot check …`) until R19 adds the
+  unpushed-work check; with it, it revokes, then stops each running project under its project lock (`stopAll`).
+  The per-project status lines after revocation come with R21 (`admin projects <user>` shows them).
+- Messages go to the terminal (stderr), not to the journal; the journal gets the one `admin-<sub>` line, also when the
+  command dies midway (`error="failed (exit status N)"`).
+
 ## Behaviour by area
 
 Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why). `Done` is marked by the task.
@@ -308,9 +322,9 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
 | `connect` to the container's sshd | changed: `docker exec -i --user root -- <container ID> /usr/sbin/sshd -i` (confirmed by R7 against a real environment image under the hardening flags, `test/integration/connect.sh`); no published port | `agent.ts` `connectProject` | R7 | done (R7) |
 | `list` with memory and idle fields (`/run/fnkc-idle`) | kept | `agent.ts` `list`, `idleState` | R8 | todo |
 | Container scripts (entrypoint, idle watch, `fnkc-projects`, R profile, snapshot, environment) | kept, Bash rules | `ctl/container/*` | R9 | done (#13): env values checked against the gateway patterns; autosave still in Positron's node (image has no jq) |
-| Create with hardening: capabilities `AUDIT_WRITE CHOWN DAC_OVERRIDE FOWNER KILL NET_BIND_SERVICE SETGID SETUID SYS_CHROOT` only, limits, own network, log rotation 10m×3, `--restart no`, read-only Positron server, extensions helper with `ext-owner-seccomp.json` | kept | `agent.ts` `createArgs`, `docker.ts`, `positron-server.ts`, `ctl/server/ext-owner-seccomp.json` | R10 | todo |
-| Admission: `quota`, `capacity` under lock `host` | kept | `capacity.ts` | R10 | todo |
-| Removal of the legacy `-ext` volume | dropped: clean start (Decision 4) | `layout.ts` | R10 | todo |
+| Create with hardening: capabilities `AUDIT_WRITE CHOWN DAC_OVERRIDE FOWNER KILL NET_BIND_SERVICE SETGID SETUID SYS_CHROOT` only, limits, own network, log rotation 10m×3, `--restart no`, read-only Positron server, extensions helper with `ext-owner-seccomp.json` | kept | `agent.ts` `createArgs`, `docker.ts`, `positron-server.ts`, `ctl/server/ext-owner-seccomp.json` | R10 | create arguments, volumes, network, script copy and the Positron build check done (R10, `server/lib/container.sh`); changed, all stricter: an existing volume under a project's name must carry the project's labels (the source used unlabelled ones too), and `docker create` gets the verified image ID and the inspected network ID after `--`; the extensions helper (`prepareExtensions`, `ext-owner-seccomp.json`) is todo (follow-up) |
+| Admission: `quota`, `capacity` under lock `host` | kept | `capacity.ts` | R10 | done (R10, `server/lib/capacity.sh` `capacity_admit`; refuses unless the caller holds lock `host`; Docker names that do not look like names are shown as `?`) |
+| Removal of the legacy `-ext` volume | dropped: clean start (Decision 4) | `layout.ts` | R10 | dropped (R10): nothing ported |
 | Start: validate, create or start, readiness (30 checks, log tail 20 lines / 4000 chars) | kept | `agent.ts` `startLocked`, `ready` | R11 | todo |
 | Update pending: never replace a running container (`updatePending: true`) | kept | `agent.ts` `connectPending` | R12 | todo |
 | Recovery container, `replacement-not-ready`, `discardReplacement` | kept | `agent.ts` `startLocked` | R12 | todo |
@@ -344,7 +358,7 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
 | Behaviour | Status | Source | Task | Done |
 | --- | --- | --- | --- | --- |
 | `check-config` | kept; also `--account` for the defaults under `~` | `cli.ts`, `agent-config.ts` | R4 | done (#10) |
-| `add-user`, `remove-user` (revoke and stop), `list-users` | kept; command line in `authorized_keys` without Node | `admin.ts`, `cli.ts` | R18 | todo |
+| `add-user`, `remove-user` (revoke and stop), `list-users` | kept; command line in `authorized_keys` without Node; files under the account's home written as the account; `remove-user` needs `--lose-work` until R19 | `admin.ts`, `cli.ts` | R18 | done (#14) |
 | `status`, `projects` | kept | `admin-status.ts` | R21 | todo |
 | `remove-project`, `stop-all`, `support-export` | kept | `cli.ts`, `journal.ts` | gap | todo |
 | `install.sh`: releases with `MANIFEST`, one `current` link, rollback, switch recovery, installer lock | kept; checks bash ≥ 5, docker, OpenSSH, flock, GNU tar, jq, gh instead of Node | `ctl/server/install.sh` | R20 | todo |
