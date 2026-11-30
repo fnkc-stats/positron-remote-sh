@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+# shellcheck disable=SC2154 # stderr is set by bats run --separate-stderr
 # server/requests/list.sh through the gateway, with the fake docker: the ContainerInfo shape, ownership (other users',
 # spoofed, restored and recovery containers never listed), memory from docker stats, the idle fields (idleState),
 # hostile container output, and docker failures that must surface.
