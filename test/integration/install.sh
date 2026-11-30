@@ -54,8 +54,11 @@ first="$(cx readlink "$P/current")"
 [[ "$first" =~ ^releases/[A-Za-z0-9.+-]+-[0-9a-f]{12}$ ]] || fail "current: $first"
 cx sh -c "cd $P/$first && sha256sum --quiet --strict -c MANIFEST" || fail "MANIFEST does not verify"
 [[ "$(cx stat -c '%U %a' /etc/fnkc-ctl-sh/keys)" == "root 755" ]] || fail "keys dir owner/mode"
-cx id -nG fnkcsh | grep -qw docker || fail "fnkcsh is not cx group docker"
-cx sshd -T -C user=fnkcsh,host=localhost,addr=127.0.0.1 | grep -qx 'disableforwarding yes' || fail "sshd policy"
+# Output captured first: grep -q quits early, and the broken pipe would fail docker exec under pipefail
+groups="$(cx id -nG fnkcsh)"
+grep -qw docker <<<"$groups" || fail "fnkcsh is not in group docker"
+policy="$(cx sshd -T -C user=fnkcsh,host=localhost,addr=127.0.0.1)"
+grep -qx 'disableforwarding yes' <<<"$policy" || fail "sshd policy"
 cx "$P/fnkc-ctl" admin check-config | jq -e '.keysDir == "/etc/fnkc-ctl-sh/keys"' >/dev/null || fail "check-config"
 cx ssh-keygen -q -t ed25519 -N '' -C alice@ci -f /tmp/alice
 cx "$P/fnkc-ctl" admin add-user alice /tmp/alice.pub
