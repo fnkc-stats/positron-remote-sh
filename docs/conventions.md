@@ -16,7 +16,7 @@ How the code is laid out and how to add a gateway request, an admin command or a
 | `client/` | the bash `fnkc` (list, stop, doctor); runs on macOS, Linux and Git Bash |
 | `extension/` | positron-remote's Positron extension under this repo's id (TypeScript, built in CI) |
 | `test/helpers/` | bats setup, fake commands, the Linux test image |
-| `test/server/`, `test/client/` | bats unit tests, `<topic>.bats` |
+| `test/server/`, `test/client/`, `test/container/` | bats unit tests, `<topic>.bats` |
 | `test/integration/` | `*.sh` fixtures against a disposable server container (CI only) |
 
 ## Every script
