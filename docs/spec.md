@@ -321,7 +321,7 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
 | Key recheck on every request and during `connect` | kept | `agent.ts` `authorized`, `connectProject` | R3, R7 | done (#8) per request; `connect` done (R7): a key gone or changed ends the stream with an error on stderr |
 | `connect` to the container's sshd | changed: `docker exec -i --user root -- <container ID> /usr/sbin/sshd -i` (confirmed by R7 against a real environment image under the hardening flags, `test/integration/connect.sh`); no published port | `agent.ts` `connectProject` | R7 | done (R7) |
 | `list` with memory and idle fields (`/run/fnkc-idle`) | kept | `agent.ts` `list`, `idleState` | R8 | todo |
-| Container scripts (entrypoint, idle watch, `fnkc-projects`, R profile, snapshot, environment) | kept, Bash rules | `ctl/container/*` | R9 | todo |
+| Container scripts (entrypoint, idle watch, `fnkc-projects`, R profile, snapshot, environment) | kept, Bash rules | `ctl/container/*` | R9 | done (#13): env values checked against the gateway patterns; autosave still in Positron's node (image has no jq) |
 | Create with hardening: capabilities `AUDIT_WRITE CHOWN DAC_OVERRIDE FOWNER KILL NET_BIND_SERVICE SETGID SETUID SYS_CHROOT` only, limits, own network, log rotation 10m×3, `--restart no`, read-only Positron server, extensions helper with `ext-owner-seccomp.json` | kept | `agent.ts` `createArgs`, `docker.ts`, `positron-server.ts`, `ctl/server/ext-owner-seccomp.json` | R10 | todo |
 | Admission: `quota`, `capacity` under lock `host` | kept | `capacity.ts` | R10 | todo |
 | Removal of the legacy `-ext` volume | dropped: clean start (Decision 4) | `layout.ts` | R10 | todo |
@@ -329,7 +329,7 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
 | Update pending: never replace a running container (`updatePending: true`) | kept | `agent.ts` `connectPending` | R12 | todo |
 | Recovery container, `replacement-not-ready`, `discardReplacement` | kept | `agent.ts` `startLocked` | R12 | todo |
 | Rename of legacy `<container>-previous` | dropped: clean start | `agent.ts` `startLocked` | R12 | todo |
-| Stop (90 s), qualified stop and outcomes, `busy`, `keep` (3 days), `checkout` | kept | `agent.ts` | R13 | todo |
+| Stop (90 s), qualified stop and outcomes, `busy`, `keep` (3 days), `checkout` | kept | `agent.ts` | R13 | stop, qualified stop, `busy`, `keep` done (R13; `server/requests/{stop,busy,keep}.sh`); `checkout` todo (needs the checkout reader and the trusted environment image, R14) |
 | Locks with timeouts, lock order (reference/lifecycle.md «Lock ordering and availability») | changed: `flock` instead of Python `fcntl`; default timeout 120 s; busy ends the request with exit status 75 and `operation is busy; timed out waiting for <file>` (the reply layer answers code `busy`); order project → image-upload → image-store → host enforced in-process (a violation or a repeated lock dies at once instead of waiting for itself); released by the kernel when the holder ends, even on SIGKILL | `lock.ts` | R6 | done (#9) |
 
 ### Images
