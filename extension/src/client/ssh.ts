@@ -57,7 +57,7 @@ export function containerSshArgs(c: ContainerSsh, timeout = 10): string[] {
 /**
  * A container on this computer is reached directly. fnkc-ctl's own ssh calls say so explicitly, so a ProxyJump or
  * ProxyCommand the user has for all hosts ("Host *", e.g. a company bastion) does not route 127.0.0.1 elsewhere.
- * Not in the ~/.ssh/fnkc entries: Positron's Remote SSH (open-remote-ssh) reads its config itself and takes "none"
+ * Not in the ~/.ssh/fnkcsh entries: Positron's Remote SSH (open-remote-ssh) reads its config itself and takes "none"
  * literally, as a jump host or a command named none (getaddrinfo ENOTFOUND none).
  */
 const NO_PROXY = ['ProxyCommand none', 'ProxyJump none'];
@@ -72,10 +72,16 @@ export function sshConfigEntry(project: string, hostName: string, c: ContainerSs
     '  ServerAliveInterval 30', '  ServerAliveCountMax 3'].join('\n') + '\n';
 }
 
+/**
+ * Our project entries in ~/.ssh: a directory of our own, apart from positron-remote's ~/.ssh/fnkc, so both
+ * extensions can be installed side by side (plan.md decisions 4, 7).
+ */
+export const SSH_ENTRY_DIR = 'fnkcsh';
+
 /** The comment above our Include line in ~/.ssh/config: what it is for and how to take it out again. */
-export const INCLUDE_MARKER = '# Added by FNKC Projects: connections to project containers (~/.ssh/fnkc). ' +
-  'To remove: "FNKC: Remove SSH Configuration", or fnkc-ctl ssh-config --remove';
-const INCLUDE = 'Include fnkc/*.conf';
+export const INCLUDE_MARKER = '# Added by FNKC Projects SH: connections to project containers (~/.ssh/fnkcsh). ' +
+  'To remove: "FNKC Projects SH: Remove SSH Configuration"';
+const INCLUDE = 'Include fnkcsh/*.conf';
 
 /**
  * Replaces a file in one step. A symlinked file (stow, chezmoi, yadm, home-manager) stays a link: the file it points to
@@ -122,7 +128,7 @@ export function addSshInclude(sshDir: string): string | undefined {
 }
 
 /**
- * Takes everything FNKC Projects wrote out of ~/.ssh: the Include line with its comment, and ~/.ssh/fnkc. The next
+ * Takes everything FNKC Projects SH wrote out of ~/.ssh: the Include line with its comment, and ~/.ssh/fnkcsh. The next
  * Open sets it up again. Returns what it removed. Under the SSH entries lock: an Open writing meanwhile finishes first.
  */
 export function removeSshSetup(sshDir: string, cacheDir: string): Promise<string[]> {
@@ -137,7 +143,7 @@ function removeSshSetupLocked(sshDir: string): string[] {
     const kept = text.split('\n').filter((l) => l !== INCLUDE_MARKER && l.trim() !== INCLUDE).join('\n').replace(/^\n+/, '');
     if (kept !== text) { writeAtomic(main, kept); done.push(`the Include line in ${main}`); }
   }
-  const dir = join(sshDir, 'fnkc');
+  const dir = join(sshDir, SSH_ENTRY_DIR);
   if (existsSync(dir)) {
     const n = readdirSync(dir).filter((f) => f.endsWith('.conf')).length;
     rmSync(dir, { recursive: true, force: true });
@@ -148,7 +154,7 @@ function removeSshSetupLocked(sshDir: string): string[] {
 
 /** Writes the project's SSH entry; the Include line only if `include` (the caller asked the user, or it is there). */
 export function writeSshConfig(sshDir: string, project: string, hostName: string, c: ContainerSsh, include = true): string | undefined {
-  const dir = join(sshDir, 'fnkc');
+  const dir = join(sshDir, SSH_ENTRY_DIR);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const alias = c.alias;
   if (!/^[A-Za-z0-9_.-]+$/.test(alias)) throw new Error(`invalid SSH host name: '${alias}'`);
@@ -156,7 +162,7 @@ export function writeSshConfig(sshDir: string, project: string, hostName: string
   const other = connectionOfAlias(sshDir, alias);
   if (other && (other.project !== project || other.host !== hostName)) {
     throw new Error(`the SSH host name ${alias} is already used by project ${other.project} on '${other.host}': ` +
-      `stop it, or remove ~/.ssh/fnkc/${alias}.conf and ${alias}.json if it is no longer used`);
+      `stop it, or remove ~/.ssh/fnkcsh/${alias}.conf and ${alias}.json if it is no longer used`);
   }
   writeAtomic(c.knownHosts, `${alias} ${checkSshKey(c.hostKey).split(' ').slice(0, 2).join(' ')}\n`);
   writeAtomic(join(dir, `${alias}.conf`), sshConfigEntry(project, hostName, c));
@@ -197,7 +203,7 @@ export function removeProjectSshEntries(sshDir: string, cacheDir: string, projec
 /** Removes one project's entry (its .conf, .json and .known_hosts): Remote SSH no longer lists it. */
 export function removeSshConfig(sshDir: string, alias: string): void {
   if (!/^[A-Za-z0-9_.-]+$/.test(alias)) return;
-  for (const ext of ['conf', 'json', 'known_hosts']) rmSync(join(sshDir, 'fnkc', `${alias}.${ext}`), { force: true });
+  for (const ext of ['conf', 'json', 'known_hosts']) rmSync(join(sshDir, SSH_ENTRY_DIR, `${alias}.${ext}`), { force: true });
 }
 
 /**
@@ -211,7 +217,7 @@ export function pruneSshConfig(sshDir: string, cacheDir: string, host: string, p
 }
 
 function pruneSshConfigLocked(sshDir: string, host: string, projects: Set<string>, listedAt: number): string[] {
-  const dir = join(sshDir, 'fnkc');
+  const dir = join(sshDir, SSH_ENTRY_DIR);
   let files: string[];
   try { files = readdirSync(dir); } catch { return []; }
   const pruned: string[] = [];
@@ -230,7 +236,7 @@ function pruneSshConfigLocked(sshDir: string, host: string, projects: Set<string
 export function connectionOfAlias(sshDir: string, alias: string): { project: string; host: string } | undefined {
   if (!/^[A-Za-z0-9_.-]+$/.test(alias)) return undefined;
   try {
-    const v = JSON.parse(readFileSync(join(sshDir, 'fnkc', `${alias}.json`), 'utf8')) as { project: string; host: string; alias?: string };
+    const v = JSON.parse(readFileSync(join(sshDir, SSH_ENTRY_DIR, `${alias}.json`), 'utf8')) as { project: string; host: string; alias?: string };
     checkProject(v.project);
     if ((v.alias ?? legacySshAlias(v.project, v.host)) !== alias) return undefined;
     return { project: v.project, host: v.host };

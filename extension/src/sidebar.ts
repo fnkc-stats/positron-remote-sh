@@ -132,7 +132,7 @@ export class ProjectsTree implements vscode.TreeDataProvider<Item> {
       `${c.memory ? `\n\nMemory: ${c.memory} (used / limit)` : ''}\n\n\`${c.image}\`` +
       (pending ? '\n\nAn update of its environment or setup waits. When your jobs have finished, stop the project ' +
         '(its files are kept) and open it again to apply it.' : ''));
-    t.command = { command: 'fnkcProjects.openItem', title: 'Open', arguments: [item] };
+    t.command = { command: 'fnkcshProjects.openItem', title: 'Open', arguments: [item] };
     return t;
   }
 }

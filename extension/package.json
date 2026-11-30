@@ -1,6 +1,6 @@
 {
-  "name": "fnkc-projects",
-  "displayName": "FNKC Projects",
+  "name": "fnkcsh-projects",
+  "displayName": "FNKC Projects SH",
   "description": "Opens projects in their own containers, on a server or on this computer",
   "version": "0.4.0",
   "publisher": "fnkc-stats",
@@ -22,159 +22,159 @@
   "contributes": {
     "commands": [
       {
-        "command": "fnkcProjects.open",
+        "command": "fnkcshProjects.open",
         "title": "Open Project…",
-        "category": "FNKC Projects",
+        "category": "FNKC Projects SH",
         "icon": "$(add)"
       },
       {
-        "command": "fnkcProjects.stop",
+        "command": "fnkcshProjects.stop",
         "title": "Stop Project…",
-        "category": "FNKC Projects"
+        "category": "FNKC Projects SH"
       },
       {
-        "command": "fnkcProjects.buildEnvironment",
+        "command": "fnkcshProjects.buildEnvironment",
         "title": "Build Environment…",
-        "category": "FNKC Projects",
+        "category": "FNKC Projects SH",
         "icon": "$(tools)"
       },
       {
-        "command": "fnkcProjects.showLog",
+        "command": "fnkcshProjects.showLog",
         "title": "Show Log",
-        "category": "FNKC Projects"
+        "category": "FNKC Projects SH"
       },
       {
-        "command": "fnkcProjects.setupWindows",
+        "command": "fnkcshProjects.setupWindows",
         "title": "Set Up Docker on This Computer (Windows, one time)",
-        "category": "FNKC Projects",
+        "category": "FNKC Projects SH",
         "enablement": "isWindows"
       },
       {
-        "command": "fnkcProjects.stopCurrent",
+        "command": "fnkcshProjects.stopCurrent",
         "title": "Stop This Project and Close the Window",
-        "category": "FNKC Projects",
+        "category": "FNKC Projects SH",
         "icon": "$(debug-stop)"
       },
       {
-        "command": "fnkcProjects.refresh",
+        "command": "fnkcshProjects.refresh",
         "title": "Refresh",
-        "category": "FNKC Projects",
+        "category": "FNKC Projects SH",
         "icon": "$(refresh)"
       },
       {
-        "command": "fnkcProjects.openItem",
+        "command": "fnkcshProjects.openItem",
         "title": "Open",
-        "category": "FNKC Projects",
+        "category": "FNKC Projects SH",
         "icon": "$(link-external)"
       },
       {
-        "command": "fnkcProjects.openHere",
+        "command": "fnkcshProjects.openHere",
         "title": "Open Project Here…",
-        "category": "FNKC Projects",
+        "category": "FNKC Projects SH",
         "icon": "$(add)"
       },
       {
-        "command": "fnkcProjects.stopItem",
+        "command": "fnkcshProjects.stopItem",
         "title": "Stop",
-        "category": "FNKC Projects",
+        "category": "FNKC Projects SH",
         "icon": "$(debug-stop)"
       },
       {
-        "command": "fnkcProjects.deleteItem",
+        "command": "fnkcshProjects.deleteItem",
         "title": "Delete Project…",
-        "category": "FNKC Projects",
+        "category": "FNKC Projects SH",
         "icon": "$(trash)"
       },
       {
-        "command": "fnkcProjects.checkSetup",
+        "command": "fnkcshProjects.checkSetup",
         "title": "Check Setup",
-        "category": "FNKC Projects",
+        "category": "FNKC Projects SH",
         "icon": "$(checklist)"
       },
       {
-        "command": "fnkcProjects.importConfig",
+        "command": "fnkcshProjects.importConfig",
         "title": "Import Configuration…",
-        "category": "FNKC Projects"
+        "category": "FNKC Projects SH"
       },
       {
-        "command": "fnkcProjects.removeSshConfig",
+        "command": "fnkcshProjects.removeSshConfig",
         "title": "Remove SSH Configuration",
-        "category": "FNKC Projects"
+        "category": "FNKC Projects SH"
       },
       {
-        "command": "fnkcProjects.images.refresh",
+        "command": "fnkcshProjects.images.refresh",
         "title": "Refresh Images",
-        "category": "FNKC Projects",
+        "category": "FNKC Projects SH",
         "icon": "$(refresh)"
       },
       {
-        "command": "fnkcProjects.images.copyPin",
+        "command": "fnkcshProjects.images.copyPin",
         "title": "Copy Pin",
-        "category": "FNKC Projects",
+        "category": "FNKC Projects SH",
         "icon": "$(copy)"
       },
       {
-        "command": "fnkcProjects.images.pinHere",
+        "command": "fnkcshProjects.images.pinHere",
         "title": "Pin in container.json",
-        "category": "FNKC Projects"
+        "category": "FNKC Projects SH"
       },
       {
-        "command": "fnkcProjects.images.openRun",
+        "command": "fnkcshProjects.images.openRun",
         "title": "Open CI Run",
-        "category": "FNKC Projects",
+        "category": "FNKC Projects SH",
         "icon": "$(github-action)"
       },
       {
-        "command": "fnkcProjects.images.openCommit",
+        "command": "fnkcshProjects.images.openCommit",
         "title": "Open Build Commit",
-        "category": "FNKC Projects"
+        "category": "FNKC Projects SH"
       },
       {
-        "command": "fnkcProjects.images.openPackages",
+        "command": "fnkcshProjects.images.openPackages",
         "title": "Show R Packages (renv.lock)",
-        "category": "FNKC Projects",
+        "category": "FNKC Projects SH",
         "icon": "$(list-unordered)"
       },
       {
-        "command": "fnkcProjects.images.compare",
+        "command": "fnkcshProjects.images.compare",
         "title": "Compare with the Newest Build",
-        "category": "FNKC Projects",
+        "category": "FNKC Projects SH",
         "icon": "$(git-compare)"
       },
       {
-        "command": "fnkcProjects.images.openRegistry",
+        "command": "fnkcshProjects.images.openRegistry",
         "title": "Open the Registry on GitHub",
-        "category": "FNKC Projects",
+        "category": "FNKC Projects SH",
         "icon": "$(link-external)"
       },
       {
-        "command": "fnkcProjects.images.copyRemoval",
+        "command": "fnkcshProjects.images.copyRemoval",
         "title": "Copy Removal Command",
-        "category": "FNKC Projects",
+        "category": "FNKC Projects SH",
         "icon": "$(terminal)"
       },
       {
-        "command": "fnkcProjects.images.remove",
+        "command": "fnkcshProjects.images.remove",
         "title": "Remove from This Computer",
-        "category": "FNKC Projects",
+        "category": "FNKC Projects SH",
         "icon": "$(trash)"
       },
       {
-        "command": "fnkcProjects.checkForUpdates",
+        "command": "fnkcshProjects.checkForUpdates",
         "title": "Check for Updates",
-        "category": "FNKC Projects",
+        "category": "FNKC Projects SH",
         "icon": "$(cloud-download)"
       },
       {
-        "command": "fnkcProjects.clearImageCache",
+        "command": "fnkcshProjects.clearImageCache",
         "title": "Clear Image Download Cache",
-        "category": "FNKC Projects"
+        "category": "FNKC Projects SH"
       }
     ],
     "configuration": {
-      "title": "FNKC Projects",
+      "title": "FNKC Projects SH",
       "properties": {
-        "fnkcProjects.hosts": {
+        "fnkcshProjects.hosts": {
           "type": "array",
           "order": 1,
           "markdownDescription": "Approved container hosts. Automatic uses the first host only; choosing a different host is explicit. Stored in personal machine settings.",
@@ -197,7 +197,7 @@
           "default": [],
           "scope": "machine"
         },
-        "fnkcProjects.gitRemotes": {
+        "fnkcshProjects.gitRemotes": {
           "type": "array",
           "order": 2,
           "items": {
@@ -207,13 +207,13 @@
           "default": [],
           "scope": "machine"
         },
-        "fnkcProjects.sshKey": {
+        "fnkcshProjects.sshKey": {
           "type": "string",
           "markdownDescription": "Private SSH key for logging in to containers. Empty: `~/.ssh/id_ed25519` (or id_ecdsa, id_rsa).",
           "default": "",
           "scope": "machine"
         },
-        "fnkcProjects.localEngine": {
+        "fnkcshProjects.localEngine": {
           "type": "string",
           "enum": [
             "auto",
@@ -233,26 +233,26 @@
           "default": "auto",
           "scope": "machine"
         },
-        "fnkcProjects.wslDistro": {
+        "fnkcshProjects.wslDistro": {
           "type": "string",
           "markdownDescription": "WSL distribution with Docker Engine (Windows).",
           "default": "fnkc",
           "scope": "machine"
         },
-        "fnkcProjects.gitCryptKey": {
+        "fnkcshProjects.gitCryptKey": {
           "type": "string",
           "markdownDescription": "A git-crypt key file for projects encrypted with a shared key. Leave empty for projects encrypted for personal GPG keys (git-crypt add-gpg-user): your GPG key on this computer is used.",
           "default": "",
           "scope": "machine"
         },
-        "fnkcProjects.idleMinutes": {
+        "fnkcshProjects.idleMinutes": {
           "type": "integer",
           "minimum": 0,
           "default": 30,
           "markdownDescription": "Minutes after which a local project container stops when no Positron window is connected and it uses almost no CPU (0: never). A long computation keeps it running; run unattended work that waits without CPU with `fnkc-projects run <command>`. Applies to containers created after the change. Server policy is configured by its administrator.",
           "scope": "machine"
         },
-        "fnkcProjects.decryptionHosts": {
+        "fnkcshProjects.decryptionHosts": {
           "type": "array",
           "items": {
             "type": "string"
@@ -261,202 +261,202 @@
           "scope": "machine",
           "markdownDescription": "Servers where project data may be decrypted (Open asks before decrypting). Docker on this computer is always allowed."
         },
-        "fnkcProjects.envRepository": {
+        "fnkcshProjects.envRepository": {
           "type": "string",
           "default": "fnkc-stats/positron-remote",
           "scope": "machine",
           "markdownDescription": "GitHub repository (owner/name) whose env-image workflow builds environment images for **Build Environment** (needs the `gh` command, logged in with `gh auth login`)."
         },
-        "fnkcProjects.templateRepository": {
+        "fnkcshProjects.templateRepository": {
           "type": "string",
           "default": "template-r-{series}",
           "scope": "machine",
           "markdownDescription": "Gitea repository of the project template of each R series, under the first of **Git Remotes**; `{series}` becomes the series, e.g. `template-r-4.6`. The **Environment Images** panel shows whether each template pins the newest image."
         },
-        "fnkcProjects.checkForUpdates": {
+        "fnkcshProjects.checkForUpdates": {
           "type": "boolean",
           "default": true,
           "scope": "machine",
-          "markdownDescription": "Once a day, look for a newer version of this extension (GitHub releases of **Env Repository**) and offer to install it. **FNKC Projects: Check for Updates** asks at any time."
+          "markdownDescription": "Once a day, look for a newer version of this extension (GitHub releases of **Env Repository**) and offer to install it. **FNKC Projects SH: Check for Updates** asks at any time."
         }
       }
     },
     "menus": {
       "commandPalette": [
         {
-          "command": "fnkcProjects.setupWindows",
+          "command": "fnkcshProjects.setupWindows",
           "when": "isWindows"
         },
         {
-          "command": "fnkcProjects.openItem",
+          "command": "fnkcshProjects.openItem",
           "when": "false"
         },
         {
-          "command": "fnkcProjects.openHere",
+          "command": "fnkcshProjects.openHere",
           "when": "false"
         },
         {
-          "command": "fnkcProjects.stopItem",
+          "command": "fnkcshProjects.stopItem",
           "when": "false"
         },
         {
-          "command": "fnkcProjects.deleteItem",
+          "command": "fnkcshProjects.deleteItem",
           "when": "false"
         },
         {
-          "command": "fnkcProjects.images.copyPin",
+          "command": "fnkcshProjects.images.copyPin",
           "when": "false"
         },
         {
-          "command": "fnkcProjects.images.pinHere",
+          "command": "fnkcshProjects.images.pinHere",
           "when": "false"
         },
         {
-          "command": "fnkcProjects.images.openRun",
+          "command": "fnkcshProjects.images.openRun",
           "when": "false"
         },
         {
-          "command": "fnkcProjects.images.openCommit",
+          "command": "fnkcshProjects.images.openCommit",
           "when": "false"
         },
         {
-          "command": "fnkcProjects.images.openPackages",
+          "command": "fnkcshProjects.images.openPackages",
           "when": "false"
         },
         {
-          "command": "fnkcProjects.images.compare",
+          "command": "fnkcshProjects.images.compare",
           "when": "false"
         },
         {
-          "command": "fnkcProjects.images.copyRemoval",
+          "command": "fnkcshProjects.images.copyRemoval",
           "when": "false"
         },
         {
-          "command": "fnkcProjects.images.remove",
+          "command": "fnkcshProjects.images.remove",
           "when": "false"
         }
       ],
       "view/title": [
         {
-          "command": "fnkcProjects.open",
-          "when": "view == fnkcProjects.list",
+          "command": "fnkcshProjects.open",
+          "when": "view == fnkcshProjects.list",
           "group": "navigation@1"
         },
         {
-          "command": "fnkcProjects.refresh",
-          "when": "view == fnkcProjects.list",
+          "command": "fnkcshProjects.refresh",
+          "when": "view == fnkcshProjects.list",
           "group": "navigation@2"
         },
         {
-          "command": "fnkcProjects.checkSetup",
-          "when": "view == fnkcProjects.list",
+          "command": "fnkcshProjects.checkSetup",
+          "when": "view == fnkcshProjects.list",
           "group": "navigation@3"
         },
         {
-          "command": "fnkcProjects.checkForUpdates",
-          "when": "view == fnkcProjects.list",
+          "command": "fnkcshProjects.checkForUpdates",
+          "when": "view == fnkcshProjects.list",
           "group": "navigation@4"
         },
         {
-          "command": "fnkcProjects.images.refresh",
-          "when": "view == fnkcProjects.images",
+          "command": "fnkcshProjects.images.refresh",
+          "when": "view == fnkcshProjects.images",
           "group": "navigation@1"
         },
         {
-          "command": "fnkcProjects.buildEnvironment",
-          "when": "view == fnkcProjects.images",
+          "command": "fnkcshProjects.buildEnvironment",
+          "when": "view == fnkcshProjects.images",
           "group": "navigation@2"
         },
         {
-          "command": "fnkcProjects.images.openRegistry",
-          "when": "view == fnkcProjects.images",
+          "command": "fnkcshProjects.images.openRegistry",
+          "when": "view == fnkcshProjects.images",
           "group": "navigation@3"
         }
       ],
       "view/item/context": [
         {
-          "command": "fnkcProjects.openItem",
-          "when": "view == fnkcProjects.list && viewItem =~ /^project/",
+          "command": "fnkcshProjects.openItem",
+          "when": "view == fnkcshProjects.list && viewItem =~ /^project/",
           "group": "inline@1"
         },
         {
-          "command": "fnkcProjects.stopItem",
-          "when": "view == fnkcProjects.list && viewItem == project-running",
+          "command": "fnkcshProjects.stopItem",
+          "when": "view == fnkcshProjects.list && viewItem == project-running",
           "group": "inline@2"
         },
         {
-          "command": "fnkcProjects.deleteItem",
-          "when": "view == fnkcProjects.list && viewItem == project-stopped",
+          "command": "fnkcshProjects.deleteItem",
+          "when": "view == fnkcshProjects.list && viewItem == project-stopped",
           "group": "inline@2"
         },
         {
-          "command": "fnkcProjects.deleteItem",
-          "when": "view == fnkcProjects.list && viewItem =~ /^project/",
+          "command": "fnkcshProjects.deleteItem",
+          "when": "view == fnkcshProjects.list && viewItem =~ /^project/",
           "group": "9_delete@1"
         },
         {
-          "command": "fnkcProjects.openHere",
-          "when": "view == fnkcProjects.list && viewItem == host",
+          "command": "fnkcshProjects.openHere",
+          "when": "view == fnkcshProjects.list && viewItem == host",
           "group": "inline@1"
         },
         {
-          "command": "fnkcProjects.images.copyPin",
-          "when": "view == fnkcProjects.images && viewItem =~ /^(image|hostImage|series-published)/",
+          "command": "fnkcshProjects.images.copyPin",
+          "when": "view == fnkcshProjects.images && viewItem =~ /^(image|hostImage|series-published)/",
           "group": "inline@1"
         },
         {
-          "command": "fnkcProjects.images.openPackages",
-          "when": "view == fnkcProjects.images && viewItem =~ /^(image|hostImage).*-commit/",
+          "command": "fnkcshProjects.images.openPackages",
+          "when": "view == fnkcshProjects.images && viewItem =~ /^(image|hostImage).*-commit/",
           "group": "inline@2"
         },
         {
-          "command": "fnkcProjects.images.remove",
-          "when": "view == fnkcProjects.images && viewItem =~ /^hostImage-unused-local/",
+          "command": "fnkcshProjects.images.remove",
+          "when": "view == fnkcshProjects.images && viewItem =~ /^hostImage-unused-local/",
           "group": "inline@3"
         },
         {
-          "command": "fnkcProjects.images.copyRemoval",
-          "when": "view == fnkcProjects.images && viewItem =~ /^hostImage-unused-server/",
+          "command": "fnkcshProjects.images.copyRemoval",
+          "when": "view == fnkcshProjects.images && viewItem =~ /^hostImage-unused-server/",
           "group": "inline@3"
         },
         {
-          "command": "fnkcProjects.images.copyPin",
-          "when": "view == fnkcProjects.images && viewItem =~ /^(image|hostImage|series-published)/",
+          "command": "fnkcshProjects.images.copyPin",
+          "when": "view == fnkcshProjects.images && viewItem =~ /^(image|hostImage|series-published)/",
           "group": "1_pin@1"
         },
         {
-          "command": "fnkcProjects.images.pinHere",
-          "when": "view == fnkcProjects.images && viewItem =~ /^(image|hostImage|series-published)/",
+          "command": "fnkcshProjects.images.pinHere",
+          "when": "view == fnkcshProjects.images && viewItem =~ /^(image|hostImage|series-published)/",
           "group": "1_pin@2"
         },
         {
-          "command": "fnkcProjects.images.openPackages",
-          "when": "view == fnkcProjects.images && viewItem =~ /^(image|hostImage).*-commit/",
+          "command": "fnkcshProjects.images.openPackages",
+          "when": "view == fnkcshProjects.images && viewItem =~ /^(image|hostImage).*-commit/",
           "group": "2_github@1"
         },
         {
-          "command": "fnkcProjects.images.openRun",
-          "when": "view == fnkcProjects.images && viewItem =~ /^(image|hostImage).*-run/",
+          "command": "fnkcshProjects.images.openRun",
+          "when": "view == fnkcshProjects.images && viewItem =~ /^(image|hostImage).*-run/",
           "group": "2_github@2"
         },
         {
-          "command": "fnkcProjects.images.openCommit",
-          "when": "view == fnkcProjects.images && viewItem =~ /^(image|hostImage).*-commit/",
+          "command": "fnkcshProjects.images.openCommit",
+          "when": "view == fnkcshProjects.images && viewItem =~ /^(image|hostImage).*-commit/",
           "group": "2_github@3"
         },
         {
-          "command": "fnkcProjects.images.compare",
-          "when": "view == fnkcProjects.images && viewItem =~ /^image.*-older/",
+          "command": "fnkcshProjects.images.compare",
+          "when": "view == fnkcshProjects.images && viewItem =~ /^image.*-older/",
           "group": "2_github@4"
         },
         {
-          "command": "fnkcProjects.images.remove",
-          "when": "view == fnkcProjects.images && viewItem =~ /^hostImage-unused-local/",
+          "command": "fnkcshProjects.images.remove",
+          "when": "view == fnkcshProjects.images && viewItem =~ /^hostImage-unused-local/",
           "group": "3_host@1"
         },
         {
-          "command": "fnkcProjects.images.copyRemoval",
-          "when": "view == fnkcProjects.images && viewItem =~ /^hostImage-unused-server/",
+          "command": "fnkcshProjects.images.copyRemoval",
+          "when": "view == fnkcshProjects.images && viewItem =~ /^hostImage-unused-server/",
           "group": "3_host@1"
         }
       ]
@@ -464,20 +464,20 @@
     "viewsContainers": {
       "activitybar": [
         {
-          "id": "fnkcProjects",
+          "id": "fnkcshProjects",
           "title": "FNKC",
           "icon": "media/logo.svg"
         }
       ]
     },
     "views": {
-      "fnkcProjects": [
+      "fnkcshProjects": [
         {
-          "id": "fnkcProjects.list",
+          "id": "fnkcshProjects.list",
           "name": "Projects"
         },
         {
-          "id": "fnkcProjects.images",
+          "id": "fnkcshProjects.images",
           "name": "Environment Images",
           "visibility": "hidden"
         }
@@ -485,14 +485,14 @@
     },
     "viewsWelcome": [
       {
-        "view": "fnkcProjects.list",
-        "contents": "FNKC Projects is not set up yet. Get config.json from your administrator, then import it.\n[Import Configuration…](command:fnkcProjects.importConfig)\n[Check Setup](command:fnkcProjects.checkSetup)",
-        "when": "fnkcProjects.setup == none"
+        "view": "fnkcshProjects.list",
+        "contents": "FNKC Projects SH is not set up yet. Get config.json from your administrator, then import it.\n[Import Configuration…](command:fnkcshProjects.importConfig)\n[Check Setup](command:fnkcshProjects.checkSetup)",
+        "when": "fnkcshProjects.setup == none"
       },
       {
-        "view": "fnkcProjects.list",
-        "contents": "Correct the configuration in Settings or in ~/.config/fnkc-ctl/config.json, or import a corrected file from your administrator.\n[Open Settings](command:workbench.action.openSettings?%5B%22fnkcProjects%22%5D)\n[Import Configuration…](command:fnkcProjects.importConfig)\n[Check Setup](command:fnkcProjects.checkSetup)",
-        "when": "fnkcProjects.setup == error"
+        "view": "fnkcshProjects.list",
+        "contents": "Correct the configuration in Settings or in ~/.config/fnkc-ctl-sh/config.json, or import a corrected file from your administrator.\n[Open Settings](command:workbench.action.openSettings?%5B%22fnkcshProjects%22%5D)\n[Import Configuration…](command:fnkcshProjects.importConfig)\n[Check Setup](command:fnkcshProjects.checkSetup)",
+        "when": "fnkcshProjects.setup == error"
       }
     ]
   },
@@ -500,7 +500,7 @@
     "build": "npm run build:extension && npm run build:stop",
     "build:extension": "esbuild src/extension.ts --bundle --platform=node --target=node22 --format=cjs --loader:.sh=text --loader:.R=text --external:vscode --outfile=dist/extension.cjs",
     "build:stop": "esbuild src/background-stop.ts --bundle --platform=node --target=node22 --format=cjs --loader:.sh=text --loader:.R=text --outfile=dist/background-stop.cjs",
-    "package": "npm run build && vsce package --no-dependencies --allow-missing-repository --skip-license -o dist/fnkc-projects.vsix",
+    "package": "npm run build && vsce package --no-dependencies --allow-missing-repository --skip-license -o dist/fnkcsh-projects.vsix",
     "typecheck": "tsc --noEmit",
     "test": "node -e \"require('fs').rmSync('.cache/tests',{recursive:true,force:true})\" && esbuild test/*.test.ts --bundle --alias:vscode=./test/fake-vscode.ts --platform=node --target=node22 --format=cjs --loader:.sh=text --loader:.R=text --outdir=.cache/tests --out-extension:.js=.cjs && node --test .cache/tests/*.test.cjs",
     "check": "npm run typecheck && npm test && npm run build"

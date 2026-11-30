@@ -91,7 +91,7 @@ async function tryLock(path: string): Promise<(() => Promise<void>) | undefined>
     const server = createServer((socket) => socket.destroy());
     const bound = await new Promise<boolean>((yes, no) => {
       server.once('error', (e: NodeJS.ErrnoException) => (e.code === 'EADDRINUSE' ? yes(false) : no(e)));
-      server.listen(`\0fnkc-lock-${process.getuid?.() ?? 0}-${name}`, () => yes(true));
+      server.listen(`\0fnkcsh-lock-${process.getuid?.() ?? 0}-${name}`, () => yes(true));
     });
     if (!bound) return undefined;
     // A held lock alone does not keep the process alive
@@ -106,7 +106,7 @@ async function withHelperLock<T>(
   path: string, work: () => Promise<T>, timeoutMs: number, onWait?: () => void, signal?: AbortSignal,
 ): Promise<T> {
   const name = createHash('sha256').update(resolve(path).toLowerCase()).digest('hex');
-  const script = `$m = [Threading.Mutex]::new($false, 'Local\\fnkc-${name}'); $held = $false
+  const script = `$m = [Threading.Mutex]::new($false, 'Local\\fnkcsh-${name}'); $held = $false
 try {
   try {
     $held = $m.WaitOne(0)

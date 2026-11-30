@@ -40,7 +40,7 @@ export function projectNames(user: string, project: string) {
 export const extensionsVolume = (user: string, arch: Arch, project: string, commit: string) => `fnkc-ext-${user}-${project}-${arch}-${commit.slice(0, 12)}`;
 
 /**
- * The SSH host name Positron connects to (written to ~/.ssh/fnkc/<alias>.conf), shown in Positron's Remote Explorer
+ * The SSH host name Positron connects to (written to ~/.ssh/fnkcsh/<alias>.conf), shown in Positron's Remote Explorer
  * and window title: the repository's name for the team server (the first host with SSH in the settings), with the
  * host's name in front everywhere else ("local-thesis" on this computer), so local and server windows differ.
  */

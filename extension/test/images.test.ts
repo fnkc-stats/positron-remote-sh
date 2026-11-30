@@ -299,10 +299,10 @@ type Menu = { command: string; when: string; group?: string };
 /** The commands package.json shows on a tree item with this context value (inline: the buttons on its line). */
 function menuOf(contextValue: string | undefined, inline: boolean): string[] {
   return (manifest.contributes.menus['view/item/context'] as Menu[]).filter((m) => {
-    if (!m.when.includes('view == fnkcProjects.images') || (m.group?.startsWith('inline') ?? false) !== inline) return false;
+    if (!m.when.includes('view == fnkcshProjects.images') || (m.group?.startsWith('inline') ?? false) !== inline) return false;
     const re = /viewItem =~ \/(.+?)\/(?: |$)/.exec(m.when)?.[1];
     return contextValue !== undefined && re !== undefined && new RegExp(re).test(contextValue);
-  }).map((m) => m.command.replace('fnkcProjects.images.', ''));
+  }).map((m) => m.command.replace('fnkcshProjects.images.', ''));
 }
 
 test('the panel: words, icons and the buttons on each line', async () => {
