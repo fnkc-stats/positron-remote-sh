@@ -1,0 +1,395 @@
+# shellcheck shell=bash disable=SC2034 # IMAGE_* and RECORD_* are read by the callers
+# images.sh: environment images on this host, by digest pin and verified image ID (docs/spec.md «Images», «Names»;
+# ported from positron-remote src/host-image.ts, src/image-store.ts imageOnHost, loadedRecord, recordExistingImage,
+# src/validate.ts checkImage, src/oci.ts uploadedTag, src/agent.ts pinsOf, images). The start's image resolution on
+# top of image_on_host (agent.ts environment, imageId, untagStray, pullImages) is not here yet.
+#
+#   source "$FNKC_LIB/config.sh"; config_require ...   first: the CFG_* settings are read from there
+#   source "$FNKC_LIB/images.sh"                       sets FNKC_LOCK_DIR from lockDir unless it is set, sources
+#                                                      docker.sh and lock.sh
+#
+#   images_check <image>              checkImage: pinned form and repository in allowedImages, or die
+#   images_repository <image>         the repository: the part before "@", minus a ":tag"
+#   images_pin <image>                <repository>@sha256:<hex>, as project containers are pinned (pinOf)
+#   images_uploaded_tag <image>       <repository>:sha256-<hex>, the tag an upload is loaded under (uploadedTag)
+#   images_loaded_record <image>      <imageStagingDir>/loaded/<hex>, this host's record of loading the upload
+#   image_inspect <reference>         one image's inspect object, or nothing when Docker has no such image
+#   image_on_host <image>             how the host holds the pinned image (imageOnHost); sets IMAGE_STATE, see below
+#   images_resolve <image>            resolveHostImage: print the verified image ID, or die with why not
+#   images_record_loaded <image> <id> write the loaded record (as IMAGES_RUN_AS, see below)
+#   images_record_existing <image>    recordExistingImage; the caller holds the image-store lock; sets RECORD_STATE
+#                                     (recorded|ready|refused), RECORD_ERROR, RECORD_CONTAINERS
+#   images_pins_of                    stdin: one image inspect object; stdout: its pins in allowedImages, one a line
+#   images_list_json <user>           the `images` request's HostImage[]
+#   images_provenance_verified <image>   hook for R16, see below
+#
+# image_on_host sets (from imageOnHost):
+#   IMAGE_STATE     ready | absent | unrecorded | invalid | moved
+#   IMAGE_ID        ready: the immutable image ID to run (pulled: Docker's image for repository@digest; uploaded:
+#                   the ID recorded when the checked upload was loaded); unrecorded/invalid/moved: what the tag names
+#   IMAGE_TAG       the upload tag, IMAGE_RECORDED (moved) the recorded ID, IMAGE_STRAY_ID (ready) the image the
+#                   upload tag names when it is not the pulled one (normal on the containerd image store, where a pull
+#                   and a load of the same content get different IDs; on the classic store, a moved tag)
+# A pulled image wins over the tag (Docker resolved the digest itself); nothing ever runs by the tag, which can be
+# moved to any image. A pulled image without that digest, or an image ID that is not sha256:<64 hex>, dies.
+#
+# Functions that report a refusal through variables return 0: a caller's `||` or `if` would turn errexit off inside
+# them (CLAUDE.md «Bash rules»). Call image_on_host and images_record_existing as plain commands, never in "$(...)"
+# (their variables would be lost) and never as a condition.
+#
+# IMAGES_RUN_AS: a command prefix (array) the record is written with; admin commands running as root set it to the
+# gateway account (setpriv), so a link placed in that account's folder is never followed as root. Empty: as this
+# process.
+
+[[ -n "${FNKC_IMAGES_LOADED:-}" ]] && return 0
+FNKC_IMAGES_LOADED=1
+
+[[ -n "${CFG_JSON:-}" ]] || {
+  printf 'images.sh: load the settings first (config_require)\n' >&2
+  exit 1
+}
+: "${FNKC_LOCK_DIR:=$CFG_LOCK_DIR}"
+# shellcheck source=server/lib/docker.sh
+source "$FNKC_LIB/docker.sh"
+# shellcheck source=server/lib/lock.sh
+source "$FNKC_LIB/lock.sh"
+
+readonly IMAGES_ID_RE='sha256:[0-9a-f]{64}'
+# A reference image_inspect accepts: a pin (repository@sha256:<hex>, the image argument pattern) or an upload tag.
+readonly IMAGES_REF_RE='[a-z0-9][a-z0-9._/:-]*(@sha256:[0-9a-f]{64}|:sha256-[0-9a-f]{64})'
+# Docker inspects at most this many objects per call (docker.ts images).
+readonly IMAGES_INSPECT_CHUNK=200
+
+declare -a IMAGES_RUN_AS=()
+IMAGE_STATE='' IMAGE_ID='' IMAGE_TAG='' IMAGE_RECORDED='' IMAGE_STRAY_ID=''
+IMAGE_PROVENANCE_OK=false
+RECORD_STATE='' RECORD_ERROR='' RECORD_CONTAINERS=''
+
+# pinsOf on one inspect object: the digests it was pulled by and the upload tags it carries, both only in the
+# allowed repositories, as repository@sha256:<hex>, sorted and unique. $allowed: the allowedImages array.
+# shellcheck disable=SC2016 # a jq program, not shell
+readonly IMAGES_PINS_JQ='
+  def pins($allowed):
+    ([(.RepoDigests // [])[] | strings
+      | capture("\\A(?<r>[^@]+)@(?<d>sha256:[0-9a-f]{64})\\z") | select(.r as $r | any($allowed[]; . == $r))
+      | "\(.r)@\(.d)"]
+     + [(.RepoTags // [])[] | strings
+      | capture("\\A(?<r>.+):sha256-(?<h>[0-9a-f]{64})\\z") | select(.r as $r | any($allowed[]; . == $r))
+      | "\(.r)@sha256:\(.h)"])
+    | unique;'
+
+# isProjectContainer and containerPin (image-store.ts) on one container inspect object. Label values are checked
+# against the user and project patterns before the name is compared, so no name is built from an unchecked value.
+# shellcheck disable=SC2016 # a jq program, not shell
+readonly IMAGES_CONTAINER_JQ='
+  def labels: (.Config.Labels | objects) // {};
+  def is_project_container($prefix; $lu; $lp):
+    labels as $l | ($l[$lu] | strings) as $u | ($l[$lp] | strings) as $p
+    | ($u | test("\\A[a-z][a-z0-9]{0,31}\\z")) and ($p | test("\\A[A-Za-z0-9][A-Za-z0-9_.-]{0,62}\\z"))
+      and ((.Name | strings | ltrimstr("/")) == "\($prefix)-\($u)-\($p)");
+  def container_pin:
+    first((.Config.Env // [])[] | strings | select(startswith("FNKC_IMAGE_DIGEST=")) | ltrimstr("FNKC_IMAGE_DIGEST="))
+    // "" | capture("\\A(?<n>[a-z0-9][a-z0-9._/:-]*)@(?<d>sha256:[0-9a-f]{64})\\z")
+    | "\(.n | sub(":[^/:]+\\z"; ""))@\(.d)";'
+
+images_check() {
+  local image="${1-}" repository a list=''
+  [[ -n "$image" ]] || die "no environment image given"
+  is_match '[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}' "$image" 1024 ||
+    die "image must be pinned as repository@sha256:<64 lowercase hex digits>: ${image:0:200}"
+  repository="$(images_repository "$image")"
+  for a in "${CFG_ALLOWED_IMAGES[@]}"; do
+    [[ "$repository" != "$a" ]] || return 0
+    list+="${list:+, }$a"
+  done
+  die "image not allowed on this host: $image (allowed: $list)"
+}
+
+images_repository() {
+  local name="${1%%@*}"
+  # A ":tag" is a ":" with no "/" after it; a registry port is followed by a "/".
+  if [[ "$name" =~ ^(.*):[^/:]+$ ]]; then name="${BASH_REMATCH[1]}"; fi
+  printf '%s\n' "$name"
+}
+
+images_pin() {
+  printf '%s@%s\n' "$(images_repository "$1")" "${1##*@}"
+}
+
+images_uploaded_tag() {
+  local digest="${1##*@}"
+  printf '%s:sha256-%s\n' "$(images_repository "$1")" "${digest#sha256:}"
+}
+
+images_loaded_record() {
+  local digest="${1##*@}"
+  is_match '[0-9a-f]{64}' "${digest#sha256:}" 64 || die "images_loaded_record: not a pinned image"
+  printf '%s/loaded/%s\n' "$CFG_IMAGE_STAGING_DIR" "${digest#sha256:}"
+}
+
+image_inspect() {
+  local ref="${1-}"
+  is_match "$IMAGES_REF_RE" "$ref" 1100 || die "image_inspect: invalid image reference"
+  docker_capture -- image inspect -- "$ref"
+  if ((DOCKER_STATUS != 0)); then
+    _docker_only_missing && return 0
+    die "cannot inspect image: $(_docker_why)"
+  fi
+  jq -ce 'if type == "array" and length == 1 and (.[0] | type) == "object" then .[0] else error("") end' \
+    <<<"$DOCKER_OUT" 2>/dev/null || die "cannot inspect image: unexpected output from docker"
+}
+
+# _images_id <inspect object> <what>: its .Id, which must be sha256:<64 hex>.
+_images_id() {
+  local id
+  id="$(jq -r '.Id | strings' <<<"$1")"
+  is_match "$IMAGES_ID_RE" "$id" 71 || die "unexpected image ID for $2: ${id:0:80}"
+  printf '%s\n' "$id"
+}
+
+# _images_record_of <image>: none, invalid, or the recorded image ID (loadedRecordOf). A record that cannot be read
+# or names no image ID is invalid, never taken for a missing one.
+_images_record_of() {
+  local file text
+  file="$(images_loaded_record "$1")"
+  if [[ ! -e "$file" ]]; then
+    printf 'none\n'
+    return 0
+  fi
+  # Only a regular file is read: a FIFO or device under the name would block or never end.
+  if [[ ! -f "$file" ]] || ! text="$(head -c 256 -- "$file" 2>/dev/null)"; then
+    printf 'invalid\n'
+    return 0
+  fi
+  text="${text#"${text%%[![:space:]]*}"}"
+  text="${text%"${text##*[![:space:]]}"}"
+  if is_match "$IMAGES_ID_RE" "$text" 71; then printf '%s\n' "$text"; else printf 'invalid\n'; fi
+}
+
+image_on_host() {
+  local image="${1-}" pinned pulled uploaded record tag_id
+  IMAGE_STATE='' IMAGE_ID='' IMAGE_TAG='' IMAGE_RECORDED='' IMAGE_STRAY_ID=''
+  images_check "$image"
+  pinned="$(images_pin "$image")"
+  IMAGE_TAG="$(images_uploaded_tag "$image")"
+  pulled="$(image_inspect "$pinned")"
+  if [[ -n "$pulled" ]] &&
+    [[ "$(jq -r --arg p "$pinned" 'any((.RepoDigests // [])[]; . == $p)' <<<"$pulled")" != true ]]; then
+    die "Docker's image for $pinned does not carry that digest; refusing it"
+  fi
+  uploaded="$(image_inspect "$IMAGE_TAG")"
+  tag_id=''
+  [[ -z "$uploaded" ]] || tag_id="$(_images_id "$uploaded" "$IMAGE_TAG")"
+  if [[ -n "$pulled" ]]; then
+    IMAGE_ID="$(_images_id "$pulled" "$pinned")"
+    IMAGE_STATE=ready
+    [[ -z "$tag_id" || "$tag_id" == "$IMAGE_ID" ]] || IMAGE_STRAY_ID="$tag_id"
+    return 0
+  fi
+  if [[ -z "$uploaded" ]]; then
+    IMAGE_STATE=absent
+    return 0
+  fi
+  IMAGE_ID="$tag_id"
+  record="$(_images_record_of "$image")"
+  case "$record" in
+    none) IMAGE_STATE=unrecorded ;;
+    invalid) IMAGE_STATE=invalid ;;
+    "$tag_id") IMAGE_STATE=ready ;;
+    *)
+      IMAGE_STATE=moved
+      IMAGE_RECORDED="$record"
+      ;;
+  esac
+}
+
+# Provenance hook (R16): sets IMAGE_PROVENANCE_OK=true when <image>'s digest passed provenance verification on this
+# host under the current policy, else false; returns 0. Until R16 replaces it, no image counts as verified, so with
+# requireProvenance every images_resolve is refused (fail closed).
+images_provenance_verified() {
+  IMAGE_PROVENANCE_OK=false
+}
+
+images_resolve() {
+  local image="${1-}" pinned record
+  images_check "$image"
+  if [[ "$CFG_REQUIRE_PROVENANCE" == true ]]; then
+    images_provenance_verified "$image"
+    [[ "$IMAGE_PROVENANCE_OK" == true ]] ||
+      die "$image has not passed provenance verification on this host; use an image a project here was opened with"
+  fi
+  image_on_host "$image"
+  case "$IMAGE_STATE" in
+    ready) printf '%s\n' "$IMAGE_ID" ;;
+    absent) die "image not on this host: $image (open a project that pins it first)" ;;
+    unrecorded)
+      pinned="$(images_pin "$image")"
+      die "no record of the upload of $image on this host (loaded by an older fnkc-ctl or by hand): its tag $IMAGE_TAG" \
+        "cannot be trusted. Pull it by digest (docker pull $pinned), record it while a project container uses it" \
+        "(fnkc-ctl admin record-image $image), or use an image uploaded since the update"
+      ;;
+    invalid)
+      record="$(images_loaded_record "$image")"
+      die "the record of the upload of $image on this host ($record) names no image ID: its tag $IMAGE_TAG cannot be" \
+        "trusted. Remove the tag (docker image rm $IMAGE_TAG) and open a project with the image to upload it again"
+      ;;
+    moved) die "$IMAGE_TAG now names $IMAGE_ID, not the image $IMAGE_RECORDED that was uploaded for $image; refusing it" ;;
+    *) die "images_resolve: unexpected state" ;;
+  esac
+}
+
+images_record_loaded() {
+  local image="${1-}" id="${2-}" file dir tmp
+  is_match "$IMAGES_ID_RE" "$id" 71 || die "images_record_loaded: invalid image ID"
+  file="$(images_loaded_record "$image")"
+  dir="${file%/*}" tmp="$file.tmp"
+  (
+    umask 077
+    "${IMAGES_RUN_AS[@]}" mkdir -p -m 700 -- "$dir" &&
+      "${IMAGES_RUN_AS[@]}" rm -f -- "$tmp" &&
+      "${IMAGES_RUN_AS[@]}" dd "of=$tmp" status=none <<<"$id" &&
+      "${IMAGES_RUN_AS[@]}" mv -fT -- "$tmp" "$file"
+  ) || die "could not record the loaded image ID of $image in $file"
+}
+
+# _images_inspect_all <container|image> <id...>: one JSON array of the objects, listed a moment ago; those gone
+# meanwhile are skipped (docker.ts inspectAll). Fed to jq on stdin, never as an argument (whose size is capped).
+_images_inspect_all() {
+  local kind="$1" all='' i
+  shift
+  local -a ids=("$@")
+  for ((i = 0; i < ${#ids[@]}; i += IMAGES_INSPECT_CHUNK)); do
+    docker_capture -- "$kind" inspect -- "${ids[@]:i:IMAGES_INSPECT_CHUNK}"
+    if ((DOCKER_STATUS != 0)) && ! _docker_only_missing; then die "cannot inspect ${kind}s: $(_docker_why)"; fi
+    all+="${DOCKER_OUT:-[]}"$'\n'
+  done
+  jq -cs 'if all(.[]; type == "array") then add // [] else error("") end' <<<"$all" 2>/dev/null ||
+    die "cannot inspect ${kind}s: unexpected output from docker"
+}
+
+# _images_ids <pattern> <listing>: the listing's words, each checked, without repeats, one per line.
+_images_ids() {
+  local re="$1" w
+  local -A seen=()
+  local -a words=()
+  read -r -d '' -a words <<<"$2" || true
+  for w in "${words[@]}"; do
+    is_match "$re" "$w" 71 || die "docker: unexpected id in listing"
+    [[ -n "${seen[$w]+x}" ]] || printf '%s\n' "$w"
+    seen[$w]=1
+  done
+}
+
+# _images_all: every image on this Docker host, inspected; _images_managed_containers: every container with
+# fnkcsh.managed=1, inspected. Both as one JSON array.
+# Each step is its own assignment: a failure inside "$(...)" used as an argument, or in "< <(...)", would be lost.
+_images_all() {
+  local listing ids
+  local -a list=()
+  listing="$(docker_ok -- image ls -q --no-trunc)"
+  ids="$(_images_ids "$IMAGES_ID_RE" "$listing")"
+  [[ -z "$ids" ]] || mapfile -t list <<<"$ids"
+  _images_inspect_all image "${list[@]}"
+}
+
+_images_managed_containers() {
+  local listing ids
+  local -a list=()
+  listing="$(docker_ok -- ps -aq --no-trunc --filter "label=$LABEL_MANAGED=1")"
+  ids="$(_images_ids '[0-9a-f]{64}' "$listing")"
+  [[ -z "$ids" ]] || mapfile -t list <<<"$ids"
+  _images_inspect_all container "${list[@]}"
+}
+
+_images_allowed_json() {
+  jq -c '.allowedImages' <<<"$CFG_JSON"
+}
+
+images_pins_of() {
+  local allowed
+  allowed="$(_images_allowed_json)"
+  jq -r --argjson allowed "$allowed" "$IMAGES_PINS_JQ"' pins($allowed)[]'
+}
+
+images_list_json() {
+  local user="${1-}" imgs cs allowed
+  check_user "$user"
+  imgs="$(_images_all)"
+  cs="$(_images_managed_containers)"
+  allowed="$(_images_allowed_json)"
+  # Other users' containers are only counted: their names stay private.
+  printf '%s\n%s\n' "$imgs" "$cs" | jq -cs --argjson allowed "$allowed" --arg user "$user" \
+    --arg prefix "$FNKC_PREFIX" --arg lu "$LABEL_USER" --arg lp "$LABEL_PROJECT" \
+    "$IMAGES_PINS_JQ $IMAGES_CONTAINER_JQ"'
+    .[1] as $cs
+    | [.[0][] | objects | (.Id | strings) as $id | pins($allowed) as $refs | select($refs | length > 0)
+      | [$cs[] | objects | select(.Image == $id)] as $users
+      | {references: $refs, id: $id, architecture: (.Architecture // ""), size: ((.Size | numbers) // 0)}
+        + (if (.Created | type) == "string" then {created: .Created} else {} end)
+        + {labels: ((.Config.Labels | objects) // {} | with_entries(select((.key | test("\\A(r-env|positron)\\."))
+            and (.value | type) == "string"))),
+          containers: ($users | length),
+          running: ([$users[] | select(.State.Running == true)] | length),
+          projects: ([$users[] | select(is_project_container($prefix; $lu; $lp)) | labels
+            | select(.[$lu] == $user) | .[$lp]] | sort)}]
+    | to_entries | sort_by([(.value.created // ""), -.key]) | reverse | map(.value)'
+}
+
+images_record_existing() {
+  local image="${1-}" pin found
+  RECORD_STATE='' RECORD_ERROR='' RECORD_CONTAINERS=''
+  is_lock_held image-store || die "images_record_existing: hold the image-store lock"
+  image_on_host "$image"
+  case "$IMAGE_STATE" in
+    ready)
+      RECORD_STATE=ready
+      return 0
+      ;;
+    absent) RECORD_ERROR="$image is not on this host: there is nothing to record" ;;
+    invalid)
+      RECORD_ERROR="the record of the upload of $image ($(images_loaded_record "$image")) names no image ID; it is not"
+      RECORD_ERROR+=" overwritten: remove the tag (docker image rm $IMAGE_TAG) and open a project with the image to"
+      RECORD_ERROR+=" upload it again"
+      ;;
+    moved)
+      RECORD_ERROR="$IMAGE_TAG now names $IMAGE_ID, not the image $IMAGE_RECORDED that was uploaded for $image;"
+      RECORD_ERROR+=" nothing recorded"
+      ;;
+    unrecorded) ;;
+    *) die "images_record_existing: unexpected state" ;;
+  esac
+  if [[ -n "$RECORD_ERROR" ]]; then
+    RECORD_STATE=refused
+    return 0
+  fi
+  pin="$(images_pin "$image")"
+  # The evidence (recordExistingImage): project containers fnkc-ctl created pinned to this digest, all running the
+  # image the tag names now, at least one of them created from the tag or that image ID.
+  found="$(_images_managed_containers | jq -c --arg pin "$pin" --arg id "$IMAGE_ID" --arg tag "$IMAGE_TAG" \
+    --arg prefix "$FNKC_PREFIX" --arg lu "$LABEL_USER" --arg lp "$LABEL_PROJECT" --arg lm "$LABEL_MANAGED" \
+    "$IMAGES_CONTAINER_JQ"'
+    [.[] | objects | select(labels[$lm] == "1" and is_project_container($prefix; $lu; $lp) and container_pin == $pin)
+      | {name: (.Name | ltrimstr("/")), image: (.Image // ""), from: (.Config.Image // "")}] as $pinned
+    | {pinned: ($pinned | map(.name)),
+       other: (first($pinned[] | select(.image != $id)) // null),
+       proof: ([$pinned[] | select(.from == $tag or .from == $id) | .name] | sort)}')"
+  if [[ "$(jq '.pinned | length' <<<"$found")" == 0 ]]; then
+    RECORD_ERROR="no project container on this host pins $pin, so nothing shows that $IMAGE_TAG names the checked"
+    RECORD_ERROR+=" upload; pull it by digest (docker pull $pin) or remove the tag and open a project with the image"
+    RECORD_ERROR+=" to upload it again"
+  elif [[ "$(jq '.other != null' <<<"$found")" == true ]]; then
+    RECORD_ERROR="$(jq -r '.other | "\(.name) runs \(.image)"' <<<"$found"), not $IMAGE_ID that $IMAGE_TAG names: the"
+    RECORD_ERROR+=" tag has named another image since that container was created; nothing recorded. Remove the tag"
+    RECORD_ERROR+=" and open a project with the image to upload it again"
+  elif [[ "$(jq '.proof | length' <<<"$found")" == 0 ]]; then
+    RECORD_ERROR="$(jq -r '.pinned | join(", ")' <<<"$found") was not created from $IMAGE_TAG or $IMAGE_ID;"
+    RECORD_ERROR+=" nothing recorded"
+  fi
+  if [[ -n "$RECORD_ERROR" ]]; then
+    RECORD_STATE=refused
+    return 0
+  fi
+  images_record_loaded "$image" "$IMAGE_ID"
+  RECORD_STATE=recorded
+  RECORD_CONTAINERS="$(jq -r '.proof | join(", ")' <<<"$found")"
+}

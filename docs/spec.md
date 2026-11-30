@@ -284,8 +284,8 @@ clear error.
 | Command | What | Source | Task |
 | --- | --- | --- | --- |
 | `check-config [file]` | prints the settings in force with defaults (JSON, pretty); warns about unknown keys | `cli.ts` | R4 |
-| `resolve-image <image>` | prints the verified local image ID of an allowed image (provenance if required, moved-tag check) | `host-image.ts` | R14 |
-| `record-image <image>` | records the image ID of an image loaded before upload records, under lock `image-store`, only when a project container runs exactly that image | `image-store.ts` `recordExistingImage` | R14 |
+| `resolve-image <image>` | prints the verified local image ID of an allowed image (provenance if required, moved-tag check) | `host-image.ts` | R14 (done) |
+| `record-image <image>` | records the image ID of an image loaded before upload records, under lock `image-store`, only when a project container runs exactly that image; written as the account (`setpriv`), never as root | `image-store.ts` `recordExistingImage` | R14 (done) |
 | `add-user <name> <key file \| "key">` | writes `<keysDir>/<name>.pub` and the `authorized_keys` line, atomically (temp file, owner `fnkcsh`, mode 600), under lock `host`; replaces an existing line of that user | `admin.ts` `addUser` | R18 |
 | `remove-user <name> [--lose-work]` | unpushed-work check of every project (refuses and exits 1 if any), then removes the key under lock `host`, then stops the user's running projects; volumes kept; `--lose-work` skips the check | `cli.ts`, `offboard.ts` | R18 (revoke), R19 (check) |
 | `list-users` | users with a marked line in `authorized_keys` | `admin.ts` `listUsers` | R18 |
@@ -322,10 +322,10 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
 
 | Behaviour | Status | Source | Task | Done |
 | --- | --- | --- | --- | --- |
-| `allowedImages` exact repositories, digest pins | kept | `validate.ts` `checkImage`, `agent-config.ts` | R4, R14 | todo |
-| Verified image IDs on classic and containerd stores, moved-tag refusal, loaded records | kept | `host-image.ts`, `image-store.ts` | R14 | todo |
-| `images` request (other users' containers only counted) | kept | `agent.ts` `images` | R14 | todo |
-| `pullImages` | kept, default `false` | `agent.ts` `environment` | R14 | todo |
+| `allowedImages` exact repositories, digest pins | kept | `validate.ts` `checkImage`, `agent-config.ts` | R4, R14 | done (R14): `images_check`, `images_pin`, `images_uploaded_tag` in `server/lib/images.sh` |
+| Verified image IDs on classic and containerd stores, moved-tag refusal, loaded records | kept | `host-image.ts`, `image-store.ts` | R14 | done (R14): `image_on_host` (a pulled image wins over the upload tag, which is then reported stray), `images_resolve`, `images_record_existing`; stricter: the upload tag's image ID must be `sha256:<64 hex>`. Checking a fresh `docker load` against the upload's config on the containerd store (`isLoadedUpload`) is part of the upload (R15). Provenance on this host is a hook, `images_provenance_verified`, that refuses until R16 |
+| `images` request (other users' containers only counted) | kept | `agent.ts` `images` | R14 | done (R14): `server/requests/images.sh` |
+| `pullImages` | kept, default `false` | `agent.ts` `environment` | R14 | todo: split from R14 into its own task (the start's image resolution: `environment`, `imageId`, `untagStray`, pull under lock `image-store`), on top of `image_on_host` |
 | Upload verification (manifest, layers, architecture, tar bounds, staging cleanup) before `docker load` | kept | `image-store.ts`, `oci.ts`, `tar.ts` | R15 | todo |
 | Provenance: offline `gh attestation verify --bundle … --custom-trusted-root`, `verifiedDir`, weekly trust-root refresh | kept (Decision 2) | `provenance.ts`, `ctl/server/refresh-trust-root.sh` | R16 | todo |
 | `removeImage` (local Images panel) | dropped: local mode (never on the gateway) | `agent.ts` `removeImage` | — | — |
