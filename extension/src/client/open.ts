@@ -17,7 +17,7 @@ import { forgetProof, provenanceProof } from './provenance.ts';
 import { localPositron, type PositronClient } from './positron.ts';
 import { type ProjectSource, projectSource, readProjectRevision } from './project.ts';
 import { type OpenStart, resolveStart, type StartDeps, TransferCancelled } from './start.ts';
-import { addSshInclude, type ContainerSsh, containerSshArgs, gitSshTarget, pruneSshConfig, sshIncludePresent, withSshEntries, writeSshConfig } from './ssh.ts';
+import { addSshInclude, type ContainerSsh, containerSshArgs, gitSshTarget, pruneSshConfig, SSH_ENTRY_DIR, sshIncludePresent, withSshEntries, writeSshConfig } from './ssh.ts';
 import { type Transport, transportFor } from './transport.ts';
 
 export interface OpenOptions {
@@ -154,7 +154,7 @@ export async function openProject(cfg: ClientConfig, projectArg: string, opts: O
   throwIfCancelled(signal);
   const alias = sshAlias(src.name, t.host.name, cfg.hosts);
   const c: ContainerSsh = { port: started.sshPort, jump: t.jump, identity: key, project: src.name, alias,
-    knownHosts: join(cfg.sshDir, 'fnkc', `${alias}.known_hosts`), hostKey: started.hostKey };
+    knownHosts: join(cfg.sshDir, SSH_ENTRY_DIR, `${alias}.known_hosts`), hostKey: started.hostKey };
   log.info(`Using ${started.image} for checkout ${started.revision}`);
   await prepareContainer(cfg, c, src, t.host.name, started.revision, log, signal);
   await verifyCheckout(c, src.name, started, signal);

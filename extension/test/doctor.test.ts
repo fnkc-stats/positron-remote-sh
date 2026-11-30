@@ -345,7 +345,7 @@ test('servers: a trust root not refreshed for a month is reported for the admin'
   s = check(await runChecks(c, quiet, { platform: 'linux', osRelease: UBUNTU }), "Server 'stats'");
   assert.equal(s.ok, false);
   assert.match(s.detail, /trust root was last refreshed 45 days ago/);
-  assert.match(s.fix!, /sudo \/opt\/fnkc-ctl\/refresh-trust-root\.sh/);
+  assert.match(s.fix!, /sudo \/opt\/fnkc-ctl-sh\/refresh-trust-root\.sh/);
 });
 
 test('Settings section: each setting with its value, the source that won, and the ones it overrode', { skip }, async () => {

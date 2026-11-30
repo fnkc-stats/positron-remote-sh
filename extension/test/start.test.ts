@@ -239,7 +239,7 @@ test('a server image without an attestation is looked up again once (a forced re
   assert.equal(rebuilt.requests[0].provenanceBundle, `bundle ${SERVER_A2} #1`);
 
   const same = fake({ servers: { [ENV_A]: [SERVER_A] }, requiresProvenance: true, proofs: new Set() });
-  await assert.rejects(resolveStart(same.deps, same.request), /no provenance for .*; rebuild this environment with FNKC Projects: Build Environment/);
+  await assert.rejects(resolveStart(same.deps, same.request), /no provenance for .*; rebuild this environment with FNKC Projects SH: Build Environment/);
   assert.equal(same.requests.length, 0, 'nothing is started');
   // The environment itself has no attestation: nothing to choose instead
   const env = fake({ requiresProvenance: true, proofs: new Set() });

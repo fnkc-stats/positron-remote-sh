@@ -1,4 +1,4 @@
-// The user's settings: ~/.config/fnkc-ctl/config.json (or FNKC_CTL_CONFIG, or --config).
+// The user's settings: ~/.config/fnkc-ctl-sh/config.json (or FNKC_CTL_SH_CONFIG, or --config).
 // The extension will build the same object from its own settings.
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -92,7 +92,7 @@ export function clientConfig(file: Record<string, unknown> = {}): ClientConfig {
     envRepository: str('envRepository') ?? 'fnkc-stats/positron-remote',
     templateRepository: str('templateRepository') ?? 'template-r-{series}',
     local: local as Record<string, unknown>,
-    cacheDir: str('cacheDir') ?? join(homedir(), '.cache', 'fnkc-ctl'),
+    cacheDir: str('cacheDir') ?? join(homedir(), '.cache', 'fnkc-ctl-sh'),
     sshDir,
     imageCacheLimit: memoryBytes(checkLimit('memory', str('imageCacheLimit') ?? '20g')),
   };
@@ -100,18 +100,18 @@ export function clientConfig(file: Record<string, unknown> = {}): ClientConfig {
 
 /** Where the config file is read from (and where Import Configuration puts it). */
 export function clientConfigPath(): string {
-  return process.env.FNKC_CTL_CONFIG ?? join(homedir(), '.config', 'fnkc-ctl', 'config.json');
+  return process.env.FNKC_CTL_SH_CONFIG ?? join(homedir(), '.config', 'fnkc-ctl-sh', 'config.json');
 }
 
 /** The config file as it is (empty if there is none and no path was asked for explicitly). */
 export function readClientConfigFile(path?: string): Record<string, unknown> {
   const p = path ?? clientConfigPath();
-  if (!path && !process.env.FNKC_CTL_CONFIG && !existsSync(p)) return {};
+  if (!path && !process.env.FNKC_CTL_SH_CONFIG && !existsSync(p)) return {};
   return readJsonFile(p);
 }
 
 /**
- * Positron settings (fnkcProjects.<key>) that win over the same key of config.json. Connection and secret policy is
+ * Positron settings (fnkcshProjects.<key>) that win over the same key of config.json. Connection and secret policy is
  * personal machine configuration: only the user's own value counts, never a workspace's.
  */
 export const SETTING_KEYS = ['hosts', 'gitRemotes', 'decryptionHosts', 'sshKey', 'gitCryptKey', 'localEngine', 'wslDistro',
@@ -171,7 +171,7 @@ export function settingSources(file: Record<string, unknown>, path: string, sett
   return out;
 }
 
-export const NO_HOSTS = 'no hosts are configured: get config.json from your administrator and put it in ~/.config/fnkc-ctl/config.json ' +
+export const NO_HOSTS = 'no hosts are configured: get config.json from your administrator and put it in ~/.config/fnkc-ctl-sh/config.json ' +
   '(or pass --config); to run projects on this computer, add "hosts": [{ "name": "local" }]';
 
 /** Commands that run on a host need one: without a configuration they say so instead of picking one. */

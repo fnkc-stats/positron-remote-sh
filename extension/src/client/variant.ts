@@ -30,7 +30,7 @@ export class NoPositronImage extends Error {
   readonly positron: string;
   constructor(environment: string, positron: string, series?: string) {
     super(`the project's environment${series ? ` (R ${series})` : ''} has no image for your Positron ${positron} yet. ` +
-      `An administrator adds the Positron server to it once (a few minutes): FNKC Projects: Build Environment, ` +
+      `An administrator adds the Positron server to it once (a few minutes): FNKC Projects SH: Build Environment, ` +
       `or fnkc-ctl build ${environment} --positron ${positron}. Then open the project again.`);
     this.environment = environment;
     this.positron = positron;

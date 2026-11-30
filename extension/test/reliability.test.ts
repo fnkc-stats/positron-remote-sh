@@ -20,7 +20,7 @@ test('opening the same project on another host leaves the first window identity 
   const hosts = [{ name: 'local' }, { name: 'server', ssh: 'fnkc@srv' }, { name: 'srv2', ssh: 'fnkc@srv2' }];
   const write = (project: string, host: string) => {
     const alias = sshAlias(project, host, hosts);
-    writeSshConfig(dir, project, host, { alias, project, port: 4000, knownHosts: join(dir, 'fnkc', `${alias}.hosts`), hostKey: 'ssh-ed25519 AAAA' });
+    writeSshConfig(dir, project, host, { alias, project, port: 4000, knownHosts: join(dir, 'fnkcsh', `${alias}.hosts`), hostKey: 'ssh-ed25519 AAAA' });
   };
   try {
     // The team server's windows carry the repository's name; this computer and other servers get theirs in front
@@ -31,7 +31,7 @@ test('opening the same project on another host leaves the first window identity 
     for (const host of ['server', 'local']) write('study', host);
     assert.deepEqual(connectionOfAlias(dir, 'study'), { project: 'study', host: 'server' });
     assert.deepEqual(connectionOfAlias(dir, 'local-study'), { project: 'study', host: 'local' });
-    assert.match(readFileSync(join(dir, 'fnkc', 'local-study.conf'), 'utf8'), /^Host local-study$/m);
+    assert.match(readFileSync(join(dir, 'fnkcsh', 'local-study.conf'), 'utf8'), /^Host local-study$/m);
     // A project whose name is another one's window name is refused, not written over it
     assert.throws(() => write('local-study', 'server'), /already used by project study on 'local'/);
     assert.deepEqual(connectionOfAlias(dir, 'local-study'), { project: 'study', host: 'local' });
@@ -41,14 +41,14 @@ test('opening the same project on another host leaves the first window identity 
 test('windows opened under the old name are still recognized; reopening replaces the old entry', () => {
   const dir = mkdtempSync(join(tmpdir(), 'pctl-alias-'));
   try {
-    mkdirSync(join(dir, 'fnkc'));
-    writeFileSync(join(dir, 'fnkc', 'fnkc-local--study.json'), JSON.stringify({ project: 'study', host: 'local' }));
-    writeFileSync(join(dir, 'fnkc', 'fnkc-local--study.conf'), 'Host fnkc-local--study\n');
+    mkdirSync(join(dir, 'fnkcsh'));
+    writeFileSync(join(dir, 'fnkcsh', 'fnkc-local--study.json'), JSON.stringify({ project: 'study', host: 'local' }));
+    writeFileSync(join(dir, 'fnkcsh', 'fnkc-local--study.conf'), 'Host fnkc-local--study\n');
     assert.deepEqual(connectionOfAlias(dir, 'fnkc-local--study'), { project: 'study', host: 'local' });
     assert.equal(connectionOfAlias(dir, 'local-study'), undefined);
-    writeSshConfig(dir, 'study', 'local', { alias: 'local-study', project: 'study', port: 4000, knownHosts: join(dir, 'fnkc', 'k'), hostKey: 'ssh-ed25519 AAAA' });
+    writeSshConfig(dir, 'study', 'local', { alias: 'local-study', project: 'study', port: 4000, knownHosts: join(dir, 'fnkcsh', 'k'), hostKey: 'ssh-ed25519 AAAA' });
     assert.deepEqual(connectionOfAlias(dir, 'local-study'), { project: 'study', host: 'local' });
-    assert.ok(!existsSync(join(dir, 'fnkc', 'fnkc-local--study.conf')));
+    assert.ok(!existsSync(join(dir, 'fnkcsh', 'fnkc-local--study.conf')));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

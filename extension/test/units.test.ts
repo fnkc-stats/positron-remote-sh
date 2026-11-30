@@ -107,8 +107,8 @@ test('ssh targets and config', () => {
   writeFileSync(join(dir, 'config'), 'Host a\n  User b\n');
   assert.ok(writeSshConfig(dir, 'thesis', 'local', connection));
   assert.equal(writeSshConfig(dir, 'thesis', 'local', { ...connection, port: 4023 }), undefined);
-  assert.match(readFileSync(join(dir, 'config'), 'utf8'), /^# Added by FNKC Projects.*\nInclude fnkc\/\*\.conf\n\nHost a/);
-  assert.match(readFileSync(join(dir, 'fnkc', 'local-thesis.conf'), 'utf8'), /Port 4023/);
+  assert.match(readFileSync(join(dir, 'config'), 'utf8'), /^# Added by FNKC Projects SH.*\nInclude fnkcsh\/\*\.conf\n\nHost a/);
+  assert.match(readFileSync(join(dir, 'fnkcsh', 'local-thesis.conf'), 'utf8'), /Port 4023/);
 });
 
 test('client config: no host until one is configured; this computer only by choice', () => {
@@ -143,7 +143,7 @@ test('without a configured host every command that needs one says so, and nothin
   assert.throws(() => hostByName(cfg, 'local'), noHosts);
   // Listing is quietly empty (the panels show their welcome instead)
   assert.deepEqual(await listProjects(cfg, quiet), []);
-  assert.match(NO_HOSTS, /~\/\.config\/fnkc-ctl\/config\.json/);
+  assert.match(NO_HOSTS, /~\/\.config\/fnkc-ctl-sh\/config\.json/);
   assert.match(NO_HOSTS, /"hosts": \[\{ "name": "local" \}\]/);
 });
 
@@ -168,7 +168,7 @@ case "$host" in
 esac
 `, { mode: 0o755 });
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: dir, PATH: `${bin}:${process.env.PATH}` };
-  delete env.FNKC_CTL_CONFIG;
+  delete env.FNKC_CTL_SH_CONFIG;
   const stop = (hosts: string[], host?: string) => {
     const config = join(dir, 'config.json');
     writeFileSync(config, JSON.stringify({ hosts: hosts.map((h) => ({ name: h, ssh: `u@${h}` })) }));
