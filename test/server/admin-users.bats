@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+# shellcheck disable=SC2154 # stderr is set by bats' run --separate-stderr
 # server/admin/{add-user,remove-user,list-users}.sh, server/lib/users.sh and the `fnkc-ctl admin` dispatcher.
 #
 # The tests run as an ordinary user that is also the gateway account (getent is faked to say so), so every step the
