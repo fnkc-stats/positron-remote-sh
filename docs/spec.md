@@ -352,7 +352,7 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
 | Behaviour | Status | Source | Task | Done |
 | --- | --- | --- | --- | --- |
 | `check-config` | kept; also `--account` for the defaults under `~` | `cli.ts`, `agent-config.ts` | R4 | done (#10) |
-| `add-user`, `remove-user` (revoke and stop), `list-users` | kept; command line in `authorized_keys` without Node; files under the account's home written as the account; `remove-user` needs `--lose-work` until R19 | `admin.ts`, `cli.ts` | R18 | done (#PR) |
+| `add-user`, `remove-user` (revoke and stop), `list-users` | kept; command line in `authorized_keys` without Node; files under the account's home written as the account; `remove-user` needs `--lose-work` until R19 | `admin.ts`, `cli.ts` | R18 | done (#14) |
 | `status`, `projects` | kept | `admin-status.ts` | R21 | todo |
 | `remove-project`, `stop-all`, `support-export` | kept | `cli.ts`, `journal.ts` | gap | todo |
 | `install.sh`: releases with `MANIFEST`, one `current` link, rollback, switch recovery, installer lock | kept; checks bash ≥ 5, docker, OpenSSH, flock, GNU tar, jq, gh instead of Node | `ctl/server/install.sh` | R20 | todo |
