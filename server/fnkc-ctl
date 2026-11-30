@@ -2,11 +2,15 @@
 # fnkc-ctl: the server program (docs/spec.md «Entry»).
 #
 #   fnkc-ctl serve --user <user> [--agent-config <file>] [--path <dirs>]
+#   fnkc-ctl admin <command> [args...]
 #
 # `serve` is the forced command of the gateway account's authorized_keys: it runs the request in
 # SSH_ORIGINAL_COMMAND (server/lib/serve.sh). --agent-config (default /etc/fnkc-ctl-sh/agent.json) and --path (the
 # fixed PATH below) are for admins and tests; a client cannot set them, since sshd runs the command line from
 # authorized_keys as written.
+#
+# `admin <command>` runs server/admin/<command>.sh (docs/spec.md «Admin commands»), as root except check-config and
+# resolve-image. A command this release does not have is a clear error, not a usage dump.
 #
 # Shebang: /bin/bash, not `env bash` (no PATH lookup before PATH is reset), and -p (privileged mode), so bash itself
 # ignores BASH_ENV, ENV, SHELLOPTS, BASHOPTS, CDPATH and GLOBIGNORE and imports no functions from the environment.
@@ -19,6 +23,8 @@ if [[ "${1-}" != --env-cleared ]]; then
   _fnkc_env=()
   [[ -z "${SSH_ORIGINAL_COMMAND+x}" ]] || _fnkc_env+=("SSH_ORIGINAL_COMMAND=$SSH_ORIGINAL_COMMAND")
   [[ -z "${SSH_CONNECTION+x}" ]] || _fnkc_env+=("SSH_CONNECTION=$SSH_CONNECTION")
+  # The administrator behind sudo, for the admin journal line (`by`); admin commands are run by root, never by sshd.
+  [[ "${1-}" != admin || -z "${SUDO_USER+x}" ]] || _fnkc_env+=("SUDO_USER=$SUDO_USER")
   exec /usr/bin/env -i "${_fnkc_env[@]}" /bin/bash -p -- "${BASH_SOURCE[0]}" --env-cleared "$@"
 fi
 shift
@@ -32,6 +38,7 @@ TMPDIR=/tmp
 export PATH LANG LC_ALL HOME TMPDIR
 # Read by serve.sh only; requests and their commands never see them.
 export -n SSH_ORIGINAL_COMMAND SSH_CONNECTION 2>/dev/null || true
+[[ "${1-}" == admin ]] || unset SUDO_USER
 umask 077
 
 set -euo pipefail
@@ -51,8 +58,25 @@ case "${1:-}" in
     source "$FNKC_LIB/serve.sh"
     serve_main "$@"
     ;;
+  admin)
+    shift
+    sub="${1-}"
+    shift || true
+    is_match '[a-z][a-z-]{0,31}' "$sub" 32 ||
+      die "usage: fnkc-ctl admin <command> [args...] (add-user, remove-user, list-users, status, projects, remove-project, stop-all, support-export, check-config, resolve-image, record-image)"
+    file="$FNKC_ROOT/admin/$sub.sh"
+    [[ -f "$file" ]] || die "admin $sub: no such command in this release ($FNKC_ROOT/admin/$sub.sh is missing)"
+    case "$sub" in
+      check-config | resolve-image) ;;
+      *) ((EUID == 0)) || die "admin commands require root" ;;
+    esac
+    export FNKC_LIB FNKC_LOG_TAG
+    FNKC_LOG=stderr
+    export FNKC_LOG
+    exec /bin/bash -p -- "$file" "$@"
+    ;;
   *)
-    printf 'Error: unknown command %s (fnkc-ctl serve --user <user>)\n' "'$(_fnkc_oneline "${1:-}")'" >&2
+    printf 'Error: unknown command %s (fnkc-ctl serve --user <user> | admin <command>)\n' "'$(_fnkc_oneline "${1:-}")'" >&2
     exit 1
     ;;
 esac
