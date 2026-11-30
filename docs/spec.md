@@ -301,7 +301,7 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
 | Key recheck on every request and during `connect` | kept | `agent.ts` `authorized`, `connectProject` | R3, R7 | done (#8) per request; `connect` R7 |
 | `connect` to the container's sshd | changed: `docker exec -i … sshd -i` (R7 confirms) | `agent.ts` `connectProject` | R7 | todo |
 | `list` with memory and idle fields (`/run/fnkc-idle`) | kept | `agent.ts` `list`, `idleState` | R8 | todo |
-| Container scripts (entrypoint, idle watch, `fnkc-projects`, R profile, snapshot, environment) | kept, Bash rules | `ctl/container/*` | R9 | todo |
+| Container scripts (entrypoint, idle watch, `fnkc-projects`, R profile, snapshot, environment) | kept, Bash rules | `ctl/container/*` | R9 | done (#13): env values checked against the gateway patterns; autosave still in Positron's node (image has no jq) |
 | Create with hardening: capabilities `AUDIT_WRITE CHOWN DAC_OVERRIDE FOWNER KILL NET_BIND_SERVICE SETGID SETUID SYS_CHROOT` only, limits, own network, log rotation 10m×3, `--restart no`, read-only Positron server, extensions helper with `ext-owner-seccomp.json` | kept | `agent.ts` `createArgs`, `docker.ts`, `positron-server.ts`, `ctl/server/ext-owner-seccomp.json` | R10 | todo |
 | Admission: `quota`, `capacity` under lock `host` | kept | `capacity.ts` | R10 | todo |
 | Removal of the legacy `-ext` volume | dropped: clean start (Decision 4) | `layout.ts` | R10 | todo |
