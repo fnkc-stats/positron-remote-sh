@@ -10,6 +10,7 @@ setup() {
   # A request that would reach Docker: every refusal below must come before it.
   stub_request busy 'docker ps >/dev/null; jq -n --args "\$ARGS.positional" -- "$@"'
   stub_request stop 'jq -n --args "\$ARGS.positional" -- "$@"'
+  stub_request remove-check 'echo "{}"'
 }
 
 ISO='^"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z"$'
