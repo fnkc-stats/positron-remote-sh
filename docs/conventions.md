@@ -110,6 +110,9 @@ jq, git, bats), natively on a Linux machine with bats and flock; client tests ru
 One file while iterating: `bats test/server/core.bats` on Linux, or
 `docker run --rm -v "$PWD:/repo:ro" fnkc-sh-test:<tag> test/server/core.bats` after a first `./lint.sh`.
 
+Extension tests (`extension/test/*.test.ts`, node:test) run in CI; locally only in a container, never with a Node
+install: `docker run --rm -v "$PWD/extension:/w" -w /w node:$(cat extension/.nvmrc) sh -c 'npm ci && npm run check'`.
+
 ## CI
 
 `.github/workflows/ci.yml` runs on every PR and push to main and finds its work in the tree, so tasks never edit it:

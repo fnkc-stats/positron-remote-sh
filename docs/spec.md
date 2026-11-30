@@ -369,10 +369,10 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
 
 | Behaviour | Status | Source | Task | Done |
 | --- | --- | --- | --- | --- |
-| Positron extension (sidebar, Images panel, Open/Stop/Delete, self-update) with `SshTransport` | kept | `extension.ts`, `sidebar.ts`, `images-view.ts`, `client/*` | R23 | todo |
-| Gateway words `fnkc-ctl agent <request>` and the ProxyCommand `… fnkc-ctl agent connect <project>` | kept | `client/transport.ts`, `client/ssh.ts` | R23 | todo |
-| `LocalTransport`, in-process `Agent`, local Docker mode | dropped in v1 (Decision 7) | `client/*`, `agent.ts` | R23 | todo |
+| Positron extension (sidebar, Images panel, Open/Stop/Delete, self-update) with `SshTransport` | kept, in `extension/` with its node:test suite (CI job `extension`); Stop This Project and Close the Window runs `dist/background-stop.cjs` instead of the Node CLI | `extension.ts`, `sidebar.ts`, `images-view.ts`, `client/*` | R23 | done |
+| Gateway words `fnkc-ctl agent <request>` and the ProxyCommand `… fnkc-ctl agent connect <project>` | kept | `client/transport.ts`, `client/ssh.ts` | R23 | done |
+| `LocalTransport`, in-process `Agent`, local Docker mode | dropped in v1 (Decision 7): a host without `ssh` fails with "… is Docker on this computer, which this version does not support"; the local-mode settings, commands and checks are still in the extension (follow-up) | `client/*`, `agent.ts` | R23 | done |
 | Node CLI `fnkc-ctl` on the client (`open`, `build`, `remove`, `images --cleanup`, `ssh-config`, …) | dropped; `list`, `stop`, `doctor` move to bash `fnkc` (Decision 6) | `cli.ts` | R25 | todo |
 | Extension id, display name, `~/.ssh/fnkc` entry directory and Include marker, release and update URLs | changed: own values so it coexists with positron-remote's (Decisions 4, 7) | `package.json`, `client/ssh.ts`, `client/update.ts` | R24 | todo |
-| Client locks through `python3` (`fcntl`) on macOS/Linux, PowerShell on Windows | **open**: the plan's client needs list no Python (see follow-up) | `lock.ts` | R23 | todo |
+| Client locks through `python3` (`fcntl`) on macOS/Linux, PowerShell on Windows | changed (R36): no Python; the extension takes kernel locks itself — `flock` via `open(O_EXLOCK)` on macOS, an abstract Unix socket on Linux — released when its process ends; Windows keeps the PowerShell mutex; Check Setup checks only PowerShell | `lock.ts` | R23 | done |
 | Compatibility file (protocol and capabilities) for server-first upgrades | kept, published by the release | `cli.ts` `--version --json`, `client/update.ts` | R28 | todo |
