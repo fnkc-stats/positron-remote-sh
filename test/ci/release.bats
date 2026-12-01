@@ -1,4 +1,5 @@
 #!/usr/bin/env bats
+# shellcheck disable=SC2154 # stderr is set by bats' run --separate-stderr
 # .github/scripts/build-release.sh, verify-release.sh and publish-release.sh (release.yml, checks.yml).
 #
 # Each test builds from its own git repository: the scripts and this repository's server/, container/ and
