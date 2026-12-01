@@ -17,6 +17,12 @@
 # FNKC_LOCK_DIR (agent.json lockDir; default ~/.cache/fnkc-ctl/locks). The files are never deleted: unlinking a locked
 # inode would create a second lock domain, so two holders at once.
 #
+# Root (admin commands, volume-backup.sh) takes the same locks inside the gateway account's directory, which that
+# account can change at any moment, so root never writes there: a missing lock file is created as the directory's
+# owner (setpriv; a root-owned directory is refused), and every lock file is opened read-only (no create, no truncate)
+# and must then be the regular file at its path. A planted or swapped-in symlink makes root neither create, truncate
+# nor chown anything. As root a missing lock directory is refused (callers create it as the account first).
+#
 # Busy: when the lock is not free within the timeout, the process ends with exit status FNKC_BUSY_STATUS (75) and
 # "fnkc-ctl: operation is busy; timed out waiting for <file>" on stderr; the reply layer answers code "busy" with that
 # message. Any other flock failure dies with status 1.
@@ -77,6 +83,25 @@ is_lock_held() {
   [[ -n "${_FNKC_LOCK_FD[${1:-}]+x}" ]]
 }
 
+# _lock_create <euid> <dir> <path>: make the empty lock file, mode 600, as the owner of the lock directory. As root
+# (euid 0) the touch runs as that account (setpriv), so a symlink planted at <path> leads only where the account can
+# write anyway; a directory owned by root is refused, it cannot be the gateway's.
+_lock_create() {
+  local euid="$1" dir="$2" path="$3" ids old_umask rc=0
+  local as_owner=()
+  if ((euid == 0)); then
+    ids="$(stat -L -c '%u:%g' -- "$dir")" || die "cannot read the owner of lock directory $dir"
+    is_match '[0-9]{1,10}:[0-9]{1,10}' "$ids" 21 || die "unexpected owner of lock directory $dir"
+    [[ "${ids%%:*}" != 0 ]] || die "refusing lock directory owned by root: $dir"
+    as_owner=(setpriv --reuid="${ids%%:*}" --regid="${ids#*:}" --clear-groups --)
+  fi
+  old_umask="$(umask)"
+  umask 077
+  "${as_owner[@]}" touch -- "$path" || rc=$?
+  umask "$old_umask"
+  ((rc == 0)) || die "cannot create lock file $path"
+}
+
 lock_acquire() {
   local msg=""
   if [[ "${1-}" == -m ]]; then
@@ -93,28 +118,28 @@ lock_acquire() {
 
   local dir="$FNKC_LOCK_DIR"
   [[ "$dir" == /* ]] || die "lock directory must be an absolute path: $dir"
-  # Parents with the default mode, the lock directory itself private; another process may create it meanwhile.
+  # Parents with the default mode, the lock directory itself private; another process may create it meanwhile. Root
+  # never creates it: a root-owned directory would lock the gateway out (callers make it as the account first).
   if [[ ! -d "$dir" ]]; then
+    ((EUID != 0)) || die "lock directory $dir is missing; it is made as the gateway account"
     mkdir -p -- "${dir%/*}" && { mkdir -m 700 -- "$dir" 2>/dev/null || [[ -d "$dir" ]]; } ||
       die "cannot create lock directory $dir"
   fi
   local path="$dir/$name.kernel"
   [[ ! -L "$path" ]] || die "refusing lock file that is a symlink: $path"
+  [[ -e "$path" ]] || _lock_create "$EUID" "$dir" "$path"
+  [[ -f "$path" && ! -L "$path" ]] || die "refusing lock file that is not a regular file: $path"
 
-  local fd old_umask
-  old_umask="$(umask)"
-  umask 077
-  if ! exec {fd}>>"$path"; then
-    umask "$old_umask"
+  # Read-only: the open neither creates nor truncates anything, even when a symlink is swapped in after the checks
+  # above (flock needs no write access). Then the descriptor must be the regular file now at the path.
+  local fd opened here
+  if ! exec {fd}<"$path"; then
     die "cannot open lock file $path"
   fi
-  umask "$old_umask"
-  # Root (admin commands) creates the file for the account that owns the directory, which takes it later.
-  if ((EUID == 0)); then
-    chown --reference="$dir" -- "$path" || {
-      exec {fd}>&-
-      die "cannot hand lock file $path to the owner of $dir"
-    }
+  if ! opened="$(stat -L -c '%d:%i:%F' -- "/dev/fd/$fd")" || ! here="$(stat -c '%d:%i:%F' -- "$path")" ||
+    [[ "$opened" != "$here" || "$opened" != *:regular* ]]; then
+    exec {fd}>&-
+    die "refusing lock file that changed while it was opened: $path"
   fi
 
   local rc=0

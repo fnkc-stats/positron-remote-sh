@@ -1,7 +1,8 @@
 #!/usr/bin/env bats
 # shellcheck disable=SC2154 # stderr is set by bats' run --separate-stderr
 # server/install.sh: releases with a MANIFEST, the current/previous-release switch, rollback, recovery of an
-# interrupted switch, dependency checks, /etc/fnkc-ctl-sh, the account and the sshd drop-in.
+# interrupted switch, dependency checks, /etc/fnkc-ctl-sh, the trust root and its weekly timer, the account and the sshd
+# drop-in.
 #
 # Every path is under FNKC_INSTALL_TEST_ROOT; root-only commands (id, chown, useradd, usermod, getent, setpriv, sshd)
 # are fakes. The fake setpriv runs the command as this user, except the program itself (its check-config needs the
@@ -14,7 +15,7 @@ setup() {
   local uid gid
   uid="$(id -u)"
   gid="$(id -g)"
-  setup_fakes id chown useradd usermod getent setpriv sshd logger journalctl
+  setup_fakes id chown useradd usermod getent setpriv sshd logger journalctl systemctl
   export FNKC_INSTALL_TEST_ROOT="$BATS_TEST_TMPDIR/root"
   R="$FNKC_INSTALL_TEST_ROOT"
   P="$R/opt/fnkc-ctl-sh"
@@ -358,4 +359,113 @@ missing() {
   run --separate-stderr install_sh
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"fix $E/agent.json"* ]]
+}
+
+# A trust root as refresh-trust-root.sh accepts it
+TRUST='{"mediaType":"application/vnd.dev.sigstore.trustedroot+json;version=0.1","tlogs":[{"baseUrl":"https://rekor.sigstore.dev"}]}'
+
+@test "the trust root is downloaded with gh and installed with mode 644" {
+  fake_reply -o "$TRUST" -- gh attestation trusted-root
+  run --separate-stderr install_sh
+  [ "$status" -eq 0 ]
+  assert_called gh attestation trusted-root
+  [ "$(cat "$E/trusted-root.jsonl")" = "$TRUST" ]
+  [ "$(stat -c %a "$E/trusted-root.jsonl")" = 644 ]
+  [[ "$stderr" != *"trusted-root.jsonl is missing"* ]]
+  [ -z "$(find "$E" -name 'trusted-root.jsonl.*')" ]
+}
+
+@test "no access to GitHub: the install succeeds with a warning that names FNKC_TRUSTED_ROOT" {
+  fake_reply -s 1 -e 'error connecting to tuf-repo-cdn.sigstore.dev' -- gh attestation trusted-root
+  run --separate-stderr install_sh
+  [ "$status" -eq 0 ]
+  refute test -e "$E/trusted-root.jsonl"
+  [[ "$stderr" == *"trusted-root.jsonl is missing"* ]]
+  [[ "$stderr" == *"FNKC_TRUSTED_ROOT=trusted-root.jsonl"* ]]
+  [[ "$output" == *"Done: fnkc-ctl"* ]]
+}
+
+@test "a failed or bogus download keeps the installed trust root" {
+  mkdir -p -- "$E"
+  printf '%s\n' "$TRUST" >"$E/trusted-root.jsonl"
+  fake_reply -s 1 -- gh attestation trusted-root
+  run --separate-stderr install_sh
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *"keeping the installed one, last refreshed"* ]]
+  [ "$(cat "$E/trusted-root.jsonl")" = "$TRUST" ]
+  fake_reply -s 0 -o '<html>captive portal</html>' -- gh attestation trusted-root
+  run --separate-stderr install_sh
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *"keeping the installed one"* ]]
+  [ "$(cat "$E/trusted-root.jsonl")" = "$TRUST" ]
+}
+
+@test "FNKC_TRUSTED_ROOT installs that file without gh" {
+  printf '%s\n' "$TRUST" >"$BATS_TEST_TMPDIR/root.jsonl"
+  FNKC_TRUSTED_ROOT="$BATS_TEST_TMPDIR/root.jsonl" run --separate-stderr install_sh
+  [ "$status" -eq 0 ]
+  refute_called gh
+  cmp -- "$BATS_TEST_TMPDIR/root.jsonl" "$E/trusted-root.jsonl"
+  [ "$(stat -c %a "$E/trusted-root.jsonl")" = 644 ]
+}
+
+@test "a missing or bogus FNKC_TRUSTED_ROOT stops the install before anything changes" {
+  FNKC_TRUSTED_ROOT="$BATS_TEST_TMPDIR/none.jsonl" run --separate-stderr install_sh
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"FNKC_TRUSTED_ROOT: no such file"* ]]
+  printf '{"tlogs":[]}\n' >"$BATS_TEST_TMPDIR/bad.jsonl"
+  FNKC_TRUSTED_ROOT="$BATS_TEST_TMPDIR/bad.jsonl" run --separate-stderr install_sh
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"is not a trust root"* ]]
+  refute test -e "$P/current"
+  [ -z "$(ls -A "$P/releases")" ]
+  refute test -e "$E"
+}
+
+@test "a linked trust root is refused" {
+  mkdir -p -- "$E"
+  ln -s /etc/passwd "$E/trusted-root.jsonl"
+  run --separate-stderr install_sh
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"trusted-root.jsonl is a symbolic link"* ]]
+  refute_called gh
+}
+
+@test "with systemd: the hardened weekly service and timer are written and enabled" {
+  mkdir -p -- "$R/run/systemd/system"
+  fake_reply -- systemctl
+  run --separate-stderr install_sh
+  [ "$status" -eq 0 ]
+  u="$R/etc/systemd/system/fnkc-ctl-sh-trust-root"
+  grep -qx 'ExecStart=/opt/fnkc-ctl-sh/current/server/refresh-trust-root.sh /etc/fnkc-ctl-sh/trusted-root.jsonl' "$u.service"
+  grep -qx 'ReadWritePaths=/etc/fnkc-ctl-sh' "$u.service"
+  grep -qx 'ProtectSystem=strict' "$u.service"
+  grep -qx 'CapabilityBoundingSet=' "$u.service"
+  grep -qx 'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6' "$u.service"
+  grep -qx 'OnCalendar=weekly' "$u.timer"
+  grep -qx 'Persistent=true' "$u.timer"
+  [ "$(stat -c %a "$u.service")" = 644 ]
+  [ "$(stat -c %a "$u.timer")" = 644 ]
+  refute grep -qF -- "$R" "$u.service"
+  assert_called systemctl daemon-reload
+  assert_called systemctl enable --now fnkc-ctl-sh-trust-root.timer
+  assert_called systemctl reload ssh.service
+  [[ "$stderr" != *"no systemd"* ]]
+}
+
+@test "with systemd: a timer that cannot be enabled is a warning, not a failed install" {
+  mkdir -p -- "$R/run/systemd/system"
+  fake_reply -- systemctl
+  fake_reply -s 1 -e 'Failed to enable unit' -- systemctl enable
+  run --separate-stderr install_sh
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *"could not enable fnkc-ctl-sh-trust-root.timer"* ]]
+}
+
+@test "without systemd: no units, and a warning to refresh the trust root by hand" {
+  run --separate-stderr install_sh
+  [ "$status" -eq 0 ]
+  refute test -e "$R/etc/systemd/system/fnkc-ctl-sh-trust-root.timer"
+  [[ "$stderr" == *"no systemd: refresh the trust root weekly yourself"* ]]
+  refute_called systemctl
 }

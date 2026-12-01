@@ -5,6 +5,8 @@
 # Unpack it where no other user can write: the installer copies what it finds there as root.
 # Safe to run again (to update): settings and users are kept, and the replaced release is kept for a rollback:
 #   sudo /opt/fnkc-ctl-sh/install.sh --rollback [--yes]   swaps the active and the previous release (again: back)
+# Without GitHub access, give it a trust root made on a computer with gh (gh attestation trusted-root > file):
+#   sudo FNKC_TRUSTED_ROOT=trusted-root.jsonl ./server/install.sh
 #
 # What it sets up (names distinct from positron-remote's, so both run on one host: docs/plan.md decisions 4 and 8):
 #   /opt/fnkc-ctl-sh/releases/<version>-<checksum>/   one release: server/, container/ and a MANIFEST of checksums
@@ -15,6 +17,9 @@
 #   /opt/fnkc-ctl-sh/install.sh                       a copy of the newest installer (for --rollback)
 #   /etc/fnkc-ctl-sh/agent.json                       settings (created once from server/agent.example.json)
 #   /etc/fnkc-ctl-sh/keys/                            users' public keys, root-owned, mode 755
+#   /etc/fnkc-ctl-sh/trusted-root.jsonl               GitHub's Sigstore trust root for offline provenance checks,
+#                                                     fetched by server/refresh-trust-root.sh (kept if that fails)
+#   /etc/systemd/system/fnkc-ctl-sh-trust-root.{service,timer}   refreshes that trust root weekly
 #   /etc/ssh/sshd_config.d/00-fnkc-ctl-sh.conf        no forwarding, no TTY for the gateway account
 #   account fnkcsh (--account) in group docker        users log in as it; their key only runs `fnkc-ctl serve`
 # Requirements: bash 5, Docker, OpenSSH server, util-linux (flock, setpriv), getent, coreutils, GNU tar, jq, gh.
@@ -41,6 +46,9 @@ PREFIX="$R/opt/fnkc-ctl-sh"
 ETC="$R/etc/fnkc-ctl-sh"
 SSH_DIR="$R/etc/ssh"
 SYSTEMD_RUN="$R/run/systemd/system"
+SYSTEMD_UNITS="$R/etc/systemd/system"
+TRUST_ROOT="$ETC/trusted-root.jsonl"
+TRUST_UNIT=fnkc-ctl-sh-trust-root
 PROGRAM="$PREFIX/fnkc-ctl"
 SWITCH="$PREFIX/.release-switch"
 # Files a release cannot work without; each must be listed in its MANIFEST.
@@ -272,7 +280,7 @@ done
 say "Checking dependencies"
 v="$(/bin/bash -c 'printf %s "${BASH_VERSINFO[0]}"' 2>/dev/null || true)"
 [[ "$v" =~ ^[0-9]+$ ]] && ((v >= 5)) || die "/bin/bash must be bash 5 or newer (the program runs as /bin/bash -p)"
-for c in setpriv getent sha256sum jq; do
+for c in setpriv getent sha256sum timeout jq; do
   command -v "$c" >/dev/null || die "$c is required (packages: util-linux, libc-bin, coreutils, jq)"
 done
 tar --version 2>/dev/null | head -n 1 | grep -q 'GNU tar' || die "GNU tar is required (image uploads are checked with it)"
@@ -281,6 +289,18 @@ command -v gh >/dev/null || die "GitHub CLI is required to verify offline image 
 command -v docker >/dev/null || die "Docker is not installed (https://docs.docker.com/engine/install/)"
 docker info >/dev/null 2>&1 || die "Docker is not running (systemctl enable --now docker)"
 getent group docker >/dev/null || die "there is no docker group"
+
+# A trust root given by the admin is checked before anything changes; it is installed with the rest of /etc below
+FROM_ROOT="${FNKC_TRUSTED_ROOT:-}"
+if [[ -n "$FROM_ROOT" ]]; then
+  [[ -f "$FROM_ROOT" && -r "$FROM_ROOT" ]] || die "FNKC_TRUSTED_ROOT: no such file: $FROM_ROOT"
+  check_dir="$(mktemp -d)"
+  if ! "$BUNDLE/server/refresh-trust-root.sh" --from "$FROM_ROOT" "$check_dir/trusted-root.jsonl" >/dev/null; then
+    rm -rf -- "$check_dir"
+    die "FNKC_TRUSTED_ROOT: $FROM_ROOT is not a trust root (make it with: gh attestation trusted-root > trusted-root.jsonl); nothing changed"
+  fi
+  rm -rf -- "$check_dir"
+fi
 
 # The whole new release is staged and checked before anything switches to it
 new="$(stage "$BUNDLE")" || die "could not stage the release in $PREFIX/releases (disk full?); nothing changed"
@@ -319,8 +339,24 @@ elif [[ ! -e "$ETC/agent.json" ]]; then
 else
   say "Keeping the existing $ETC/agent.json"
 fi
-[[ -s "$ETC/trusted-root.jsonl" ]] ||
-  warn "$ETC/trusted-root.jsonl is missing: images cannot be checked for provenance (requireProvenance). On a computer with gh run: gh attestation trusted-root > trusted-root.jsonl, and copy it there (mode 644)"
+
+# The Sigstore trust root for offline provenance checks (requireProvenance): from FNKC_TRUSTED_ROOT, or downloaded with
+# gh. A failed download keeps the installed file; with none, the install still succeeds (no image can be verified).
+REFRESH="$PREFIX/current/server/refresh-trust-root.sh"
+[[ ! -L "$TRUST_ROOT" ]] || die "$TRUST_ROOT is a symbolic link; replace it with the file itself"
+if [[ -n "$FROM_ROOT" ]]; then
+  say "Installing the trust root from $FROM_ROOT"
+  "$REFRESH" --from "$FROM_ROOT" "$TRUST_ROOT" >/dev/null || die "could not install $FROM_ROOT as $TRUST_ROOT"
+else
+  say "Refreshing the Sigstore trust root (gh attestation trusted-root)"
+  if timeout -k 10 120 "$REFRESH" "$TRUST_ROOT" >/dev/null; then
+    :
+  elif [[ -s "$TRUST_ROOT" ]]; then
+    warn "could not refresh $TRUST_ROOT (no access to GitHub?); keeping the installed one, last refreshed $(date -u -r "$TRUST_ROOT" '+%Y-%m-%d')"
+  else
+    warn "$TRUST_ROOT is missing (no access to GitHub?): no image can be checked for provenance (requireProvenance). On a computer with gh run: gh attestation trusted-root > trusted-root.jsonl, copy the file here and run: sudo FNKC_TRUSTED_ROOT=trusted-root.jsonl $0 (or later: sudo $REFRESH --from trusted-root.jsonl)"
+  fi
+fi
 
 if ! getent passwd -- "$ACCOUNT" >/dev/null; then
   say "Creating the account '$ACCOUNT' (no password; only keys added with fnkc-ctl admin add-user)"
@@ -380,6 +416,70 @@ if command -v systemctl >/dev/null && [[ -d "$SYSTEMD_RUN" ]]; then
     die 'could not reload sshd; reload it before users connect'
 else
   warn "no systemd: reload sshd yourself before users connect"
+fi
+
+# Sigstore rotates its keys, and a stale trust root refuses new attestations: a timer refreshes it weekly. The service
+# runs as root (the file is root's) without capabilities, writes only /etc/fnkc-ctl-sh and its state directory (gh's
+# cache), and has only the sockets gh needs. The units name the host paths (without the test root).
+if command -v systemctl >/dev/null && [[ -d "$SYSTEMD_RUN" ]]; then
+  say "Installing the weekly trust root refresh ($TRUST_UNIT.timer)"
+  root_dir "$SYSTEMD_UNITS"
+  unit_refresh="${REFRESH#"$R"}"
+  unit_root="${TRUST_ROOT#"$R"}"
+  unit_etc="${ETC#"$R"}"
+  write_file "$SYSTEMD_UNITS/$TRUST_UNIT.service" 0644 <<EOF_SERVICE
+# Written by fnkc-ctl-sh install.sh
+[Unit]
+Description=Refresh the Sigstore trust root for fnkc-ctl-sh image provenance checks
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=$unit_refresh $unit_root
+TimeoutStartSec=5min
+UMask=0022
+StateDirectory=$TRUST_UNIT
+Environment=HOME=%S/$TRUST_UNIT GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1
+ProtectSystem=strict
+ReadWritePaths=$unit_etc
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+EOF_SERVICE
+  write_file "$SYSTEMD_UNITS/$TRUST_UNIT.timer" 0644 <<EOF_TIMER
+# Written by fnkc-ctl-sh install.sh
+[Unit]
+Description=Weekly refresh of the Sigstore trust root for fnkc-ctl-sh
+
+[Timer]
+OnCalendar=weekly
+RandomizedDelaySec=6h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF_TIMER
+  if ! systemctl daemon-reload || ! systemctl enable --now "$TRUST_UNIT.timer"; then
+    warn "could not enable $TRUST_UNIT.timer: the trust root is not refreshed weekly (systemctl status $TRUST_UNIT.timer)"
+  fi
+else
+  warn "no systemd: refresh the trust root weekly yourself (sudo $REFRESH), or images attested after Sigstore rotates its keys are refused"
 fi
 
 say "Checking the program as $ACCOUNT"
