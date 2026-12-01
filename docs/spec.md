@@ -291,8 +291,8 @@ clear error.
 | `list-users` | users with a marked line in `authorized_keys` | `admin.ts` `listUsers` | R18 |
 | `status [--sizes] [--json]` | every user's projects, host memory against limits, installed releases, restore volumes | `admin-status.ts` | R21 |
 | `projects <user> [--sizes] [--json]` | the same for one user, also after remove-user | `admin-status.ts` | R21 |
-| `remove-project <user> <project> [--delete] [--lose-work]` | removal report; `--delete` deletes unless work is not on Gitea (`--lose-work` anyway) | `cli.ts` | R19 (gap, see below) |
-| `stop-all <user> \| --all-users [--yes]` | lists running projects, asks (`--yes` for scripts), stops each under its project lock | `cli.ts`, `agent.ts` `stopAll` | R19 (gap) |
+| `remove-project <user> <project> [--delete] [--lose-work]` | removal report; `--delete` deletes unless work is not on Gitea (`--lose-work` anyway) | `cli.ts` | R33 |
+| `stop-all <user> \| --all-users [--yes]` | lists running projects, asks (`--yes` for scripts), stops each under its project lock | `cli.ts`, `agent.ts` `stopAll` | R33 |
 | `support-export [--since <time>] [--identifiers] [--json]` | journal summary for a support ticket, identifiers left out unless asked | `journal.ts` | gap (no task yet) |
 
 Implemented in R18: the dispatcher (`server/fnkc-ctl admin`, root checked there; a command whose file is missing →
@@ -303,9 +303,18 @@ Implemented in R18: the dispatcher (`server/fnkc-ctl admin`, root checked there;
   account (`setpriv`), never as root, so a symlink or swapped temp file planted there gains nothing. Lines without
   our marker are kept as they are.
 - The account must exist (`getent passwd`), not be root, and have a plain absolute home.
-- `remove-user` without `--lose-work` refuses (`not revoked: this release cannot check …`) until R19 adds the
-  unpushed-work check; with it, it revokes, then stops each running project under its project lock (`stopAll`).
-  The per-project status lines after revocation come with R21 (`admin projects <user>` shows them).
+- `remove-user` (R19, `server/lib/offboard.sh`): without `--lose-work`, and while the user still has a line or a key
+  file, it first runs the removal inspection (`removal_inspect`, as `remove-check`) on each of the user's projects
+  under its project lock, two at a time, each in its own subshell (a refusal there ends only that inspection and
+  becomes `not checked: <why>`; its EXIT trap never replaces the command's). Work not on Gitea (`lostWork`'s lines)
+  or a project not checked (running, recovery container, restored archive, foreign object under the user's names,
+  busy lock, docker failure) refuses: the list, `Details: …`, the `not revoked: ask <user> …` warning, journal
+  `unverified=<projects>`, exit 1, nothing changed. Then it revokes and stops each running project under its project
+  lock (`stopAll`); one stopped after a check is named `opened after the check`. Changed from `cli.ts`: the projects
+  are found by the names of the user's containers and volumes (`docker ps -a`, `docker volume ls`), owned or not, not
+  through `readAdminStatus` (R21), so an object under the user's names without the labels refuses instead of being
+  missed. `remove-project` and `stop-all`, named in the messages, come with R33. The per-project status lines after
+  revocation come with R21 (`admin projects <user>` shows them).
 - Messages go to the terminal (stderr), not to the journal; the journal gets the one `admin-<sub>` line, also when the
   command dies midway (`error="failed (exit status N)"`).
 
@@ -337,11 +346,11 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
 | Behaviour | Status | Source | Task | Done |
 | --- | --- | --- | --- | --- |
 | `allowedImages` exact repositories, digest pins | kept | `validate.ts` `checkImage`, `agent-config.ts` | R4, R14 | done (R14): `images_check`, `images_pin`, `images_uploaded_tag` in `server/lib/images.sh` |
-| Verified image IDs on classic and containerd stores, moved-tag refusal, loaded records | kept | `host-image.ts`, `image-store.ts` | R14 | done (R14): `image_on_host` (a pulled image wins over the upload tag, which is then reported stray), `images_resolve`, `images_record_existing`; stricter: the upload tag's image ID must be `sha256:<64 hex>`. Checking a fresh `docker load` against the upload's config on the containerd store (`isLoadedUpload`) is part of the upload (R15). Provenance on this host is a hook, `images_provenance_verified`, that refuses until R16 |
+| Verified image IDs on classic and containerd stores, moved-tag refusal, loaded records | kept | `host-image.ts`, `image-store.ts` | R14 | done (R14): `image_on_host` (a pulled image wins over the upload tag, which is then reported stray), `images_resolve`, `images_record_existing`; stricter: the upload tag's image ID must be `sha256:<64 hex>`. Checking a fresh `docker load` against the upload's config on the containerd store (`isLoadedUpload`) is part of the upload (R15). Provenance on this host: `images_provenance_verified` reads the `verifiedDir` mark (R16) |
 | `images` request (other users' containers only counted) | kept | `agent.ts` `images` | R14 | done (R14): `server/requests/images.sh` |
 | `pullImages` | kept, default `false` | `agent.ts` `environment`, `imageId`, `untagStray` | R58 | done (R58): `images_environment` in `server/lib/images.sh` (the start's image ID: pull by `repository@digest` under lock `image-store`, checked again under the lock; the running container's unrecorded upload accepted untrusted; a stray upload tag removed with a warning, only noted while a container uses it); reports through `ENV_ID`/`ENV_TRUSTED` and returns 0, so the start (R11) answers `image-missing` |
 | Upload verification (manifest, layers, architecture, tar bounds, staging cleanup) before `docker load` | kept | `image-store.ts`, `oci.ts`, `tar.ts` | R15 | done (R15): `server/requests/install-image.sh`, `server/lib/image-store.sh` (`store_receive`: parts read with `dd` under 60 s idle / 4 h deadlines, each checked by `sha256sum` and size before the next; architecture; unpacked size by `gzip -dc` bounded by `maxUnpackedImage`; staging space with `imageReserve`; `maxImageStorage` under lock `image-store`; `isLoadedUpload` on both stores; `images_record_loaded`), `server/lib/oci.sh` (manifests with `jq`). Changed: the `docker load` archive is written by GNU `tar` from `blobs/sha256/<hex>` and `manifest.json` instead of `tar.ts`; `image-rejected` also covers a wrong architecture, an unsupported or malformed manifest and the manifest, image and unpacked bounds (the source answered those without a code); the key is rechecked after waiting for `image-upload` |
-| Provenance: offline `gh attestation verify --bundle … --custom-trusted-root`, `verifiedDir`, weekly trust-root refresh | kept (Decision 2) | `provenance.ts`, `ctl/server/refresh-trust-root.sh` | R16 | todo |
+| Provenance: offline `gh attestation verify --bundle … --custom-trusted-root`, `verifiedDir`, weekly trust-root refresh | kept (Decision 2) | `provenance.ts`, `ctl/server/refresh-trust-root.sh` | R16 | partly done (R16): `server/lib/provenance.sh` (`provenance_verify`: proof from the StartRequest, bundle ≤ 1 MiB, manifest ≤ 4 MiB in base64, its sha256 must be the pinned digest, then `gh attestation verify <manifest> --repo --bundle --custom-trusted-root --signer-workflow <repository>/<workflow> --source-ref refs/heads/main` under a 60 s timeout; a pass writes `<verifiedDir>/<hex>` = `<repository>|<workflow>|refs/heads/main`, mode 600; a missing or oversized proof has no code, every other refusal is `provenance-refused` with gh's last line and the trust root's date; `provenance_verified`, used by `images_provenance_verified` for `images_resolve` and start, ignores links and marks of another policy), `server/refresh-trust-root.sh` (`[--from <file>] [destination]`, checked with `jq` instead of Python, replaced in one step, mode 644). Left: start calling `provenance_verify` with its request and advertising `image-provenance-v1` (after R12); the weekly timer and first install (R68) |
 | `removeImage` (local Images panel) | dropped: local mode (never on the gateway) | `agent.ts` `removeImage` | — | — |
 
 ### Removal
@@ -351,14 +360,14 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
 | `remove-check` report via the unchanged `REMOVAL_SCRIPT` in a `read` helper container | kept | `removal-inspection.ts` | R17 | done (R17, `server/lib/removal.sh`, `server/requests/remove-check.sh`): the script byte for byte (a test pins its hash), `parseRemovalOutput`, `outsideProject` and `writableContent` in jq and bash; without a container the newest trusted environment image reads the volumes; capability `content-removal-v1` |
 | Fingerprint, recomputed under the project lock by `remove` | changed: sha256 of a canonical `jq -S` document (opaque 64 hex to the client, as before) | `agent.ts` `inspectRemoval`, `remove` | R17 | done (R17): the RemovalCheck without sizes and `holds`, plus the volumes' content hash, the writable layer's hash and the container's image ID; `remove` deletes the container and network by their inspected IDs |
 | Refuse restored-archive volumes, running projects, recovery containers; delete without `-f` | kept; changed: an object under one of the project's names (recovery container, volume, network) that is not the user's is refused, not ignored; the legacy `<container>-previous` is not looked for (clean start) | `agent.ts` `refuseRestored`, `remove` | R17 | done (R17) |
-| Offboarding check before revocation, `--lose-work` | kept | `offboard.ts`, `cli.ts` | R19 | todo |
+| Offboarding check before revocation, `--lose-work` | kept | `offboard.ts`, `cli.ts` | R19 | done |
 
 ### Admin and install
 
 | Behaviour | Status | Source | Task | Done |
 | --- | --- | --- | --- | --- |
 | `check-config` | kept; also `--account` for the defaults under `~` | `cli.ts`, `agent-config.ts` | R4 | done (#10) |
-| `add-user`, `remove-user` (revoke and stop), `list-users` | kept; command line in `authorized_keys` without Node; files under the account's home written as the account; `remove-user` needs `--lose-work` until R19 | `admin.ts`, `cli.ts` | R18 | done (#14) |
+| `add-user`, `remove-user` (revoke and stop), `list-users` | kept; command line in `authorized_keys` without Node; files under the account's home written as the account | `admin.ts`, `cli.ts` | R18 | done (#14) |
 | `status`, `projects` | kept | `admin-status.ts` | R21 | todo |
 | `remove-project`, `stop-all`, `support-export` | kept | `cli.ts`, `journal.ts` | gap | todo |
 | `install.sh`: releases with `MANIFEST`, one `current` link, rollback, switch recovery, installer lock | kept, changed (see below); checks bash ≥ 5, docker, OpenSSH, flock, setpriv, getent, GNU tar, jq, gh instead of Node | `ctl/server/install.sh` | R20 | done (`server/install.sh`) |
@@ -377,8 +386,8 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
   No settings migration and no re-enrolment of keys (clean start, decision 4).
 - sshd drop-in `00-fnkc-ctl-sh.conf` (`Match User <account>`, no forwarding, no TTY); when `sshd -t` refuses it, the
   previous drop-in is put back. Without systemd it asks the admin to reload sshd instead of failing.
-- The trust root and its weekly refresh timer come with `refresh-trust-root.sh` (R16); until then the installer warns
-  when `/etc/fnkc-ctl-sh/trusted-root.jsonl` is missing.
+- The trust root and its weekly refresh timer (`server/refresh-trust-root.sh`, R16) are installed by R68; until then
+  the installer warns when `/etc/fnkc-ctl-sh/trusted-root.jsonl` is missing.
 
 ### Extension and client
 
@@ -387,7 +396,7 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
 | Positron extension (sidebar, Images panel, Open/Stop/Delete, self-update) with `SshTransport` | kept, in `extension/` with its node:test suite (CI job `extension`); Stop This Project and Close the Window runs `dist/background-stop.cjs` instead of the Node CLI | `extension.ts`, `sidebar.ts`, `images-view.ts`, `client/*` | R23 | done |
 | Gateway words `fnkc-ctl agent <request>` and the ProxyCommand `… fnkc-ctl agent connect <project>` | kept | `client/transport.ts`, `client/ssh.ts` | R23 | done |
 | `LocalTransport`, in-process `Agent`, local Docker mode | dropped in v1 (Decision 7): a host without `ssh` fails with "… is Docker on this computer, which this version does not support"; the local-mode settings, commands and checks are still in the extension (follow-up) | `client/*`, `agent.ts` | R23 | done |
-| Node CLI `fnkc-ctl` on the client (`open`, `build`, `remove`, `images --cleanup`, `ssh-config`, …) | dropped; `list`, `stop`, `doctor` move to bash `fnkc` (Decision 6) | `cli.ts` | R25 | todo |
+| Node CLI `fnkc-ctl` on the client (`open`, `build`, `remove`, `images --cleanup`, `ssh-config`, …) | dropped; `list`, `stop`, `doctor` move to bash `client/fnkc` (Decision 6): hosts from the extension's `config.json` (`--config`, `FNKC_CTL_SH_CONFIG`, `~/.config/fnkc-ctl-sh/config.json`; under Git Bash `%USERPROFILE%` and Windows paths through `cygpath`, Decision 1), the same ssh options and gateway words as `SshTransport`; `list [--host]` prints a table, a host that fails makes exit 1; `stop <project> [--host]` pings (protocol and required capabilities) and stops on each host, prints stopped / already stopped / no container / could not check, exit 1 if a host could not be checked; `doctor` checks ssh, git, GnuPG (note only), jq, the configuration, the SSH key and each host (ping, host key, refused key, incompatible). Changed: no `owner/name` or URL form of `stop`, no `--status-file` (the extension stops through `background-stop`), no `doctor --json`; Positron's own settings are not read | `cli.ts` | R25 | done |
 | Extension id, display name, `~/.ssh/fnkc` entry directory and Include marker, release and update URLs | changed: own values so it coexists with positron-remote's (Decisions 4, 7): id `fnkc-stats.fnkcsh-projects`, display name and command category *FNKC Projects SH*, command, view and setting ids `fnkcshProjects.*`; entries in `~/.ssh/fnkcsh`, `Include fnkcsh/*.conf` under the marker `# Added by FNKC Projects SH: …`; positron-remote's `Include fnkc/*.conf` and `~/.ssh/fnkc` are never counted, changed or removed; config `~/.config/fnkc-ctl-sh/config.json` (`FNKC_CTL_SH_CONFIG`), cache `~/.cache/fnkc-ctl-sh`; kernel lock names `fnkcsh-lock-…` / `Local\fnkcsh-…`; updates from the releases of `fnkc-stats/positron-remote-sh` (tag `fnkcsh-projects-v<x.y.z>`, assets `fnkcsh-projects.vsix`, `.sha256`, `fnkcsh-projects-compat.json`; R28 must publish these names), not from `envRepository`. Gateway words stay `fnkc-ctl agent …` (the server's forced command parses them, [Entry](#entry)). The SSH host alias stays the project name (or `<host>-<project>`), as in positron-remote (user, 2026-11-30): with both extensions installed and a project of the same name, the Include listed first in `~/.ssh/config` wins; the user docs say so (R29) | `package.json`, `client/ssh.ts`, `client/update.ts`, `client/config.ts`, `lock.ts` | R24 | done |
 | Client locks through `python3` (`fcntl`) on macOS/Linux, PowerShell on Windows | changed (R36): no Python; the extension takes kernel locks itself — `flock` via `open(O_EXLOCK)` on macOS, an abstract Unix socket on Linux — released when its process ends; Windows keeps the PowerShell mutex; Check Setup checks only PowerShell | `lock.ts` | R23 | done |
 | Compatibility file (protocol and capabilities) for server-first upgrades | kept, published by the release | `cli.ts` `--version --json`, `client/update.ts` | R28 | todo |

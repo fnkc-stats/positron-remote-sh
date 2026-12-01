@@ -5,7 +5,7 @@
 #
 #   source "$FNKC_LIB/config.sh"; config_require ...   first: the CFG_* settings are read from there
 #   source "$FNKC_LIB/images.sh"                       sets FNKC_LOCK_DIR from lockDir unless it is set, sources
-#                                                      docker.sh and lock.sh
+#                                                      docker.sh, lock.sh and provenance.sh
 #
 #   images_check <image>              checkImage: pinned form and repository in allowedImages, or die
 #   images_repository <image>         the repository: the part before "@", minus a ":tag"
@@ -20,7 +20,7 @@
 #                                     (recorded|ready|refused), RECORD_ERROR, RECORD_CONTAINERS
 #   images_pins_of                    stdin: one image inspect object; stdout: its pins in allowedImages, one a line
 #   images_list_json <user>           the `images` request's HostImage[]
-#   images_provenance_verified <image>   hook for R16, see below
+#   images_provenance_verified <image>   sets IMAGE_PROVENANCE_OK: the digest passed provenance verification here
 #   images_environment <image> [running-id]
 #                                     the start's image (environment): sets ENV_ID and ENV_TRUSTED, see below
 #
@@ -70,6 +70,8 @@ FNKC_IMAGES_LOADED=1
 source "$FNKC_LIB/docker.sh"
 # shellcheck source=server/lib/lock.sh
 source "$FNKC_LIB/lock.sh"
+# shellcheck source=server/lib/provenance.sh
+source "$FNKC_LIB/provenance.sh"
 
 readonly IMAGES_ID_RE='sha256:[0-9a-f]{64}'
 # A reference image_inspect accepts: a pin (repository@sha256:<hex>, the image argument pattern) or an upload tag.
@@ -221,11 +223,11 @@ image_on_host() {
   esac
 }
 
-# Provenance hook (R16): sets IMAGE_PROVENANCE_OK=true when <image>'s digest passed provenance verification on this
-# host under the current policy, else false; returns 0. Until R16 replaces it, no image counts as verified, so with
-# requireProvenance every images_resolve is refused (fail closed).
+# Sets IMAGE_PROVENANCE_OK=true when <image>'s digest passed provenance verification on this host under the current
+# policy (provenance.sh provenance_verified: its verifiedDir mark), else false; returns 0.
 images_provenance_verified() {
-  IMAGE_PROVENANCE_OK=false
+  provenance_verified "${1-}"
+  IMAGE_PROVENANCE_OK="$PROVENANCE_OK"
 }
 
 images_resolve() {

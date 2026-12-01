@@ -1,13 +1,19 @@
 #!/usr/bin/env bash
-# fnkc-ctl admin remove-user [--account <name>] [--agent-config <file>] <name> --lose-work
+# fnkc-ctl admin remove-user [--account <name>] [--agent-config <file>] <name> [--lose-work]
 #
-# Revokes <name>: under lock `host`, removes the authorized_keys line and <keysDir>/<name>.pub (from then on every
-# request of <name> fails, also on an open connection: serve rechecks the key), then stops each of <name>'s running
-# projects under its project lock, as a stop of their own would. Volumes are kept. Journalled as admin-remove-user.
+# First the offboarding check (server/lib/offboard.sh): each of <name>'s projects is inspected under its project
+# lock, as admin remove-project would; work not on Gitea, or a project that could not be inspected (running, a
+# recovery container, a restored archive, a busy lock, docker failing), refuses: the projects are listed, nothing
+# changes, exit status 1. --lose-work skips the check (an urgent revocation never waits for it), and so does a run for
+# a user who is already revoked (no line, no key file: a run after a failed stop only stops).
 #
-# The check that no project has work not on Gitea comes with R19 (src/offboard.ts); until then remove-user revokes
-# only with --lose-work, which skips that check in positron-remote as well, and refuses without it.
-# Ported from positron-remote src/admin.ts removeUser, src/cli.ts (admin remove-user) and src/agent.ts stopAll.
+# Then it revokes <name>: under lock `host`, removes the authorized_keys line and <keysDir>/<name>.pub (from then on
+# every request of <name> fails, also on an open connection: serve rechecks the key), then stops each of <name>'s
+# running projects under its project lock, as a stop of their own would. The check refused running projects, so one
+# stopped here was opened after the check ("opened after the check"); a start checks the key again under the host
+# lock, so none starts after the revocation. Volumes are kept. Journalled as admin-remove-user.
+# Ported from positron-remote src/admin.ts removeUser, src/cli.ts (admin remove-user), src/offboard.ts and
+# src/agent.ts stopAll.
 
 FNKC_LIB="${FNKC_LIB:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)}"
 # shellcheck source=server/lib/users.sh
@@ -21,18 +27,48 @@ users_setup "$usage" lose-work "$@"
 ((${#USERS_ARGS[@]} == 1)) || die "$usage"
 user="${USERS_ARGS[0]}"
 check_user "$user"
+# shellcheck source=server/lib/offboard.sh
+source "$FNKC_LIB/offboard.sh"
+
+joined() {
+  local IFS=,
+  printf '%s' "$*"
+}
 
 users_journal remove-user "$user"
 key_file="$USERS_KEYS_DIR/$user.pub"
 if [[ -f "$key_file" ]]; then
   journal_set key "$(users_fingerprint "$(head -c 16385 -- "$key_file" | head -n 1)")"
 fi
-if [[ "$USERS_FLAGS" != *" lose-work "* ]]; then
-  users_fail "not revoked: this release cannot check $user's projects for work not on Gitea yet; add --lose-work to revoke without the check"
+checked=0
+if [[ "$USERS_FLAGS" == *" lose-work "* ]]; then
+  journal_set lostWork true
+  printf '%s: warning: --lose-work: revoking without checking %s'\''s projects for work not on Gitea; see it later: fnkc-ctl admin remove-project %s <project>\n' \
+    "$FNKC_LOG_TAG" "$user" "$user" >&2
+else
+  listed="$(users_list)"
+  if [[ -f "$key_file" || $'\n'"$listed"$'\n' == *$'\n'"$user"$'\n'* ]]; then checked=1; fi
 fi
-journal_set lostWork true
-printf '%s: warning: --lose-work: revoking without checking %s'\''s projects for work not on Gitea; see it later: fnkc-ctl admin remove-project %s <project>\n' \
-  "$FNKC_LOG_TAG" "$user" "$user" >&2
+if ((checked)); then
+  listing="$(offboard_projects "$user")"
+  mapfile -t inspected <<<"$listing"
+  [[ -n "${inspected[0]-}" ]] || inspected=()
+  report="$(offboard_check "$user" "$_USERS_TMP" "${inspected[@]}")"
+  unverified=()
+  [[ -z "$report" ]] || mapfile -t unverified <<<"$report"
+  journal_set unverified "$(joined "${unverified[@]%%: *}")"
+  if ((${#unverified[@]})); then
+    printf "%s's work that is not on Gitea, or could not be checked:\n" "$user"
+    printf '  %s\n' "${unverified[@]}"
+    printf 'Details: fnkc-ctl admin remove-project %s <project>\n' "$user"
+    how=''
+    [[ "$report" != *'is running: stop it first'* ]] ||
+      how=" and stop the running projects (or stop them: fnkc-ctl admin stop-all $user)"
+    printf '%s: warning: not revoked: ask %s to push the work to Gitea%s, then run this again; or add --lose-work to revoke at once, without the check\n' \
+      "$FNKC_LOG_TAG" "$user" "$how" >&2
+    users_fail 'not revoked: work not on Gitea or not checked'
+  fi
+fi
 
 revoke() {
   local had=0 u list
@@ -76,12 +112,13 @@ for project in "${running[@]}"; do
   fi
 done
 
-joined() {
-  local IFS=,
-  printf '%s' "$*"
-}
 journal_set stopped "$(joined "${stopped[@]}")" failed "$(joined "${failed[@]}")"
 ((${#stopped[@]} == 0)) || printf 'stopped: %s\n' "$(joined "${stopped[@]}")"
+# The check refused running projects, so these were opened after it: their work since then is not checked.
+if ((checked && ${#stopped[@]})); then
+  printf '%s: warning: opened after the check: %s; see what is not on Gitea: fnkc-ctl admin remove-project %s <project>\n' \
+    "$FNKC_LOG_TAG" "$(joined "${stopped[@]}")" "$user" >&2
+fi
 if ((${#failed[@]})); then
   for f in "${failed[@]}"; do printf '%s: warning: could not stop %s\n' "$FNKC_LOG_TAG" "$f" >&2; done
   users_fail "$user is revoked, but ${#failed[@]} container(s) still run: stop them with docker stop after inspection"
