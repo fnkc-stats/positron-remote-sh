@@ -19,7 +19,7 @@ ISO='^"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z"$'
   run --separate-stderr gateway 'agent ping'
   assert_status 0
   [[ "$(reply_field 'keys_unsorted')" == '["ok","result"]' ]]
-  [[ "$(reply_field '.result | del(.trustRootRefreshed)')" == '{"version":"0.1.0-dev","protocol":1,"minProtocol":1,"capabilities":[],"user":"alice","requiresProvenance":true}' ]]
+  [[ "$(reply_field '.result | del(.trustRootRefreshed)')" == '{"version":"0.1.0-dev","protocol":1,"minProtocol":1,"capabilities":["explicit-snapshot-v1","project-locks-v1"],"user":"alice","requiresProvenance":true}' ]]
   [[ "$(reply_field .result.trustRootRefreshed)" =~ $ISO ]]
   [[ "$(journal_lines)" =~ ^fnkc-ctl-sh\ user.info\ user=alice\ from=203.0.113.5\ command=ping\ ms=[0-9]+\ result=ok\ ctl=0.1.0-dev$ ]]
   refute_called docker
@@ -38,7 +38,7 @@ ISO='^"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z"$'
   printf '# fnkc-capabilities: long-running-v1 checkout-query-v1\n' >>"$GW/requests/busy.sh"
   run --separate-stderr gateway 'agent ping'
   assert_status 0
-  [[ "$(reply_field .result.capabilities)" == '["checkout-query-v1","long-running-v1","qualified-stop-v1"]' ]]
+  [[ "$(reply_field .result.capabilities)" == '["checkout-query-v1","explicit-snapshot-v1","long-running-v1","project-locks-v1","qualified-stop-v1"]' ]]
 }
 
 @test "not an agent command: Error on stderr, exit 1, no reply, journalled" {
