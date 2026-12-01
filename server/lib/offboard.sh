@@ -9,6 +9,8 @@
 #                                 under one of the user's project names, owned or not (an object that is not the
 #                                 user's, or a restored archive, then fails that project's inspection: not checked)
 #   offboard_lost                 stdin: a RemovalCheck; stdout: lostWork's short lines, nothing when all is on Gitea
+#   offboard_report <host>        stdin: a RemovalCheck; stdout: removalReport's Markdown (what deleting the project
+#                                 would lose, file by file, and what gets deleted), as the client's Delete shows it
 #   offboard_check <user> <dir> <project...>
 #                                 inspect each project under its project lock (two at a time, as offboard.ts), print
 #                                 "<project>: <lost>; <lost>" for each one with work not on Gitea or not checked, in
@@ -82,6 +84,72 @@ readonly OFFBOARD_LOST_JQ='
 
 offboard_lost() {
   jq -r "$OFFBOARD_LOST_JQ"
+}
+
+# removalReport, nothingLost, tagNote, deletedObjects and size (src/client/remove.ts), wording unchanged. Changed:
+# control characters (in file names, commit subjects, stash messages) are shown as "?", so a name cannot move the
+# cursor or forge lines on root's terminal.
+# shellcheck disable=SC2016 # a jq program, not shell
+readonly OFFBOARD_REPORT_JQ='
+  def lost: ['"$OFFBOARD_LOST_JQ"'];
+  def size: if . >= 1048576 then ((. * 10 / 1048576 | round) as $t | "\($t / 10 | floor).\($t % 10) GB")
+    elif . >= 1024 then "\(. / 1024 | round) MB" else "\(.) KB" end;
+  def describe: . as $c
+    | {M: "modified", A: "added", D: "deleted", R: "renamed", C: "copied", U: "conflict", T: "type changed"} as $w
+    | if ($c | contains("U")) or $c == "AA" or $c == "DD" then "merge conflict"
+      else [($c[0:1] | if . != " " and . != "" then "\($w[.] // .), staged" else empty end),
+            ($c[1:2] | if . != " " and . != "" then $w[.] // . else empty end)] | join("; ") end;
+  def list($title; $items; $more):
+    if ($items | length) == 0 then empty
+    else "## \($title)", "", ($items[] | "- `\(.)`"), (if $more > 0 then "- \u2026 and \($more) more" else empty end), ""
+    end;
+  def list($title; $items): list($title; $items; 0);
+  (.git // null) as $g | ("~/" + .project) as $folder | lost as $lost
+  | ("# Delete \(.project) on \($host)?", ""),
+    (if ($lost | length) == 0 then
+       "**No work that is not on Gitea was found.** "
+       + (if $g != null then
+            "The checkout in ~/\(.project)\(if ($g.branch // "") != "" then " (branch \($g.branch))" else "" end) has"
+            + " nothing uncommitted, unpushed, stashed or ignored, compared with Gitea as of its last push or pull."
+          else "\(.project) has no project folder on \u0027\($host)\u0027." end)
+       + (if (.container // "") != "" then
+            " Outside the project folder, the container\u2019s home holds only files that tools create by themselves"
+            + " (caches, histories, Positron\u2019s server)."
+          else "" end),
+       ""
+     else
+       "**This work is not on Gitea and is lost when the project is deleted:**", "", ($lost[] | "- \(.)"), "",
+       (if $g != null and (($g.error // "") != "" or $g.missing == true) then
+          list("Everything in \($folder)"; [($g.topLevel // [])[] | "\($folder)/\(.)"])
+        else empty end),
+       (if $g != null then
+          list("Commits not pushed to Gitea"; $g.unpushed // []; ($g.unpushedCount // 0) - ($g.unpushed // [] | length)),
+          list("Stashes"; $g.stashes // []),
+          list("Uncommitted changes"; [($g.changed // [])[] | "\($folder)/\(.path)  (\(.code | describe))"]),
+          list("Untracked files and folders"; [($g.untracked // [])[] | "\($folder)/\(.)"]),
+          list("Ignored by .gitignore (never pushed)"; [($g.ignored // [])[] | "\($folder)/\(.)"])
+        else empty end),
+       list("In the container\u2019s home, outside the project folder"; [(.outside // [])[] | "~/\(.)"]),
+       "To keep it: open \(.project), commit and push (or copy the files elsewhere), stop it, then delete it again.",
+       ""
+     end),
+    (($g.tags // []) as $t | if ($t | length) == 0 then empty else
+       "Local tags are removed with the checkout: \($t[0:20] | join(", "))"
+       + "\(if ($t | length) > 20 then " and \(($t | length) - 20) more" else "" end)."
+       + " Their commits are on Gitea; a tag itself is there only if it was pushed.", "" end),
+    "## Deleted in both cases", "",
+    (if (.container // "") != "" then "- container \(.container)" else empty end),
+    (.volumes[] | "- volume \(.name)\(if .kib != null then " (\(.kib | size))" else "" end): \(.holds)"),
+    (if (.network // "") != "" then "- network \(.network)" else empty end),
+    "",
+    (($g.auxiliary // []) as $a | if ($a | length) == 0 then empty else
+       "Editor and system files, not synced with Gitea and not counted as work: \([$a[] | "`\(.)`"] | join(", ")).",
+       "" end),
+    "The repository on Gitea is not touched: Open clones \(.project) again, as on a new computer."
+  | gsub("[[:cntrl:]]"; "?")'
+
+offboard_report() {
+  jq -r --arg host "${1-}" "$OFFBOARD_REPORT_JQ"
 }
 
 # _offboard_one <user> <project>: under the project lock (the caller's with_lock), the lost lines of one project.

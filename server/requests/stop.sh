@@ -22,9 +22,7 @@ config_require "$config_file"
 FNKC_LOCK_DIR="$CFG_LOCK_DIR"
 source "$FNKC_LIB/docker.sh"
 source "$FNKC_LIB/lock.sh"
-
-# How long a stop waits for the container before Docker kills it (STOP_SECONDS).
-STOP_SECONDS=90
+source "$FNKC_LIB/stop.sh"
 
 # repository_key <url>: what sameRepository compares: lowercase host and path without surrounding "/" and ".git",
 # whichever form (ssh://, user@host:, https://), port or user. Anything else is compared as it is.
@@ -85,6 +83,5 @@ if [[ "$running" != true ]]; then
   exit 0
 fi
 
-# Stopping keeps the volumes and never rewrites dependencies.
-docker_ok -t "$((STOP_SECONDS + 30))" -- stop --time "$STOP_SECONDS" -- "$name" >/dev/null
+stop_container "$name"
 jq -cn '{stopped: true, outcome: "stopped"}'
