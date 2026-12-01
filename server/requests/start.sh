@@ -9,30 +9,40 @@
 #
 # Under the project lock, in this order:
 #   1. the container under the project's name, if any, must be the user's (own_object) and of this repository;
+#      a recovery container left by an interrupted replacement (replace.sh) is dealt with first: with no container
+#      under the name, or a stopped one (an unstarted replacement, removed without its volumes), it is renamed back;
+#      with a running one, that replacement must pass readiness before the recovery container is removed. One that
+#      does not is answered with code replacement-not-ready and its readiness log, unless the request carries
+#      discardReplacement: true (discard-replacement-v1), which removes it (never its volumes) and creates the
+#      container afresh; the recovery container then stays until a start succeeds;
 #   2. the image to run (the pinned image, or positronImage.image with its r-env.base label equal to the pin) is
 #      resolved by images_environment (images.sh): missing → code image-missing with {image, arch}; the host's and
 #      the image's architecture must agree and the image must serve the client's Positron build (check_positron);
 #   3. the create arguments and their setup checksum (container.sh): an existing container whose setup or image ID
 #      differs is "changed";
 #   4. a running container is never replaced: unchanged, it is reconnected to as it is; changed, or without its
-#      pinned image on the host, it is left to start_pending (update pending, R12);
-#   5. a stopped changed container is left to start_replace (replacement and recovery container, R12);
-#   6. otherwise: provenance before any create (requireProvenance; code provenance-refused), volumes, network,
-#      docker create (new container), the container scripts copied into the stopped container, then under the host
-#      lock the key recheck, admission (capacity.sh, codes quota and capacity) and docker start;
+#      pinned image on the host, start_pending reconnects to it with updatePending: true if it serves the client's
+#      Positron build (else a refusal asking to stop and reopen); the update waits for an explicit stop;
+#   5. provenance before any create (requireProvenance; code provenance-refused); a stopped changed container is
+#      set aside under the recovery name (replace.sh), so that the new one is created under the project's name;
+#   6. volumes, network, docker create (new container), the container scripts copied into the stopped container,
+#      then under the host lock the key recheck, admission (capacity.sh, codes quota and capacity) and docker start;
 #   7. readiness: up to READY_CHECKS checks READY_POLL_SECONDS apart (the container runs, its host key can be read,
 #      its sshd's pid is alive and `sshd -t` passes); a failure ends with the tail of the container's log.
-# A container this request created and that did not become ready is removed again (never its volumes).
+# A container this request created and that did not become ready is removed again (never its volumes), and a container
+# set aside goes back under the project's name. Readiness is the commit point of a replacement: only then is its
+# predecessor removed. A replacement that fails readiness answers code replacement-not-ready.
 #
 # StartResult: {container, sshPort: 22, created, image, revision, hostKey} and pinnedImage (the pin) when a
-# positronImage runs. sshPort is 22: connect streams through `docker exec … sshd -i` and nothing is published
+# positronImage runs; with an update pending, image is what the container runs, pinnedImage the request's pin and
+# updatePending true. sshPort is 22: connect streams through `docker exec … sshd -i` and nothing is published
 # (docs/spec.md «connect»).
 #
 # Not here yet: reading the existing checkout (its revision and pinned image, code checkout-pins; R51) and the
 # extensions helper (R56). Until then the request's revision and image are used as they are.
 # project-locks-v1: under the project lock; explicit-snapshot-v1: the container scripts (snapshot.R) copied on start.
 # resumable-init-v1 comes with the checkout reader (R51).
-# fnkc-capabilities: explicit-snapshot-v1 project-locks-v1
+# fnkc-capabilities: explicit-snapshot-v1 project-locks-v1 discard-replacement-v1
 source "$FNKC_LIB/request.sh"
 # shellcheck source=server/lib/config.sh
 source "$FNKC_LIB/config.sh"
@@ -48,6 +58,8 @@ source "$FNKC_LIB/lock.sh"
 source "$FNKC_LIB/images.sh"
 # shellcheck source=server/lib/container.sh
 source "$FNKC_LIB/container.sh"
+# shellcheck source=server/lib/replace.sh
+source "$FNKC_LIB/replace.sh"
 
 # Readiness (agent.ts READY_CHECKS, readyPollMs, READY_LOG_LINES, READY_LOG_CHARS).
 readonly READY_CHECKS=30 READY_POLL_SECONDS=0.2 READY_LOG_LINES=20 READY_LOG_CHARS=4000
@@ -119,9 +131,11 @@ readiness_log() {
   printf '; last lines of its readiness log:\n%s' "$text"
 }
 
-# ready: wait until the container serves SSH; sets HOST_KEY, else fails with the readiness log (agent.ts ready).
-ready() {
+# ready_check: wait until the container $id serves SSH; sets HOST_KEY, else READY_ERR to what failed with the
+# readiness log (agent.ts ready, NotReady). Returns 0 either way, so that errexit stays on inside.
+ready_check() {
   local i json running cur key_out checks='' why
+  HOST_KEY='' READY_ERR=''
   for ((i = 0; i < READY_CHECKS; i++)); do
     json="$(own_object container "$FNKC_USER" "$project" "$name")"
     running=false cur=''
@@ -131,7 +145,8 @@ ready() {
     fi
     # Another container under the name (replaced meanwhile) counts as not running: it is never the one checked.
     if [[ "$running" != true || "$cur" != "$id" ]]; then
-      fail "container failed to start: $name$(readiness_log "$checks")"
+      READY_ERR="container failed to start: $name$(readiness_log "$checks")"
+      return 0
     fi
     docker_capture -- exec -- "$id" cat /etc/ssh/ssh_host_ed25519_key.pub
     local key_status=$DOCKER_STATUS
@@ -149,7 +164,20 @@ ready() {
     if ((DOCKER_STATUS != 0)); then checks+="${checks:+$'\n'}$DOCKER_ERR"; fi
     sleep "$READY_POLL_SECONDS"
   done
-  fail "container host key was not initialized: $name$(readiness_log "$checks")"
+  READY_ERR="container host key was not initialized: $name$(readiness_log "$checks")"
+}
+
+# ready: ready_check, or the request fails with its error; a replacement (its predecessor waits under the recovery
+# name) with code replacement-not-ready, so that the client can offer Discard and retry (agent.ts replacementNotReady).
+ready() {
+  ready_check
+  [[ -n "$READY_ERR" ]] || return 0
+  [[ -z "$predecessor" ]] || not_ready
+  fail "$READY_ERR"
+}
+
+not_ready() {
+  fail_code replacement-not-ready "the new environment of $project started but did not become ready: $READY_ERR"
 }
 
 # admit_and_start: under the host lock. The key again (an offboarding may have run since the request began), then
@@ -160,28 +188,99 @@ admit_and_start() {
   docker_ok -- start -- "$id" >/dev/null
 }
 
-# The update-pending reconnect and the replacement of a changed stopped container come with R12; until then both
-# refuse, so a container is never replaced or removed here.
-start_pending() {
-  local why="$project is running with another setup or environment than this start would create;"
-  fail "$why stop it after saving work and finishing jobs, then open it again"
-}
-start_replace() {
-  local why="the container of $project was created with another setup (image, key, limits or fnkc-ctl version),"
-  fail "$why and this host cannot replace it yet; ask the administrator"
+# inspect_project: the container under the project's name (own_object), checked to be of this repository; sets c
+# (its inspect JSON, empty when none), id, running and running_id (its image ID while it runs).
+inspect_project() {
+  local label
+  c="$(own_object container "$FNKC_USER" "$project" "$name")"
+  id='' running=false running_id=''
+  [[ -n "$c" ]] || return 0
+  label="$(jq -r --arg k "$LABEL_REPOSITORY" '.[0].Config.Labels // {} | .[$k] // "" | strings' <<<"$c")"
+  [[ "$label" == "$repository" ]] || fail "project $project on this host is $label, not $repository"
+  id="$(jq -r '.[0].Id // "" | strings' <<<"$c")"
+  is_match "$ID_RE" "$id" 64 || die "cannot inspect container: unexpected ID from docker"
+  running="$(jq -r '.[0].State.Running == true' <<<"$c")"
+  if [[ "$running" == true ]]; then
+    running_id="$(jq -r '.[0].Image // "" | strings' <<<"$c")"
+    is_match "$IMAGE_ID_RE" "$running_id" 71 || die "cannot inspect container: unexpected image ID from docker"
+  fi
 }
 
-# remove_created: on any exit before readiness, a container this request created goes again (never its volumes).
-created=false committed=false id=''
-remove_created() {
+# recover: a recovery container left by an interrupted replacement (agent.ts startLocked). predecessor stays set only
+# after a discard: the recovery container then stays until this start succeeds.
+recover() {
+  replace_recovery "$FNKC_USER" "$project"
+  predecessor="$REPLACE_RECOVERY_ID"
+  [[ -n "$predecessor" ]] || return 0
+  if [[ "$running" == true ]]; then
+    # Neither side of an interrupted replacement goes before the new one passes readiness.
+    ready_check
+    if [[ -z "$READY_ERR" ]]; then
+      replace_remove_predecessor "$FNKC_USER" "$project" "$predecessor"
+      predecessor=''
+      return 0
+    fi
+    [[ "$discard" == true ]] || not_ready
+    # Discard and retry (the user chose it after replacement-not-ready): the replacement that still does not pass
+    # readiness never served anyone, so it goes (never its volumes) and the container is created afresh. The
+    # recovery container stays as it is for operators until a start succeeds; there is no rollback to it.
+    warn "Discarding the replacement container of $project that does not pass readiness; starting it afresh (the project files are kept)"
+    docker_ok -- rm -f -- "$id" >/dev/null
+    c='' id='' running=false running_id=''
+    return 0
+  fi
+  # An unstarted replacement goes (never its volumes) and the old container comes back under the project's name.
+  [[ -z "$c" ]] || docker_ok -- rm -- "$id" >/dev/null
+  replace_rename "$FNKC_USER" "$project" "$predecessor" "$name"
+  predecessor=''
+  inspect_project
+}
+
+# start_pending: the running container no longer matches what this start would set up (a new pin, fnkc-ctl assets,
+# key or limits), or its new image is not on this host: it is never replaced under running work. The client connects
+# to it as it is and is told that the update waits for an explicit stop. Only if it serves the client's Positron
+# build: Remote SSH would otherwise try to download a server (agent.ts connectPending).
+start_pending() {
+  local built='' bv='' bc='' runs
+  docker_capture -- image inspect -- "$running_id"
+  if ((DOCKER_STATUS == 0)); then
+    built="$(jq -r '.[0].Config.Labels // {}
+      | [(.["positron.version"] | strings) // "", (.["positron.commit"] | strings) // ""] | join(" ")' \
+      <<<"$DOCKER_OUT" 2>/dev/null)" || built=''
+  fi
+  read -r bv bc <<<"$built" || true
+  is_match "${FNKC_RE[version]}" "${bv-}" 64 || bv=unknown
+  if [[ "${bc-}" != "$commit" ]]; then
+    local why="$project is running with the server of Positron $bv, not this computer's:"
+    fail "$why stop it after saving work and finishing jobs, then reopen it from this Positron"
+  fi
+  # The pin it was created from (FNKC_IMAGE_DIGEST), else its Config.Image (docker.ts pinnedImageOf).
+  runs="$(jq -r '.[0] | (((.Config.Env // []) | map(strings | select(startswith("FNKC_IMAGE_DIGEST="))) | first
+    | ltrimstr("FNKC_IMAGE_DIGEST=")) // (.Config.Image | strings) // "")' <<<"$c")"
+  is_match "${FNKC_RE[image]}" "$runs" "${FNKC_MAX[image]}" || die "cannot inspect container: unexpected image of $name"
+  warn "$project keeps running as it is: an environment or setup update waits until you stop it"
+  ready
+  journal_set running "$runs" created false updatePending true
+  jq -cn --arg container "$name" --arg image "$runs" --arg revision "$revision" --arg hostKey "$HOST_KEY" \
+    --arg pin "$image" '{container: $container, sshPort: 22, created: false, image: $image, revision: $revision,
+      hostKey: $hostKey, pinnedImage: $pin, updatePending: true}'
+  exit 0
+}
+
+# cleanup: on any exit before readiness, a container this request created goes again (never its volumes), and the
+# container set aside for it goes back under the project's name.
+created=false committed=false renamed=false id='' predecessor='' HOST_KEY='' READY_ERR=''
+cleanup() {
   local rc=$?
-  if [[ "$created" == true && "$committed" != true && -n "$id" ]]; then
+  [[ "$committed" != true ]] || return "$rc"
+  if [[ "$created" == true && -n "$id" ]]; then
     docker_capture -- rm -f -- "$id"
     ((DOCKER_STATUS == 0)) || log warning "could not remove the container that did not become ready: $(_docker_why)"
   fi
+  if [[ "$renamed" == true ]]; then replace_restore "$FNKC_USER" "$project" "$predecessor"; fi
   return "$rc"
 }
-trap remove_created EXIT
+trap cleanup EXIT
 
 # --- the request ------------------------------------------------------------------------------------------------
 
@@ -189,7 +288,7 @@ trap remove_created EXIT
 fields_file="$FNKC_REQ_DIR/start-fields"
 # One object; its fields as strings ("" for anything else), NUL bytes from \u0000 escapes replaced, each ending in a
 # NUL byte: ok, project, repository, revision, image, positron version, positron commit, has positronImage, its
-# image, client. Only checked values are used below; the raw ones go to the journal (startFields).
+# image, client, discardReplacement true. Only checked values are used below; the raw ones go to the journal (startFields).
 # shellcheck disable=SC2016 # a jq program, not shell
 jq -j -s '
   def s: if type == "string" then gsub("\u0000"; "?") else "" end;
@@ -197,12 +296,12 @@ jq -j -s '
     .[0] | ["1", (.project | s), (.repository | s), (.revision | s), (.image | s),
       ((.positron | objects | .version) // null | s), ((.positron | objects | .commit) // null | s),
       (if has("positronImage") then "1" else "0" end), ((.positronImage | objects | .image) // null | s),
-      (.client | s)]
+      (.client | s), (if .discardReplacement == true then "1" else "0" end)]
   else ["0"] end
   | map(. + "\u0000") | add' <"$FNKC_STDIN_FILE" >"$fields_file" 2>/dev/null ||
   fail 'start: expected a JSON request on stdin'
 mapfile -d '' -t f <"$fields_file"
-[[ "${f[0]-}" == 1 && ${#f[@]} == 10 ]] || fail 'start: expected a JSON request on stdin'
+[[ "${f[0]-}" == 1 && ${#f[@]} == 11 ]] || fail 'start: expected a JSON request on stdin'
 journal_set project "${f[1]}" revision "${f[3]}" image "${f[4]}" positron "${f[5]}" client "${f[9]}"
 
 check_value project "${f[1]}"
@@ -226,23 +325,14 @@ commit="$GRAMMAR_VALUE"
 key="$(enrolled_key)"
 [[ -n "$key" ]] || fail "no SSH key for user '$FNKC_USER' on this host"
 run="${variant:-$image}"
+discard=false
+[[ "${f[10]}" != 1 ]] || discard=true
 
 name="$(project_container "$FNKC_USER" "$project")"
 lock_acquire "$(project_lock "$FNKC_USER" "$project")"
 
-c="$(own_object container "$FNKC_USER" "$project" "$name")"
-running=false running_id=''
-if [[ -n "$c" ]]; then
-  label="$(jq -r --arg k "$LABEL_REPOSITORY" '.[0].Config.Labels // {} | .[$k] // "" | strings' <<<"$c")"
-  [[ "$label" == "$repository" ]] || fail "project $project on this host is $label, not $repository"
-  id="$(jq -r '.[0].Id // "" | strings' <<<"$c")"
-  is_match "$ID_RE" "$id" 64 || die "cannot inspect container: unexpected ID from docker"
-  running="$(jq -r '.[0].State.Running == true' <<<"$c")"
-  if [[ "$running" == true ]]; then
-    running_id="$(jq -r '.[0].Image // "" | strings' <<<"$c")"
-    is_match "$IMAGE_ID_RE" "$running_id" 71 || die "cannot inspect container: unexpected image ID from docker"
-  fi
-fi
+inspect_project
+recover
 
 container_host
 # Docker's immutable ID of the image to run, never a tag that could be moved (images.sh). With a variant the pinned
@@ -285,16 +375,25 @@ if [[ "$changed" == true && "$running" == true ]]; then start_pending; fi
 if [[ "$ENV_TRUSTED" != true && ("$running" != true || "$changed" == true) ]]; then
   fail_image_missing "environment image $run ($HOST_ARCH) is not on this host yet" "$run" "$HOST_ARCH"
 fi
-if [[ "$changed" == true ]]; then start_replace; fi
+# Provenance before any container is created from the image (an existing one was verified when it was created,
+# and connect checks its mark). images_provenance_verified refuses every image until R16.
+if [[ (-z "$c" || "$changed" == true) && "$CFG_REQUIRE_PROVENANCE" == true ]]; then
+  images_provenance_verified "$run"
+  [[ "$IMAGE_PROVENANCE_OK" == true ]] ||
+    fail_code provenance-refused "image provenance verification failed for $run: not verified on this host"
+fi
+if [[ "$changed" == true ]]; then
+  # A stopped container of another setup: set aside under the recovery name until its replacement is ready. After
+  # recover a recovery container is left only by a failed removal (warned) or by someone else.
+  recovery="$(recovery_container "$FNKC_USER" "$project")"
+  replace_recovery "$FNKC_USER" "$project"
+  [[ -z "$REPLACE_RECOVERY_ID" ]] || fail "previous recovery container exists: $recovery; ask the administrator to inspect it"
+  info "Replacing the container of $project: its setup changed (the project files are kept)"
+  replace_rename "$FNKC_USER" "$project" "$id" "$recovery"
+  predecessor="$id" renamed=true c='' id=''
+fi
 
 if [[ -z "$c" ]]; then
-  # Provenance before any container is created from the image (an existing one was verified when it was created,
-  # and connect checks its mark). images_provenance_verified refuses every image until R16.
-  if [[ "$CFG_REQUIRE_PROVENANCE" == true ]]; then
-    images_provenance_verified "$run"
-    [[ "$IMAGE_PROVENANCE_OK" == true ]] ||
-      fail_code provenance-refused "image provenance verification failed for $run: not verified on this host"
-  fi
   ensure_volumes "$FNKC_USER" "$project" "$(project_volume "$FNKC_USER" "$project" project)" \
     "$(project_volume "$FNKC_USER" "$project" data)" "$(project_volume "$FNKC_USER" "$project" library)" "$ext"
   network_id="$(ensure_network "$FNKC_USER" "$project")"
@@ -308,9 +407,10 @@ if [[ "$running" != true ]]; then
   with_lock host "$FNKC_LOCK_TIMEOUT" -- admit_and_start
 fi
 
-HOST_KEY=''
 ready
+# Readiness is the commit point: from here on the replacement stays, whatever happens to its predecessor.
 committed=true
+[[ -z "$predecessor" ]] || replace_remove_predecessor "$FNKC_USER" "$project" "$predecessor"
 journal_set running "$run" created "$created"
 jq -cn --arg container "$name" --argjson created "$created" --arg image "$run" --arg revision "$revision" \
   --arg hostKey "$HOST_KEY" --arg pinned "$variant" --arg pin "$image" '

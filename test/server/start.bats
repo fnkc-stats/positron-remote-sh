@@ -3,7 +3,9 @@
 # server/requests/start.sh through the gateway, with the fake docker: create, start of a stopped container,
 # reconnect to a running one, refusals (image missing, architecture, Positron build, variant base, repository,
 # ownership, provenance, admission), readiness with its log tail, removal of a container that did not become ready,
-# hostile request fields, and the journal fields.
+# hostile request fields, and the journal fields; update pending, replacement through the recovery container (set
+# aside, put back on failure, removed once the new one is ready), recovery after an interrupted replacement,
+# replacement-not-ready and discardReplacement (server/lib/replace.sh).
 
 bats_require_minimum_version 1.5.0
 
@@ -24,6 +26,7 @@ setup() {
   ID="sha256:$(printf 'a%.0s' {1..64})"
   VID="sha256:$(printf 'f%.0s' {1..64})"
   OLD_ID="sha256:$(printf 'b%.0s' {1..64})"
+  OLD_PIN="$REPO@sha256:$(printf '3%.0s' {1..64})"
   CTR_ID="$(printf 'c%.0s' {1..64})"
   NET_ID="$(printf '9%.0s' {1..64})"
   REV="$(printf '1%.0s' {1..40})"
@@ -54,7 +57,37 @@ jq -cn --arg n "$4" '"'"'[{Name: $n, Labels: {"fnkcsh.managed": "1", "fnkcsh.use
   fake_reply -- docker exec -- "$CTR_ID" sh
   fake_reply -o 'entrypoint: sshd started' -- docker logs
   fake_reply -o "$CTR_ID" -- docker rm
+  # No recovery container unless a test sets one (no_recovery, recovery_as).
+  RECOVERY=fnkcsh.recovery.alice.proj
+  NEW_ID="$(printf '7%.0s' {1..64})"
+  no_recovery
+  fake_reply -- docker rename
+  fake_reply -o "$HOST_KEY" -- docker exec -- "$NEW_ID" cat
+  fake_reply -- docker exec -- "$NEW_ID" sh
   fresh
+}
+
+no_recovery() {
+  rm -rf -- "$FAKE_DIR/docker/container/inspect/--/$RECOVERY"
+  fake_reply -e "Error: No such container: $RECOVERY" -s 1 -- docker container inspect -- "$RECOVERY"
+}
+
+# recovery_as <json>: every docker container inspect -- $RECOVERY answers it.
+recovery_as() {
+  rm -rf -- "$FAKE_DIR/docker/container/inspect/--/$RECOVERY"
+  fake_reply -o "$1" -- docker container inspect -- "$RECOVERY"
+}
+
+# rec [setup] [repository] [user]: docker container inspect output for the stopped recovery container $RECOVERY,
+# the old container $CTR_ID set aside.
+rec() {
+  ctr false "${1-}" "$ID" "${2-}" "${3-}" "$CTR_ID" "/$RECOVERY"
+}
+
+# The calls, one verb (and its first argument after --) per line, for order checks.
+call_order() {
+  sed -nE 's/^docker (create|cp|start|rename|rm)( .*)?$/\1\2/p' "$FAKE_DIR/calls.log" |
+    sed -E 's/^create .*/create/; s/^cp .*/cp/'
 }
 
 # fresh: a new call log, and no container until the first inspect; afterwards the one created, running.
@@ -86,12 +119,14 @@ image_on_host() {
   printf '%s\n' "$obj" >"$FAKE_DIR/objects/$2"
 }
 
-# ctr <running> [setup] [image id] [repository] [user]: docker container inspect output for $NAME.
+# ctr <running> [setup] [image id] [repository] [user] [container id] [name]: docker container inspect output for
+# $NAME (by default the container $CTR_ID), created from the pin $IMAGE.
 ctr() {
-  jq -cn --arg name "/$NAME" --arg id "$CTR_ID" --argjson running "$1" --arg setup "${2-}" --arg image "${3:-$ID}" \
-    --arg repo "${4:-$REPOSITORY}" --arg user "${5:-alice}" '
+  jq -cn --arg name "${7:-/$NAME}" --arg id "${6:-$CTR_ID}" --argjson running "$1" --arg setup "${2-}" \
+    --arg image "${3:-$ID}" --arg repo "${4:-$REPOSITORY}" --arg user "${5:-alice}" --arg pin "${CTR_PIN:-$IMAGE}" '
     [{Name: $name, Id: $id, Image: $image, State: {Running: $running},
-      Config: {Labels: {"fnkcsh.managed": "1", "fnkcsh.user": $user, "fnkcsh.project": "proj",
+      Config: {Image: "ghcr.io/other/untrusted:latest", Env: ["PATH=/usr/bin", ("FNKC_IMAGE_DIGEST=" + $pin)],
+        Labels: {"fnkcsh.managed": "1", "fnkcsh.user": $user, "fnkcsh.project": "proj",
         "fnkcsh.repository": $repo, "fnkcsh.setup": $setup}}}]'
 }
 
@@ -179,28 +214,257 @@ setup_of_create() {
   [[ "$(docker_verbs)" == 'container exec image info ' ]]
 }
 
-@test "start: a running container is never replaced: another setup or a missing image is refused (R12 pending)" {
+# --- update pending ---------------------------------------------------------------------------------------------
+
+@test "start: a running container of another setup is never replaced: reconnect as it is with updatePending" {
   inspect_as "$(ctr true 0000)"
   start
-  assert_status 1
-  [[ "$(reply_field .error)" == *'proj is running with another setup or environment'*'then open it again"' ]]
+  assert_status 0
+  [[ "$(reply_field .result)" == "$(jq -cn --arg n "$NAME" --arg i "$IMAGE" --arg r "$REV" --arg k "$HOST_KEY" \
+    '{container: $n, sshPort: 22, created: false, image: $i, revision: $r, hostKey: $k, pinnedImage: $i,
+      updatePending: true}')" ]]
+  [[ "$stderr" == *'proj keeps running as it is: an environment or setup update waits until you stop it'* ]]
   refute_docker_verb 'create|cp|start|stop|rm|rename'
-  # Its image is not on the host at all: the update waits, no upload is asked for.
-  rm -f -- "$FAKE_DIR/objects/"*
-  : >"$FAKE_DIR/calls.log"
-  inspect_as "$(ctr true 0000 "$OLD_ID")"
-  start
-  assert_status 1
-  [[ "$(reply_field 'has("code")')" == false ]]
-  refute_docker_verb 'create|cp|start|stop|rm|rename'
+  local line
+  line="$(journal_lines)"
+  [[ "$line" == *" running=$IMAGE created=false updatePending=true "*"result=ok"*'warnings="proj keeps running'* ]]
 }
 
-@test "start: a stopped container of another setup is left as it is (replacement is R12)" {
-  inspect_as "$(ctr false 0000)"
+@test "start: a new pin whose image is not on the host waits for the stop: no upload asked, the old pin runs" {
+  rm -f -- "$FAKE_DIR/objects/"*
+  image_on_host "$OLD_PIN" "$OLD_ID"
+  inspect_as "$(CTR_PIN="$OLD_PIN" ctr true 0000 "$OLD_ID")"
+  start
+  assert_status 0
+  [[ "$(reply_field '[.result.image, .result.pinnedImage, .result.updatePending]')" == "[\"$OLD_PIN\",\"$IMAGE\",true]" ]]
+  refute_docker_verb 'create|cp|start|stop|rm|rename|pull'
+}
+
+@test "start: a running container with another Positron build's server is refused, not replaced" {
+  image_on_host "$OLD_PIN" "$OLD_ID" amd64 "{\"positron.version\": \"2026.06.0-1\", \"positron.commit\": \"$(printf '4%.0s' {1..40})\"}"
+  inspect_as "$(CTR_PIN="$OLD_PIN" ctr true 0000 "$OLD_ID")"
   start
   assert_status 1
-  [[ "$(reply_field .error)" == *'created with another setup'*'ask the administrator"' ]]
-  refute_docker_verb 'create|cp|start|rm|rename'
+  [[ "$(reply_field .error)" == "\"proj is running with the server of Positron 2026.06.0-1, not this computer's: stop it after saving work and finishing jobs, then reopen it from this Positron\"" ]]
+  refute_docker_verb 'create|cp|start|stop|rm|rename|exec'
+  # Its image gone from the host: the build is unknown, refused as well.
+  rm -f -- "$FAKE_DIR/objects/"*
+  start
+  assert_status 1
+  [[ "$(reply_field .error)" == *'server of Positron unknown, not'* ]]
+}
+
+# --- replacement of a stopped container -------------------------------------------------------------------------
+
+# replacing: the stopped container $CTR_ID of another setup is under $NAME at the first inspect; the new one
+# ($NEW_ID) after that, running unless $1 is false.
+replacing() {
+  inspect_as "$(ctr "${1:-true}" '' "$ID" '' '' "$NEW_ID")"
+  fake_reply -o "$(ctr false 0000)" -n 1 -- docker container inspect -- "$NAME"
+  fake_reply -o "$NEW_ID" -- docker create
+  fake_reply -o "$NEW_ID" -- docker start
+}
+
+@test "start: a stopped container of another setup is set aside, replaced, and removed once the new one is ready" {
+  replacing
+  start
+  assert_status 0
+  [[ "$(reply_field .result.created)" == true ]]
+  [[ "$(call_order | tr '\n' '|')" == "rename -- $CTR_ID $RECOVERY|create|cp|start -- $NEW_ID|rm -- $CTR_ID|" ]]
+  [[ "$stderr" == *'Replacing the container of proj'* ]]
+  refute_docker_verb 'stop|volume rm|volume prune'
+}
+
+@test "start: a replacement that fails readiness answers replacement-not-ready; the old container comes back" {
+  replacing false
+  # The third inspect is the one before renaming back: the name is free again.
+  fake_reply -e "Error: No such container: $NAME" -s 1 -n 3 -- docker container inspect -- "$NAME"
+  start
+  assert_status 1
+  [[ "$(reply_field .code)" == '"replacement-not-ready"' ]]
+  [[ "$(jq -r .error <<<"$output")" == "the new environment of proj started but did not become ready: container failed to start: $NAME; last lines of its readiness log:"$'\n''entrypoint: sshd started' ]]
+  [[ "$(call_order | tr '\n' '|')" == "rename -- $CTR_ID $RECOVERY|create|cp|start -- $NEW_ID|rm -f -- $NEW_ID|rename -- $CTR_ID $NAME|" ]]
+}
+
+@test "start: failures during a replacement put the old container back: create, admission" {
+  replacing
+  fake_reply -e "Error: No such container: $NAME" -s 1 -n 2 -- docker container inspect -- "$NAME"
+  fake_reply -e 'Error response from daemon: Conflict' -s 1 -- docker create
+  start
+  assert_status 1
+  [[ "$(call_order | tr '\n' '|')" == "rename -- $CTR_ID $RECOVERY|create|rename -- $CTR_ID $NAME|" ]]
+  fresh
+  rm -rf -- "$FAKE_DIR/docker/create"
+  replacing
+  fake_reply -e "Error: No such container: $NAME" -s 1 -n 2 -- docker container inspect -- "$NAME"
+  set_config '.maxProjectsPerUser = 0'
+  start
+  assert_status 1
+  [[ "$(reply_field .code)" == '"capacity"' ]]
+  [[ "$(call_order | tr '\n' '|')" == "rename -- $CTR_ID $RECOVERY|create|cp|rm -f -- $NEW_ID|rename -- $CTR_ID $NAME|" ]]
+}
+
+@test "start: a name taken again before the rename back leaves the old container as the recovery one" {
+  replacing false
+  start
+  assert_status 1
+  [[ "$(reply_field .code)" == '"replacement-not-ready"' ]]
+  refute grep -qF "docker rename -- $CTR_ID $NAME" "$FAKE_DIR/calls.log"
+  [[ "$stderr" == *"Warning: the previous container stays as $RECOVERY: $NAME is taken"* ]]
+  [[ "$(journal_lines)" == *"warnings=\"the previous container stays as $RECOVERY"* ]]
+}
+
+@test "start: failures in setting aside surface and nothing is created; provenance comes before it" {
+  replacing
+  fake_reply -e 'Error response from daemon: rename failed' -s 1 -- docker rename
+  start
+  assert_status 1
+  refute_docker_verb 'create|cp|start|rm'
+  fresh
+  replacing
+  set_config '.requireProvenance = true'
+  start
+  assert_status 1
+  [[ "$(reply_field .code)" == '"provenance-refused"' ]]
+  refute_docker_verb 'rename|create|cp|start|rm'
+}
+
+@test "start: a recovery container that appears before setting aside is refused, never overwritten" {
+  replacing
+  recovery_as "$(rec)"
+  fake_reply -e "Error: No such container: $RECOVERY" -s 1 -n 1 -- docker container inspect -- "$RECOVERY"
+  start
+  assert_status 1
+  [[ "$(reply_field .error)" == "\"previous recovery container exists: $RECOVERY; ask the administrator to inspect it\"" ]]
+  refute_docker_verb 'rename|create|cp|start|rm'
+}
+
+@test "start: a predecessor that cannot be removed only warns; the replacement stays" {
+  replacing
+  fake_reply -e 'Error response from daemon: removal in progress' -s 1 -- docker rm -- "$CTR_ID"
+  fake_reply -o "$(rec 0000)" -- docker container inspect -- "$CTR_ID"
+  start
+  assert_status 0
+  [[ "$stderr" == *"could not remove the replaced container $RECOVERY (Error response from daemon: removal in progress); the next start removes it"* ]]
+  refute_docker_verb 'rename -- '"$CTR_ID $NAME"
+  refute grep -qF "docker rm -f" "$FAKE_DIR/calls.log"
+  # Gone after all (a lost acknowledgement): no warning.
+  fresh
+  replacing
+  rm -rf -- "$FAKE_DIR/docker/container/inspect/--/$CTR_ID"
+  fake_reply -e "Error: No such container: $CTR_ID" -s 1 -- docker container inspect -- "$CTR_ID"
+  start
+  assert_status 0
+  [[ "$stderr" != *'could not remove'* ]]
+}
+
+# --- recovery after an interrupted replacement ------------------------------------------------------------------
+
+# setup_label: the fnkcsh.setup label a start creates the container with.
+setup_label() {
+  start
+  assert_status 0
+  setup_of_create
+}
+
+@test "start: a recovery container without a container under the name is renamed back and started" {
+  local setup
+  setup="$(setup_label)"
+  : >"$FAKE_DIR/calls.log"
+  inspect_as "$(ctr true "$setup")"
+  fake_reply -e "Error: No such container: $NAME" -s 1 -n 1 -- docker container inspect -- "$NAME"
+  fake_reply -o "$(ctr false "$setup")" -n 2 -- docker container inspect -- "$NAME"
+  recovery_as "$(rec "$setup")"
+  start
+  assert_status 0
+  [[ "$(reply_field .result.created)" == false ]]
+  [[ "$(call_order | tr '\n' '|')" == "rename -- $CTR_ID $NAME|cp|start -- $CTR_ID|" ]]
+}
+
+@test "start: an unstarted replacement is removed (without -f) and the recovery container renamed back" {
+  local setup
+  setup="$(setup_label)"
+  : >"$FAKE_DIR/calls.log"
+  inspect_as "$(ctr true "$setup")"
+  fake_reply -o "$(ctr false '' "$ID" '' '' "$NEW_ID")" -n 1 -- docker container inspect -- "$NAME"
+  fake_reply -o "$(ctr false "$setup")" -n 2 -- docker container inspect -- "$NAME"
+  recovery_as "$(rec "$setup")"
+  start
+  assert_status 0
+  [[ "$(call_order | tr '\n' '|')" == "rm -- $NEW_ID|rename -- $CTR_ID $NAME|cp|start -- $CTR_ID|" ]]
+  refute_docker_verb 'volume rm|volume prune'
+}
+
+@test "start: a running replacement that passes readiness stays and the recovery container goes, discard or not" {
+  local setup
+  setup="$(setup_label)"
+  : >"$FAKE_DIR/calls.log"
+  inspect_as "$(ctr true "$setup" "$ID" '' '' "$NEW_ID")"
+  recovery_as "$(rec "$setup")"
+  start '.discardReplacement = true'
+  assert_status 0
+  [[ "$(reply_field .result.created)" == false ]]
+  [[ "$(call_order | tr '\n' '|')" == "rm -- $CTR_ID|" ]]
+}
+
+# not_ready_replacement: a running replacement $NEW_ID under the name that never passes readiness; once it is
+# removed (docker rm -f), the container created afresh ($FRESH_ID) answers.
+not_ready_replacement() {
+  FRESH_ID="$(printf '6%.0s' {1..64})"
+  ctr true '' "$ID" '' '' "$NEW_ID" >"$FAKE_DIR/before.json"
+  ctr true '' "$ID" '' '' "$FRESH_ID" >"$FAKE_DIR/after.json"
+  rm -rf -- "$FAKE_DIR/docker/container/inspect/--/$NAME"
+  script "$(fake_dir docker container inspect -- "$NAME")" "
+if grep -q '^docker rm -f -- $NEW_ID\$' \"\$FAKE_DIR/calls.log\"; then cat \"\$FAKE_DIR/after.json\"; else cat \"\$FAKE_DIR/before.json\"; fi"
+  fake_reply -e 'sshd: no hostkeys available' -s 1 -- docker exec -- "$NEW_ID" sh
+  fake_reply -o "$HOST_KEY" -- docker exec -- "$FRESH_ID" cat
+  fake_reply -- docker exec -- "$FRESH_ID" sh
+  fake_reply -o "$FRESH_ID" -- docker create
+  fake_reply -o "$FRESH_ID" -- docker start
+  recovery_as "$(rec 0000)"
+}
+
+@test "start: a running replacement that fails readiness answers replacement-not-ready and nothing is removed" {
+  not_ready_replacement
+  start
+  assert_status 1
+  [[ "$(reply_field .code)" == '"replacement-not-ready"' ]]
+  [[ "$(jq -r .error <<<"$output")" == "the new environment of proj started but did not become ready: container host key was not initialized: $NAME; last lines of its readiness log:"$'\n'"sshd: no hostkeys available"* ]]
+  refute_docker_verb 'rm|rename|create|cp|start|stop'
+}
+
+@test "start: discardReplacement removes the unready replacement, creates afresh, then removes the recovery container" {
+  not_ready_replacement
+  start '.discardReplacement = true'
+  assert_status 0
+  [[ "$(reply_field .result.created)" == true ]]
+  [[ "$(call_order | tr '\n' '|')" == "rm -f -- $NEW_ID|create|cp|start -- $FRESH_ID|rm -- $CTR_ID|" ]]
+  [[ "$stderr" == *'Discarding the replacement container of proj'* ]]
+  refute_docker_verb 'rename|volume rm|volume prune'
+  # Only true discards: a string is ignored.
+  fresh
+  not_ready_replacement
+  start '.discardReplacement = "true"'
+  assert_status 1
+  [[ "$(reply_field .code)" == '"replacement-not-ready"' ]]
+}
+
+@test "start: a second failure after the discard ends the start; the recovery container stays" {
+  not_ready_replacement
+  fake_reply -e 'sshd: still broken' -s 1 -- docker exec -- "$FRESH_ID" sh
+  start '.discardReplacement = true'
+  assert_status 1
+  [[ "$(reply_field .code)" == '"replacement-not-ready"' ]]
+  [[ "$(call_order | tr '\n' '|')" == "rm -f -- $NEW_ID|create|cp|start -- $FRESH_ID|rm -f -- $FRESH_ID|" ]]
+  refute grep -qF "docker rm -- $CTR_ID" "$FAKE_DIR/calls.log"
+}
+
+@test "start: a recovery container of another user or with spoofed labels is refused, never touched" {
+  recovery_as "$(rec '' '' bob)"
+  start
+  assert_status 1
+  [[ "$stderr" == *"refusing container not owned by this user/project: $RECOVERY"* ]]
+  refute_docker_verb 'rm|rename|create|cp|start'
 }
 
 # --- refusals ---------------------------------------------------------------------------------------------------
