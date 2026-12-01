@@ -12,7 +12,8 @@
 #                                                 acquire, run the command in this shell, release
 #   is_lock_held <name>                           this process holds the lock
 #
-# Lock names: host, image-upload, image-store, project-<user>-<project>. Each is the file <name>.kernel in
+# Lock names: host, image-upload, image-store, project-<user>-<project>, and restore-<name> (server/volume-backup.sh,
+# while it creates and fills the staging volume fnkcsh.restore.<name>). Each is the file <name>.kernel in
 # FNKC_LOCK_DIR (agent.json lockDir; default ~/.cache/fnkc-ctl/locks). The files are never deleted: unlinking a locked
 # inode would create a second lock domain, so two holders at once.
 #
@@ -62,6 +63,10 @@ _lock_rank() {
     image-upload) printf '20\n' ;;
     project-*)
       is_match "project-($FNKC_USER_RE)-($FNKC_PROJECT_RE)" "$1" 128 || return 1
+      printf '10\n'
+      ;;
+    restore-*)
+      is_match 'restore-[A-Za-z0-9][A-Za-z0-9_.-]{0,127}' "$1" 136 || return 1
       printf '10\n'
       ;;
     *) return 1 ;;

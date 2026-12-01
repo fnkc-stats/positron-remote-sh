@@ -212,7 +212,7 @@ differs), and positron-remote's exact label keys (`fnkc.user`, …) never match 
 | labels on containers, volumes, network | `fnkcsh.managed=1`, `fnkcsh.user`, `fnkcsh.project`, `fnkcsh.repository`, `fnkcsh.revision`, `fnkcsh.setup`, `fnkcsh.provenance` | `LABEL` | R5 |
 | restored-archive volume label | `fnkcsh.restore` (never read, mounted or deleted as a project's) | `LABEL.restore` | R5, R22 |
 | helper labels | `fnkcsh.helper=<kind>`, `fnkcsh.helper.user`, `fnkcsh.helper.project` | `HELPER_LABEL` | R5 |
-| locks (files `<name>.kernel` in `lockDir`, mode 600, never deleted; `server/lib/lock.sh`) | `host`, `project-<user>-<project>`, `image-upload`, `image-store` | `agent.ts`, `cli.ts`, `lock.ts` | R6 |
+| locks (files `<name>.kernel` in `lockDir`, mode 600, never deleted; `server/lib/lock.sh`) | `host`, `project-<user>-<project>`, `image-upload`, `image-store`; `restore-<name>` (`volume-backup.sh restore`) | `agent.ts`, `cli.ts`, `lock.ts` | R6, R22 |
 | upload tag | `<repository>:sha256-<hex>` (kept: content-addressed, so sharing it with positron-remote is harmless; the moved-tag check compares it with our own record) | `oci.ts` `uploadedTag` | R14, R15 |
 | loaded-image record | `<imageStagingDir>/loaded/<digest hex>` holding `sha256:<64 hex>` | `image-store.ts` `loadedRecord` | R14, R15 |
 
@@ -362,7 +362,7 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
 | `status`, `projects` | kept | `admin-status.ts` | R21 | todo |
 | `remove-project`, `stop-all`, `support-export` | kept | `cli.ts`, `journal.ts` | gap | todo |
 | `install.sh`: releases with `MANIFEST`, one `current` link, rollback, switch recovery, installer lock | kept, changed (see below); checks bash ≥ 5, docker, OpenSSH, flock, setpriv, getent, GNU tar, jq, gh instead of Node | `ctl/server/install.sh` | R20 | done (`server/install.sh`) |
-| `volume-backup.sh`, `render-reviewed.py` | kept | `ctl/server/` | R22 | todo |
+| `volume-backup.sh`, `render-reviewed.py` | kept, changed (see below) | `ctl/server/` | R22 | done (`server/volume-backup.sh`, `server/render-reviewed.py`) |
 | Node runtime on the host | dropped (plan) | — | R20 | done |
 
 `server/install.sh` (R20), changed from `ctl/server/install.sh`:
@@ -379,6 +379,27 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
   previous drop-in is put back. Without systemd it asks the admin to reload sshd instead of failing.
 - The trust root and its weekly refresh timer (`server/refresh-trust-root.sh`, R16) are installed by R68; until then
   the installer warns when `/etc/fnkc-ctl-sh/trusted-root.jsonl` is missing.
+
+`server/volume-backup.sh` and `server/render-reviewed.py` (R22), in each release under
+`/opt/fnkc-ctl-sh/current/server/`; operators run them as root (`sudo`), not through `fnkc-ctl admin` (whose cleared
+environment would drop restic's settings). Changed from `ctl/server/`:
+
+- Both run the helper or renderer only by the image ID that `fnkc-ctl admin resolve-image` of their own release
+  prints (no Node); as root `FNKC_CTL` is ignored. `volume-backup.sh` also ignores every other `FNKC_*` variable and
+  fixes `PATH` as root, and takes `--account` / `--agent-config` like the admin commands (passed on to the resolver).
+- Backup takes only a project's volume (`fnkcsh-<user>-<project>-project|data|library`, `fnkcsh-ext-…`, checked with
+  `is_project_object_name`) and holds that project's lock from `lockDir` (`server/lib/lock.sh`, no Python); any other
+  volume is refused (exit 2) instead of getting a lock of its own. Snapshots are tagged `fnkcsh` and the volume name.
+- Restore writes only into a new `fnkcsh.restore.<name>` (label `fnkcsh.restore=<snapshot>:<archive>`), under the
+  new lock `restore-<name>` (project rank); the snapshot (hex ID) and archive path (`/…` components without `..`) are
+  validated and passed to `restic dump` after `--`.
+- `render-reviewed.py`: approvals in `/etc/fnkc-ctl-sh/approvals/`, settings `/etc/fnkc-ctl-sh/agent.json`, private
+  results in `/var/lib/fnkc-ctl-sh/reports/fnkcsh.report.<id>`; the run's container and work volume are
+  `fnkcsh.report.<id>` and `fnkcsh.report.<id>.work` (a namespace no project can match; positron-remote's
+  `fnkc-report-<id>` was a valid project container name of a user `report`). Python 3 is needed only on the host that
+  renders reports.
+- Not yet: an integration test against real Docker and restic (positron-remote's `backup-integration.py`), and
+  `admin status` listing `fnkcsh.restore.*` volumes (R21).
 
 ### Extension and client
 

@@ -68,12 +68,18 @@ release_holder() {
 @test "names that are not locks are refused before any file is made" {
   local bad
   for bad in '' foo ../host 'host/../x' project-Alice-p project-alice- 'project-alice-a b' "host
-" -host project-alice-../x; do
+" -host project-alice-../x restore- restore-.x 'restore-a/b' restore-../x; do
     run run_lock 'lock_acquire "$1"' "$bad"
     assert_status 1
     assert_output_contains 'invalid lock name'
   done
   [[ ! -e "$FNKC_LOCK_DIR" ]]
+}
+
+@test "restore-<name> is a lock of the project rank (volume-backup.sh restore)" {
+  run run_lock 'lock_acquire restore-anna-thesis-2026-11-23; lock_acquire host; is_lock_held restore-anna-thesis-2026-11-23'
+  assert_status 0
+  [[ -f "$FNKC_LOCK_DIR/restore-anna-thesis-2026-11-23.kernel" ]]
 }
 
 @test "a bad timeout or a relative lock directory is refused" {
