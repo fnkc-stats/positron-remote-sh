@@ -1,7 +1,6 @@
 # shellcheck shell=bash disable=SC2034 # REMOVAL_* are read by the callers
 # removal.sh: what deleting a stopped project would lose, and its fingerprint (docs/spec.md «Removal»; ported from
-# positron-remote src/removal-inspection.ts and src/agent.ts inspectRemoval, projectVolumes, refuseRestored,
-# trustedEnvironmentImage).
+# positron-remote src/removal-inspection.ts and src/agent.ts inspectRemoval, projectVolumes, refuseRestored).
 #
 #   source "$FNKC_LIB/config.sh"; config_require ...   first: images.sh reads allowedImages and the staging folder
 #   source "$FNKC_LIB/removal.sh"                      sources images.sh (and through it docker.sh and lock.sh)
@@ -15,7 +14,6 @@
 #   removal_delete              the caller still holds the lock of the inspection: delete what REMOVAL_JSON lists,
 #                               without force (container and network by their inspected IDs, volumes by name); sets
 #                               REMOVAL_REMOVED. A docker failure logs what was deleted before it and refuses.
-#   removal_trusted_image   print the newest environment image ID this host trusts (imageOnHost ready), or nothing
 #   removal_parse           stdin: the helper's output; stdout: {sizes, git?, content?} (parseRemovalOutput)
 #   removal_outside <project>   stdin: docker diff; stdout: outsideProject's sorted JSON array
 #
@@ -206,34 +204,6 @@ _removal_volumes() {
   jq -c 'unique_by(.name)' <<<"$found"
 }
 
-removal_trusted_image() {
-  local imgs allowed pins pin out rc
-  local -a list=()
-  imgs="$(_images_all)"
-  allowed="$(_images_allowed_json)"
-  # Newest first; equal times keep Docker's order (the source's stable sort).
-  pins="$(jq -r --argjson allowed "$allowed" "$IMAGES_PINS_JQ"'
-    [.[] | objects | {c: (.Created // "" | strings), p: pins($allowed)} | select(.p | length > 0)]
-    | reverse | sort_by(.c) | reverse | .[].p[]' <<<"$imgs")"
-  [[ -z "$pins" ]] || mapfile -t list <<<"$pins"
-  for pin in "${list[@]}"; do
-    # imageOnHost(...).catch(() => undefined): a pin that cannot be checked is skipped. In a plain subshell with
-    # errexit on inside: as an `||` or `if` condition, errexit would be off in there.
-    set +e
-    out="$(
-      set -e
-      image_on_host "$pin" >/dev/null
-      printf '%s %s' "$IMAGE_STATE" "$IMAGE_ID"
-    )"
-    rc=$?
-    set -e
-    if ((rc == 0)) && [[ "$out" =~ ^ready\ (sha256:[0-9a-f]{64})$ ]]; then
-      printf '%s\n' "${BASH_REMATCH[1]}"
-      return 0
-    fi
-  done
-}
-
 removal_parse() {
   jq -Rsc "$REMOVAL_PARSE_JQ"
 }
@@ -320,7 +290,7 @@ removal_inspect() {
   fi
   [[ -n "$container" || "$volumes" != '[]' ]] || _removal_refuse "there is no project $project on this host"
 
-  [[ -n "$image" ]] || image="$(removal_trusted_image)"
+  [[ -n "$image" ]] || image="$(images_trusted_environment)"
   if [[ -n "$parent" ]]; then
     [[ -d "$parent" ]] || die "removal_inspect: no folder $parent"
     dir="$(mktemp -d -- "$parent/removal.XXXXXX")"

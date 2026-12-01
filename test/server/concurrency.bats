@@ -174,6 +174,10 @@ case "$1 ${2-}" in
     ;;
   run*)
     create "$@"
+    if [[ " $* " == *" --entrypoint sh "* ]]; then # the checkout reader (checkout.sh): no checkout yet
+      ((helper_rm == 0)) || rm -f -- "$o/container/$cname"
+      exit 44
+    fi
     gate run
     printf '%s\n' @@fnkc:content "$(printf 'f%.0s' {1..64})  -" @@fnkc:branch main @@fnkc:remotes x \
       @@fnkc:unpushed 0 @@fnkc:status
@@ -429,7 +433,8 @@ session_pids() {
   # The listing needs no lock; the inspection waits for the project lock.
   wait_for_call 'volume ls'
   still_waiting "$(calls_now)"
-  refute grep -qE '^docker run ' "$FAKE_DIR/calls.log"
+  # No removal helper yet (the start's own checkout reader runs sh, the removal helper bash).
+  refute grep -qE '^docker run .* --entrypoint bash ' "$FAKE_DIR/calls.log"
   go cp
   finished open
   assert_status 0
