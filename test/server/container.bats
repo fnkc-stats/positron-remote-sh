@@ -66,6 +66,21 @@ L='{"fnkcsh.managed":"1","fnkcsh.user":"alice","fnkcsh.project":"a.b"}'
   refute_called docker
 }
 
+@test "create_args: every -e value it sets passes the entrypoint's own checks (contract)" {
+  run args alice a.b "$REPO" "$IMG" x64 "$KEY" "$EXT" 16
+  assert_status 0
+  local -a env=()
+  local prev='' a
+  while IFS= read -r a; do
+    [[ "$prev" != -e ]] || env+=("$a")
+    prev="$a"
+  done <<<"$output"
+  [[ " ${env[*]} " == *" FNKC_IMAGE_DIGEST=$IMG "* && " ${env[*]} " == *" SSH_PUBLIC_KEY=$KEY "* ]]
+  run env -i PATH="$PATH" "${env[@]}" bash -c 'source "$1"; check_env' contract "$REPO_ROOT/container/entrypoint.sh"
+  assert_status 0
+  [ -z "$output" ]
+}
+
 @test "create_args: no provenance mark without requireProvenance; cpus capped by the host; arm64" {
   config '.requireProvenance = false | .extraHosts = {} | del(.idleCheckSeconds) | .limits = {cpus: "4.50", memory: "8g", pids: 64}'
   run args alice a.b "$REPO" "$IMG" arm64 "$KEY" "$EXT" 16

@@ -12,6 +12,7 @@ setup() {
   H="$BATS_TEST_TMPDIR/home"
   mkdir -p "$H"
   KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAbc alice@laptop'
+  HEX="sha256:$(printf '0%.0s' {1..64})"
 }
 
 # step <function...>: source the entrypoint in a fresh bash, point its paths at the test directory, run the functions
@@ -28,19 +29,24 @@ step() {
 }
 
 @test "entrypoint refuses environment values that could add lines or escape paths, before any change" {
-  local bad
+  local bad long
+  long="$(printf 'a%.0s' {1..947})/r-env@$HEX" # 1025 bytes, one over the gateway's cap
   for bad in "SSH_PUBLIC_KEY=$KEY"$'\nssh-rsa AAAA evil' 'SSH_PUBLIC_KEY=command="x" ssh-rsa AAAA' \
-    'FNKC_PROJECT=../etc' 'FNKC_PROJECT=-x' 'FNKC_IMAGE_DIGEST=sha256:abc' \
-    'FNKC_CRAN_MIRROR=https://m/CRAN/'$'\nR_LIBS=/tmp' 'FNKC_CRAN_MIRROR=http://m/CRAN/'; do
+    'FNKC_PROJECT=../etc' 'FNKC_PROJECT=-x' "FNKC_IMAGE_DIGEST=$HEX" 'FNKC_IMAGE_DIGEST=r-env@sha256:abc' \
+    "FNKC_IMAGE_DIGEST=r-env@sha256:$(printf 'A%.0s' {1..64})" "FNKC_IMAGE_DIGEST=R-env@$HEX" \
+    "FNKC_IMAGE_DIGEST=r env@$HEX" "FNKC_IMAGE_DIGEST=r-env@$HEX"$'\nPATH=/tmp' "FNKC_IMAGE_DIGEST=r-env@$HEX " \
+    "FNKC_IMAGE_DIGEST=$long" 'FNKC_CRAN_MIRROR=https://m/CRAN/'$'\nR_LIBS=/tmp' 'FNKC_CRAN_MIRROR=http://m/CRAN/'; do
     run env "$bad" "$E"
     assert_status 1
     assert_output_contains 'fnkc-entrypoint: invalid'
   done
   refute_called install
   refute_called chown
-  export SSH_PUBLIC_KEY="$KEY" FNKC_PROJECT=p.1 FNKC_IMAGE_DIGEST=sha256:0000000000000000000000000000000000000000000000000000000000000000
+  export SSH_PUBLIC_KEY="$KEY" FNKC_PROJECT=p.1 FNKC_IMAGE_DIGEST="ghcr.io/fnkc-stats/r-env@$HEX"
   export FNKC_CRAN_MIRROR=https://mirror.truenetwork.ru/CRAN/
   run step check_env
+  assert_status 0
+  FNKC_IMAGE_DIGEST="${long:1}" run step check_env # exactly 1024 bytes
   assert_status 0
 }
 
@@ -103,6 +109,9 @@ RENV_CONFIG_REPOS_OVERRIDE=https://m.example/CRAN/" ]]
   FNKC_PROJECT=proj run step write_identity
   assert_status 0
   [[ "$(cat "$BATS_TEST_TMPDIR/environment")" == $'PATH=/usr/bin\nFNKC_IMAGE_DIGEST=unknown\nFNKC_PROJECT=proj' ]]
+  FNKC_IMAGE_DIGEST="r-env@$HEX" run step write_identity
+  assert_status 0
+  [[ "$(cat "$BATS_TEST_TMPDIR/environment")" == "PATH=/usr/bin"$'\n'"FNKC_IMAGE_DIGEST=r-env@$HEX" ]]
 }
 
 @test "set_autosave runs Positron's node as analyst on the Machine settings; a failure is only a warning" {
