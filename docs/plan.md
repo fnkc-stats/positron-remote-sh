@@ -18,7 +18,8 @@ Everything there that is not explicitly dropped below must keep working the same
   container, volume, network and lock; container hardening flags; read-only Positron server; host keys pinned over the
   control channel.
 - Ops: releases under `/opt/fnkc-ctl-sh/releases/<version>-<checksum>` with `MANIFEST`, one `current` switch, rollback;
-  backups (`volume-backup.sh`), `render-reviewed.py`; server-first upgrades.
+  backups (`volume-backup.sh`; restic 0.17+ on the host, checked by the script), `render-reviewed.py` (the one Python
+  program; python3 only on the rendering host); server-first upgrades.
 - Process: one branch per change, `./lint.sh`, PRs merged after green CI, audit plans, the review checklists in
   `.claude/agents/`.
 
