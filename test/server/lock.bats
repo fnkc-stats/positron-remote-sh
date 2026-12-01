@@ -238,3 +238,45 @@ release_holder() {
   assert_status 1
   assert_output_contains usage
 }
+
+@test "a lock file that is not a regular file is refused without opening it" {
+  mkdir -p -- "$FNKC_LOCK_DIR"
+  mkfifo -- "$FNKC_LOCK_DIR/host.kernel"
+  run timeout 10 bash -c 'source "$FNKC_LIB/lock.sh"; lock_acquire host'
+  assert_status 1
+  assert_output_contains 'not a regular file'
+}
+
+@test "the lock file is opened read-only: an existing file is never written or truncated" {
+  mkdir -p -- "$FNKC_LOCK_DIR"
+  printf 'keep\n' >"$FNKC_LOCK_DIR/host.kernel"
+  chmod 400 -- "$FNKC_LOCK_DIR/host.kernel"
+  run run_lock 'lock_acquire host; lock_release host'
+  assert_status 0
+  [[ "$(cat -- "$FNKC_LOCK_DIR/host.kernel")" == keep ]]
+}
+
+# The root path cannot run as root here (tests run unprivileged): _lock_create takes the effective uid as an
+# argument, and setpriv is a shim that logs its arguments and runs the command after --.
+@test "as root the lock file is created as the owner of the lock directory (setpriv), never as root" {
+  mkdir -p -- "$FNKC_LOCK_DIR" "$BATS_TEST_TMPDIR/shim"
+  cat >"$BATS_TEST_TMPDIR/shim/setpriv" <<'SHIM'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$SHIM_LOG"
+while [[ "$1" != -- ]]; do shift; done
+shift
+exec "$@"
+SHIM
+  chmod +x -- "$BATS_TEST_TMPDIR/shim/setpriv"
+  export SHIM_LOG="$BATS_TEST_TMPDIR/setpriv.log"
+  PATH="$BATS_TEST_TMPDIR/shim:$PATH" run run_lock '_lock_create 0 "$1" "$1/host.kernel"' "$FNKC_LOCK_DIR"
+  assert_status 0
+  [[ "$(cat -- "$SHIM_LOG")" == "--reuid=$(id -u) --regid=$(id -g) --clear-groups -- touch -- $FNKC_LOCK_DIR/host.kernel" ]]
+  [[ "$(stat -c %a -- "$FNKC_LOCK_DIR/host.kernel")" == 600 ]]
+}
+
+@test "as root a lock directory owned by root is refused before anything is made" {
+  run run_lock '_lock_create 0 / /host.kernel'
+  assert_status 1
+  assert_output_contains 'owned by root'
+}
