@@ -390,4 +390,31 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
 | Node CLI `fnkc-ctl` on the client (`open`, `build`, `remove`, `images --cleanup`, `ssh-config`, …) | dropped; `list`, `stop`, `doctor` move to bash `client/fnkc` (Decision 6): hosts from the extension's `config.json` (`--config`, `FNKC_CTL_SH_CONFIG`, `~/.config/fnkc-ctl-sh/config.json`; under Git Bash `%USERPROFILE%` and Windows paths through `cygpath`, Decision 1), the same ssh options and gateway words as `SshTransport`; `list [--host]` prints a table, a host that fails makes exit 1; `stop <project> [--host]` pings (protocol and required capabilities) and stops on each host, prints stopped / already stopped / no container / could not check, exit 1 if a host could not be checked; `doctor` checks ssh, git, GnuPG (note only), jq, the configuration, the SSH key and each host (ping, host key, refused key, incompatible). Changed: no `owner/name` or URL form of `stop`, no `--status-file` (the extension stops through `background-stop`), no `doctor --json`; Positron's own settings are not read | `cli.ts` | R25 | done |
 | Extension id, display name, `~/.ssh/fnkc` entry directory and Include marker, release and update URLs | changed: own values so it coexists with positron-remote's (Decisions 4, 7): id `fnkc-stats.fnkcsh-projects`, display name and command category *FNKC Projects SH*, command, view and setting ids `fnkcshProjects.*`; entries in `~/.ssh/fnkcsh`, `Include fnkcsh/*.conf` under the marker `# Added by FNKC Projects SH: …`; positron-remote's `Include fnkc/*.conf` and `~/.ssh/fnkc` are never counted, changed or removed; config `~/.config/fnkc-ctl-sh/config.json` (`FNKC_CTL_SH_CONFIG`), cache `~/.cache/fnkc-ctl-sh`; kernel lock names `fnkcsh-lock-…` / `Local\fnkcsh-…`; updates from the releases of `fnkc-stats/positron-remote-sh` (tag `fnkcsh-projects-v<x.y.z>`, assets `fnkcsh-projects.vsix`, `.sha256`, `fnkcsh-projects-compat.json`; R28 must publish these names), not from `envRepository`. Gateway words stay `fnkc-ctl agent …` (the server's forced command parses them, [Entry](#entry)). The SSH host alias stays the project name (or `<host>-<project>`), as in positron-remote (user, 2026-11-30): with both extensions installed and a project of the same name, the Include listed first in `~/.ssh/config` wins; the user docs say so (R29) | `package.json`, `client/ssh.ts`, `client/update.ts`, `client/config.ts`, `lock.ts` | R24 | done |
 | Client locks through `python3` (`fcntl`) on macOS/Linux, PowerShell on Windows | changed (R36): no Python; the extension takes kernel locks itself — `flock` via `open(O_EXLOCK)` on macOS, an abstract Unix socket on Linux — released when its process ends; Windows keeps the PowerShell mutex; Check Setup checks only PowerShell | `lock.ts` | R23 | done |
-| Compatibility file (protocol and capabilities) for server-first upgrades | kept, published by the release | `cli.ts` `--version --json`, `client/update.ts` | R28 | todo |
+| Compatibility file (protocol and capabilities) for server-first upgrades | kept, published by the release ([Release](#release)): written from the extension's `protocol.ts`, not from `fnkc-ctl --version --json` | `cli.ts` `--version --json`, `client/update.ts` | R28 | done (#PR) |
+
+### Release
+
+| Behaviour | Status | Source | Task | Done |
+| --- | --- | --- | --- | --- |
+| One release per version: server bundle, `.vsix`, checksums, attestation, compatibility file, notes «Server bundle … changed: yes/no» | kept, changed (below) | `.github/workflows/extension.yml`, `.github/scripts/publish-release.sh` | R28 | done (#PR) |
+| Release on every change of `ctl/` in main | changed: started by hand (`release.yml`, `workflow_dispatch` on main) until the server declares every capability the extension requires; automatic release is a follow-up | `extension.yml` | R28 | changed (#PR) |
+| Scheduled checks | changed: weekly `checks.yml` runs the whole CI on main and checks the latest release as users download it (assets, checksums, layout, `server/VERSION`, attestations); the provenance check of the template pin's image comes with R16 | `ctl-checks.yml` | R28 | done (#PR) |
+
+`release.yml` (R28), changed from positron-remote's `extension.yml`:
+
+- Runs CI (`ci.yml` as a reusable workflow) first, then builds from the same commit. Version
+  `<major.minor of extension/package.json>.<run number>`; tag `fnkcsh-projects-v<version>` on this repository.
+- Assets (`.github/scripts/build-release.sh`): `fnkc-ctl-sh-server.tar.gz` (`server/` and `container/` at the top
+  level, as committed, exec bits kept, owner 0, sorted, mtime of the commit, so the same commit gives the same bytes;
+  `server/VERSION` stamped to the version, which `ping` and the journal's `ctl` field report; only names
+  `server/install.sh` accepts, no links), `fnkc` (`client/fnkc`), `fnkcsh-projects.vsix` (package version stamped),
+  `fnkcsh-projects-compat.json` (`{"protocol": …, "capabilities": […]}`: the extension's `PROTOCOL_VERSION` and
+  `CAPABILITIES` from `protocol.ts`, compared by the extension with each server's `ping`), `<asset>.sha256` and
+  `SHA256SUMS`. Each of the four assets gets a build provenance attestation
+  (`gh attestation verify <file> --repo fnkc-stats/positron-remote-sh`).
+- Notes: whether `server/` or `container/` changed since the previous release tag, the extension's requirements, and
+  whether this release's server declares them (it advertises a capability only once its task has merged).
+- Publishing (`.github/scripts/publish-release.sh`): only if main is still at the built commit; a draft first, every
+  file uploaded, downloaded back and compared with the build (`verify-release.sh`), retried; a draft left by a failed
+  run is completed by the next run, a published release is never changed. It becomes the latest release only if its
+  version is newer than the current latest.

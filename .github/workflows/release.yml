@@ -1,0 +1,103 @@
+# Release (docs/spec.md «Release»): one GitHub release fnkcsh-projects-v<version> of this repository with
+#   fnkc-ctl-sh-server.tar.gz    server bundle (server/ and container/ at the top level, server/VERSION = <version>)
+#   fnkc                         the bash client
+#   fnkcsh-projects.vsix         the extension (package.json version = <version>)
+#   fnkcsh-projects-compat.json  what the extension needs from servers (protocol, capabilities; compared with ping)
+#   <asset>.sha256, SHA256SUMS   checksums
+# each asset with a build provenance attestation (gh attestation verify <file> --repo <this repository>).
+# Version: <major.minor of extension/package.json>.<run number>, so every release is newer than the one before.
+#
+# Started by hand from main (Actions -> Release -> Run workflow), after the same checks as CI (ci.yml). It does not
+# run on every push to main yet: until the server declares every capability the extension requires, a release would
+# offer users an extension that refuses their hosts. Publishing (.github/scripts/publish-release.sh) releases only the
+# newest commit of main, through a draft checked after upload, and makes it the latest release only if it is newer.
+name: Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write # the release and its tag
+      id-token: write # attestations (Sigstore)
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # tags: whether the server bundle changed since the previous release
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: extension/.nvmrc
+          cache: npm
+          cache-dependency-path: extension/package-lock.json
+      - name: Version
+        id: version
+        shell: bash
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          shopt -s inherit_errexit
+          base="$(jq -r .version extension/package.json)"
+          [[ "$base" =~ ^([0-9]+)\.([0-9]+)\.[0-9]+$ ]] || { echo "::error::bad version in extension/package.json: $base"; exit 1; }
+          [[ "$RUN_NUMBER" =~ ^[0-9]+$ ]]
+          version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$RUN_NUMBER"
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          echo "Release $version"
+      - name: Build the extension
+        shell: bash
+        working-directory: extension
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          npm ci
+          npm version --no-git-tag-version --allow-same-version -- "$VERSION"
+          npm run package
+          # The compatibility file: the extension's own PROTOCOL_VERSION and CAPABILITIES (src/protocol.ts)
+          npx --no-install esbuild src/protocol.ts --bundle --platform=node --target=node22 --format=cjs \
+            --outfile=.cache/protocol.cjs --log-level=warning
+          node -e 'const p = require("./.cache/protocol.cjs");
+            process.stdout.write(JSON.stringify({ protocol: p.PROTOCOL_VERSION, capabilities: p.CAPABILITIES }) + "\n");' \
+            >dist/fnkcsh-projects-compat.json
+          git checkout -- package.json package-lock.json # the build of HEAD only stamps the version
+      - name: Build the release
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          .github/scripts/build-release.sh "$VERSION" extension/dist/fnkcsh-projects-compat.json \
+            extension/dist/fnkcsh-projects.vsix "$RUNNER_TEMP/release"
+          cat -- "$RUNNER_TEMP/release/notes.md" >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/release/fnkc-ctl-sh-server.tar.gz
+            ${{ runner.temp }}/release/fnkc
+            ${{ runner.temp }}/release/fnkcsh-projects.vsix
+            ${{ runner.temp }}/release/fnkcsh-projects-compat.json
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ steps.version.outputs.version }}
+          COMMIT: ${{ github.sha }}
+        run: .github/scripts/publish-release.sh "$VERSION" "$RUNNER_TEMP/release" "$COMMIT"
