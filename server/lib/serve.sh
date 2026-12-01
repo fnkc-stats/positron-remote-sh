@@ -8,9 +8,9 @@
 source "$FNKC_LIB/grammar.sh"
 source "$FNKC_LIB/reply.sh"
 source "$FNKC_LIB/journal.sh"
+# shellcheck source=server/lib/config.sh
+source "$FNKC_LIB/config.sh"
 
-FNKC_DEFAULT_AGENT_CONFIG=/etc/fnkc-ctl-sh/agent.json
-FNKC_DEFAULT_TRUSTED_ROOT=/etc/fnkc-ctl-sh/trusted-root.jsonl
 # Longer than any valid command line (the longest word is 1024 bytes).
 FNKC_MAX_COMMAND=4096
 FNKC_UNKNOWN_HELP='ping, list, images, stop <project> [<repository>], busy <project>, keep <project>, checkout <project>, remove-check <project>, remove <project> <fingerprint>, start, install-image <image>'
@@ -49,34 +49,20 @@ _serve_exit() {
 }
 
 _serve_version() {
-  local v=''
-  [[ ! -f "$FNKC_ROOT/VERSION" ]] || v="$(head -c 64 -- "$FNKC_ROOT/VERSION")"
-  v="${v%%[[:space:]]*}"
-  is_match '[0-9A-Za-z][0-9A-Za-z.+-]*' "$v" 64 || v=0.0.0-unknown
-  printf '%s' "$v"
+  local version=''
+  [[ ! -f "$FNKC_ROOT/VERSION" ]] || version="$(head -c 64 -- "$FNKC_ROOT/VERSION")"
+  version="${version%%[[:space:]]*}"
+  is_match '[0-9A-Za-z][0-9A-Za-z.+-]*' "$version" 64 || version=0.0.0-unknown
+  printf '%s' "$version"
 }
 
-# _serve_config <file> <given>: the few agent.json keys serve needs (R4 replaces this with config.sh).
+# _serve_config <file>: agent.json through config.sh (docs/spec.md «Entry» step 2). <file> empty: the default path if
+# it exists, else all defaults (then keysDir is unset and serve refuses); a file given with --agent-config must exist.
+# FNKC_AGENT_CONFIG is the file actually read (empty: none), so request.sh loads the same settings.
 _serve_config() {
-  local file="$1" given="$2" json='{}'
-  if [[ -e "$file" || "$given" == 1 ]]; then
-    json="$(jq -c 'if type == "object" then . else error("not an object") end' <"$file" 2>/dev/null)" ||
-      _serve_fatal "agent config $file: not a readable JSON object"
-  fi
-  local keys
-  keys="$(jq -r '
-    def str($k): if has($k) | not then ""
-      elif (.[$k] | type) == "string" and (.[$k] | explode | all(. >= 32)) then .[$k]
-      else error("agent config: \"\($k)\" must be a string") end;
-    def bool($k): if has($k) | not then "" elif (.[$k] | type) == "boolean" then (.[$k] | tostring)
-      else error("agent config: \"\($k)\" must be true or false") end;
-    [str("keysDir"), bool("requireProvenance"), str("trustedRootFile")] | join("\u0001")' \
-    <<<"$json" 2>&1)" || _serve_fatal "${keys#jq: error (at <stdin>:*): }"
-  IFS=$'\001' read -r FNKC_KEYS_DIR FNKC_REQUIRE_PROVENANCE FNKC_TRUSTED_ROOT_FILE <<<"$keys"
-  [[ -n "$FNKC_KEYS_DIR" ]] || _serve_fatal 'server mode requires keysDir'
-  : "${FNKC_REQUIRE_PROVENANCE:=true}"
-  : "${FNKC_TRUSTED_ROOT_FILE:=$FNKC_DEFAULT_TRUSTED_ROOT}"
-  FNKC_AGENT_CONFIG="$file"
+  config_load "$1" || _serve_fatal "$CONFIG_ERROR"
+  [[ -n "$CFG_KEYS_DIR" ]] || _serve_fatal 'server mode requires keysDir'
+  FNKC_AGENT_CONFIG="$CFG_FILE"
 }
 
 # _serve_words <line>: SSH_ORIGINAL_COMMAND as parseCommand reads it, into SERVE_WORDS (the words after "agent").
@@ -95,7 +81,7 @@ _serve_words() {
 
 # _serve_key <user>: the user's key is still enrolled (src/agent.ts authorized): a revoked user gets nothing more.
 _serve_key() {
-  local file="$FNKC_KEYS_DIR/$1.pub" key
+  local file="$CFG_KEYS_DIR/$1.pub" key
   [[ -f "$file" && -r "$file" ]] || _serve_answer_error "no SSH key for user '$1' on this host"
   key="$(head -c 16385 -- "$file")" || _serve_answer_error "no SSH key for user '$1' on this host"
   key="${key#"${key%%[![:space:]]*}"}"
@@ -117,7 +103,7 @@ _serve_stdin() {
 }
 
 serve_main() {
-  local user='' config="$FNKC_DEFAULT_AGENT_CONFIG" given=0 path=''
+  local user='' config='' path=''
   while (($#)); do
     case "$1" in
       --user | --agent-config | --path)
@@ -127,7 +113,7 @@ serve_main() {
         }
         case "$1" in
           --user) user="$2" ;;
-          --agent-config) config="$2" given=1 ;;
+          --agent-config) config="$2" ;;
           --path) path="$2" ;;
         esac
         shift 2
@@ -164,7 +150,7 @@ serve_main() {
   journal_set user "$user" from "$from"
 
   grammar_value user "$user" || _serve_fatal "$GRAMMAR_ERROR"
-  _serve_config "$config" "$given"
+  _serve_config "$config"
   _serve_words "${SSH_ORIGINAL_COMMAND-}"
 
   local request="${SERVE_WORDS[0]-}" arg="${SERVE_WORDS[1]-}"
@@ -175,9 +161,9 @@ serve_main() {
   fi
   [[ "$request" == connect ]] || _SERVE_REPLY=json
 
-  local known=0 r file=''
-  for r in "${FNKC_REQUESTS[@]}"; do [[ "$request" != "$r" ]] || known=1; done
-  ((known)) && file="$FNKC_ROOT/requests/$request.sh"
+  local is_known=0 r file=''
+  for r in "${FNKC_REQUESTS[@]}"; do [[ "$request" != "$r" ]] || is_known=1; done
+  ((is_known)) && file="$FNKC_ROOT/requests/$request.sh"
   [[ -n "$file" && -f "$file" ]] ||
     _serve_answer_error "unknown agent command: '$request' ($FNKC_UNKNOWN_HELP)" unknown-command
 
@@ -189,8 +175,8 @@ serve_main() {
   [[ "${FNKC_REQUEST_STDIN[$request]}" != json ]] || _serve_stdin "$request"
 
   FNKC_USER="$user" FNKC_REQUEST="$request" FNKC_REQ_DIR="$_SERVE_DIR"
-  export FNKC_USER FNKC_REQUEST FNKC_REQ_DIR FNKC_ROOT FNKC_LIB FNKC_VERSION FNKC_AGENT_CONFIG FNKC_KEYS_DIR \
-    FNKC_REQUIRE_PROVENANCE FNKC_TRUSTED_ROOT_FILE FNKC_STDIN_FILE FNKC_LOG FNKC_LOG_TAG
+  export FNKC_USER FNKC_REQUEST FNKC_REQ_DIR FNKC_ROOT FNKC_LIB FNKC_VERSION FNKC_AGENT_CONFIG \
+    FNKC_STDIN_FILE FNKC_LOG FNKC_LOG_TAG
 
   local rc=0
   if [[ "${FNKC_REQUEST_STDIN[$request]}" == stream ]]; then

@@ -4,8 +4,14 @@
 # was rechecked; the file gets the validated values as "$@" and these variables:
 #
 #   FNKC_USER  FNKC_REQUEST  FNKC_ROOT  FNKC_LIB  FNKC_VERSION  FNKC_REQ_DIR (private, removed afterwards)
-#   FNKC_AGENT_CONFIG  FNKC_KEYS_DIR  FNKC_REQUIRE_PROVENANCE (true|false)  FNKC_TRUSTED_ROOT_FILE
+#   FNKC_AGENT_CONFIG  the agent.json serve read (empty: none, all defaults)
 #   FNKC_STDIN_FILE    for requests with json stdin: the request document, at most 2 MiB, without NUL bytes
+#
+# request.sh loads that same agent.json with config.sh, so every CFG_* setting is set (a later config_require in the
+# file is a no-op), and names three of them:
+#
+#   FNKC_KEYS_DIR=$CFG_KEYS_DIR  FNKC_REQUIRE_PROVENANCE=$CFG_REQUIRE_PROVENANCE (true|false)
+#   FNKC_TRUSTED_ROOT_FILE=$CFG_TRUSTED_ROOT_FILE
 #
 # The result: one JSON value on stdout (written with jq), exit 0. A refusal: one of
 #
@@ -29,9 +35,16 @@ source "$FNKC_LIB/core.sh"
 source "$FNKC_LIB/grammar.sh"
 source "$FNKC_LIB/reply.sh"
 source "$FNKC_LIB/journal.sh"
+# shellcheck source=server/lib/config.sh
+source "$FNKC_LIB/config.sh"
 
 : "${FNKC_REQ_DIR:?request.sh: run through fnkc-ctl serve}"
 _FNKC_JOURNAL_DIR="$FNKC_REQ_DIR"
+
+config_require "${FNKC_AGENT_CONFIG-}"
+# shellcheck disable=SC2034 # for the request files that source this one
+readonly FNKC_KEYS_DIR="$CFG_KEYS_DIR" FNKC_REQUIRE_PROVENANCE="$CFG_REQUIRE_PROVENANCE" \
+  FNKC_TRUSTED_ROOT_FILE="$CFG_TRUSTED_ROOT_FILE"
 
 # _request_error <json-object>: keep the first error and stop.
 _request_error() {
