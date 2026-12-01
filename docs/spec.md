@@ -362,7 +362,7 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
 | `images` request (other users' containers only counted) | kept | `agent.ts` `images` | R14 | done (R14): `server/requests/images.sh` |
 | `pullImages` | kept, default `false` | `agent.ts` `environment`, `imageId`, `untagStray` | R58 | done (R58): `images_environment` in `server/lib/images.sh` (the start's image ID: pull by `repository@digest` under lock `image-store`, checked again under the lock; the running container's unrecorded upload accepted untrusted; a stray upload tag removed with a warning, only noted while a container uses it); reports through `ENV_ID`/`ENV_TRUSTED` and returns 0, so the start (R11) answers `image-missing` |
 | Upload verification (manifest, layers, architecture, tar bounds, staging cleanup) before `docker load` | kept | `image-store.ts`, `oci.ts`, `tar.ts` | R15 | done (R15): `server/requests/install-image.sh`, `server/lib/image-store.sh` (`store_receive`: parts read with `dd` under 60 s idle / 4 h deadlines, each checked by `sha256sum` and size before the next; architecture; unpacked size by `gzip -dc` bounded by `maxUnpackedImage`; staging space with `imageReserve`; `maxImageStorage` under lock `image-store`; `isLoadedUpload` on both stores; `images_record_loaded`), `server/lib/oci.sh` (manifests with `jq`). Changed: the `docker load` archive is written by GNU `tar` from `blobs/sha256/<hex>` and `manifest.json` instead of `tar.ts`; `image-rejected` also covers a wrong architecture, an unsupported or malformed manifest and the manifest, image and unpacked bounds (the source answered those without a code); the key is rechecked after waiting for `image-upload` |
-| Provenance: offline `gh attestation verify --bundle … --custom-trusted-root`, `verifiedDir`, weekly trust-root refresh | kept (Decision 2) | `provenance.ts`, `ctl/server/refresh-trust-root.sh` | R16 | partly done (R16): `server/lib/provenance.sh` (`provenance_verify`: proof from the StartRequest, bundle ≤ 1 MiB, manifest ≤ 4 MiB in base64, its sha256 must be the pinned digest, then `gh attestation verify <manifest> --repo --bundle --custom-trusted-root --signer-workflow <repository>/<workflow> --source-ref refs/heads/main` under a 60 s timeout; a pass writes `<verifiedDir>/<hex>` = `<repository>|<workflow>|refs/heads/main`, mode 600; a missing or oversized proof has no code, every other refusal is `provenance-refused` with gh's last line and the trust root's date; `provenance_verified`, used by `images_provenance_verified` for `images_resolve` and start, ignores links and marks of another policy), `server/refresh-trust-root.sh` (`[--from <file>] [destination]`, checked with `jq` instead of Python, replaced in one step, mode 644). Left: start calling `provenance_verify` with its request and advertising `image-provenance-v1` (after R12); the weekly timer and first install (R68) |
+| Provenance: offline `gh attestation verify --bundle … --custom-trusted-root`, `verifiedDir`, weekly trust-root refresh | kept (Decision 2) | `provenance.ts`, `ctl/server/refresh-trust-root.sh` | R16 | partly done (R16): `server/lib/provenance.sh` (`provenance_verify`: proof from the StartRequest, bundle ≤ 1 MiB, manifest ≤ 4 MiB in base64, its sha256 must be the pinned digest, then `gh attestation verify <manifest> --repo --bundle --custom-trusted-root --signer-workflow <repository>/<workflow> --source-ref refs/heads/main` under a 60 s timeout; a pass writes `<verifiedDir>/<hex>` = `<repository>|<workflow>|refs/heads/main`, mode 600; a missing or oversized proof has no code, every other refusal is `provenance-refused` with gh's last line and the trust root's date; `provenance_verified`, used by `images_provenance_verified` for `images_resolve` and start, ignores links and marks of another policy), `server/refresh-trust-root.sh` (`[--from <file>] [destination]`, checked with `jq` instead of Python, replaced in one step, mode 644). Left: start calling `provenance_verify` with its request and advertising `image-provenance-v1` (after R12). Done (R68): `server/install.sh` installs the trust root (download, or `FNKC_TRUSTED_ROOT=<file>`) and the weekly `fnkc-ctl-sh-trust-root.timer` |
 | `removeImage` (local Images panel) | dropped: local mode (never on the gateway) | `agent.ts` `removeImage` | — | — |
 
 ### Removal
@@ -383,7 +383,7 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
 | `status`, `projects` | kept | `admin-status.ts` | R21 | todo |
 | `remove-project`, `stop-all` | kept; `remove-project --delete` deletes under the inspection's lock hold | `cli.ts`, `agent.ts` `stopAll` | R33 | done |
 | `support-export` | kept | `journal.ts` | gap | todo |
-| `install.sh`: releases with `MANIFEST`, one `current` link, rollback, switch recovery, installer lock | kept, changed (see below); checks bash ≥ 5, docker, OpenSSH, flock, setpriv, getent, GNU tar, jq, gh instead of Node | `ctl/server/install.sh` | R20 | done (`server/install.sh`) |
+| `install.sh`: releases with `MANIFEST`, one `current` link, rollback, switch recovery, installer lock | kept, changed (see below); checks bash ≥ 5, docker, OpenSSH, flock, setpriv, getent, GNU tar, jq, gh instead of Node | `ctl/server/install.sh` | R20, R68 | done (`server/install.sh`) |
 | `volume-backup.sh`, `render-reviewed.py` | kept, changed (see below) | `ctl/server/` | R22 | done (`server/volume-backup.sh`, `server/render-reviewed.py`) |
 | Node runtime on the host | dropped (plan) | — | R20 | done |
 
@@ -399,8 +399,19 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
   No settings migration and no re-enrolment of keys (clean start, decision 4).
 - sshd drop-in `00-fnkc-ctl-sh.conf` (`Match User <account>`, no forwarding, no TTY); when `sshd -t` refuses it, the
   previous drop-in is put back. Without systemd it asks the admin to reload sshd instead of failing.
-- The trust root and its weekly refresh timer (`server/refresh-trust-root.sh`, R16) are installed by R68; until then
-  the installer warns when `/etc/fnkc-ctl-sh/trusted-root.jsonl` is missing.
+- Trust root (R68): every run fetches `/etc/fnkc-ctl-sh/trusted-root.jsonl` with
+  `current/server/refresh-trust-root.sh` (gh, 120 s limit). Without GitHub the install still succeeds: it keeps the
+  installed file with a warning (its date), or, with none, warns that no image can be verified and names
+  `sudo FNKC_TRUSTED_ROOT=trusted-root.jsonl ./server/install.sh`. A file given that way is checked before anything
+  changes (a missing or invalid one stops the install) and installed without gh. A linked trust root is refused.
+  `timeout` joins the checked dependencies. The installer always writes the default path, not `trustedRootFile`.
+- Weekly refresh (R68): with systemd, `/etc/systemd/system/fnkc-ctl-sh-trust-root.{service,timer}` (positron-remote:
+  `fnkc-ctl-trust-root.*`), enabled with `--now`; `OnCalendar=weekly`, `Persistent=true`, up to 6 h random delay. The
+  oneshot service runs `/opt/fnkc-ctl-sh/current/server/refresh-trust-root.sh` as root without capabilities,
+  `ProtectSystem=strict` with only `/etc/fnkc-ctl-sh` and its state directory (gh's `HOME`) writable, `AF_UNIX`,
+  `AF_INET` and `AF_INET6` only, `@system-service` syscalls. A unit that cannot be enabled is a warning; without
+  systemd the installer asks the admin to refresh by hand. The refusal text `PROVENANCE_REFRESH_COMMAND` names the
+  same script.
 
 `server/volume-backup.sh` and `server/render-reviewed.py` (R22), in each release under
 `/opt/fnkc-ctl-sh/current/server/`; operators run them as root (`sudo`), not through `fnkc-ctl admin` (whose cleared
