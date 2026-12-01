@@ -11,7 +11,8 @@
 # every request of <name> fails, also on an open connection: serve rechecks the key), then stops each of <name>'s
 # running projects under its project lock, as a stop of their own would. The check refused running projects, so one
 # stopped here was opened after the check ("opened after the check"); a start checks the key again under the host
-# lock, so none starts after the revocation. Volumes are kept. Journalled as admin-remove-user.
+# lock, so none starts after the revocation. Volumes are kept. Journalled as admin-remove-user. Last, each of
+# <name>'s remaining projects is listed with its state and volumes (server/lib/status.sh; later: admin projects).
 # Ported from positron-remote src/admin.ts removeUser, src/cli.ts (admin remove-user), src/offboard.ts and
 # src/agent.ts stopAll.
 
@@ -30,6 +31,8 @@ check_user "$user"
 source "$FNKC_LIB/offboard.sh"
 # shellcheck source=server/lib/stop.sh
 source "$FNKC_LIB/stop.sh"
+# shellcheck source=server/lib/status.sh
+source "$FNKC_LIB/status.sh"
 
 joined() {
   local IFS=,
@@ -100,3 +103,21 @@ if ((${#failed[@]})); then
 fi
 journal_end ok
 printf '%s revoked; containers stopped, volumes kept for you to decide\n' "$user"
+
+# What is left of the user, as admin projects shows it. The revocation is done: a failure here is a warning. A
+# background job waited for, so errexit holds inside it (never "( ... ) || ...").
+status_read "$_USERS_TMP" 0 brief >"$_USERS_TMP/left.json" &
+rc=0
+wait "$!" || rc=$?
+if ((rc == 0)); then
+  left="$(jq -r --arg u "$user" '.projects[] | select(.user == $u)
+    | "  \(.project): \(.state); volumes \(.volumes | map(.name) | join(", ") | if . == "" then "none" else . end)"' \
+    "$_USERS_TMP/left.json")"
+  if [[ -n "$left" ]]; then
+    printf '%s\n' "$left"
+    printf 'See what deleting one would lose: fnkc-ctl admin remove-project %s <project>\n' "$user"
+  fi
+else
+  printf '%s: warning: could not list what is left of %s; see fnkc-ctl admin projects %s\n' \
+    "$FNKC_LOG_TAG" "$user" "$user" >&2
+fi
