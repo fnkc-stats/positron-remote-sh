@@ -139,8 +139,8 @@ own_object() {
 }
 
 find_owned() {
-  local kind="${1-}" user="${2-}" project="${3-}" ids all keep="[]" i n obj owner_project
-  local -a filters idlist=()
+  local kind="${1-}" user="${2-}" project="${3-}" ids objs keep='' i obj owner_project
+  local -a filters idlist=() objlist=()
   _docker_kind "$kind"
   check_user "$user"
   [[ -z "$project" ]] || check_project "$project"
@@ -162,22 +162,20 @@ find_owned() {
   # Objects listed a moment ago may be gone (other users' --rm helpers): docker prints the rest and fails.
   docker_capture -- "$kind" inspect -- "${idlist[@]}"
   if ((DOCKER_STATUS != 0)) && ! _docker_only_missing; then die "cannot inspect ${kind}s: $(_docker_why)"; fi
-  all="${DOCKER_OUT:-[]}"
-  n="$(jq -er 'if type == "array" then length else error("not an array") end' <<<"$all" 2>/dev/null)" ||
+  # Objects go to jq on stdin, never as an argument: Linux caps one argument at 128 KiB.
+  objs="$(jq -c 'if type == "array" then .[] else error("not an array") end' <<<"${DOCKER_OUT:-[]}" 2>/dev/null)" ||
     die "cannot inspect ${kind}s: unexpected output from docker"
-  for ((i = 0; i < n; i++)); do
-    obj="$(jq -c --argjson i "$i" '[.[$i]]' <<<"$all")"
+  if [[ -n "$objs" ]]; then mapfile -t objlist <<<"$objs"; fi
+  for obj in "${objlist[@]}"; do
     if [[ -n "$project" ]]; then
       owner_project="$project"
     else
       owner_project="$(jq -r --arg kind "$kind" --arg p "$LABEL_PROJECT" \
-        '.[0] | (if $kind == "container" then .Config.Labels else .Labels end) // {} | .[$p] | strings' <<<"$obj")"
+        '(if $kind == "container" then .Config.Labels else .Labels end) // {} | .[$p] | strings' <<<"$obj")"
     fi
-    if is_owned "$kind" "$user" "$owner_project" "$obj"; then
-      keep="$(jq -c --argjson o "$obj" '. + $o' <<<"$keep")"
-    fi
+    if is_owned "$kind" "$user" "$owner_project" "$obj"; then keep+="$obj"$'\n'; fi
   done
-  printf '%s\n' "$keep"
+  jq -cs '.' <<<"$keep"
 }
 
 # _helper_remove <name>: docker rm -f; a container that is already gone or being removed is fine.
