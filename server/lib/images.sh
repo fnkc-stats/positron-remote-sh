@@ -1,7 +1,8 @@
 # shellcheck shell=bash disable=SC2034 # IMAGE_*, ENV_* and RECORD_* are read by the callers
 # images.sh: environment images on this host, by digest pin and verified image ID (docs/spec.md «Images», «Names»;
 # ported from positron-remote src/host-image.ts, src/image-store.ts imageOnHost, loadedRecord, recordExistingImage,
-# src/validate.ts checkImage, src/oci.ts uploadedTag, src/agent.ts pinsOf, images, environment, imageId, untagStray).
+# src/validate.ts checkImage, src/oci.ts uploadedTag, src/agent.ts pinsOf, images, environment, imageId, untagStray,
+# trustedEnvironmentImage).
 #
 #   source "$FNKC_LIB/config.sh"; config_require ...   first: the CFG_* settings are read from there
 #   source "$FNKC_LIB/images.sh"                       sets FNKC_LOCK_DIR from lockDir unless it is set, sources
@@ -21,6 +22,9 @@
 #   images_pins_of                    stdin: one image inspect object; stdout: its pins in allowedImages, one a line
 #   images_list_json <user>           the `images` request's HostImage[]
 #   images_provenance_verified <image>   sets IMAGE_PROVENANCE_OK: the digest passed provenance verification here
+#   images_trusted_environment        the image ID to read a user's volumes with when the project has no container
+#                                     (trustedEnvironmentImage): the newest image with a pin in allowedImages that
+#                                     image_on_host finds ready, never one picked by its name alone; nothing if none
 #   images_environment <image> [running-id]
 #                                     the start's image (environment): sets ENV_ID and ENV_TRUSTED, see below
 #
@@ -494,4 +498,32 @@ images_environment() {
   _images_env_id "$image" warn "$running"
   [[ -z "$ENV_ID" && "$CFG_PULL_IMAGES" == true ]] || return 0
   with_lock image-store "$IMAGES_STORE_LOCK_TIMEOUT" -- _images_env_pull "$image"
+}
+
+images_trusted_environment() {
+  local imgs allowed pins pin out rc
+  local -a list=()
+  imgs="$(_images_all)"
+  allowed="$(_images_allowed_json)"
+  # Newest first; equal times keep Docker's order (the source's stable sort).
+  pins="$(jq -r --argjson allowed "$allowed" "$IMAGES_PINS_JQ"'
+    [.[] | objects | {c: (.Created // "" | strings), p: pins($allowed)} | select(.p | length > 0)]
+    | reverse | sort_by(.c) | reverse | .[].p[]' <<<"$imgs")"
+  [[ -z "$pins" ]] || mapfile -t list <<<"$pins"
+  for pin in "${list[@]}"; do
+    # imageOnHost(...).catch(() => undefined): a pin that cannot be checked is skipped. In a plain subshell with
+    # errexit on inside: as an `||` or `if` condition, errexit would be off in there.
+    set +e
+    out="$(
+      set -e
+      image_on_host "$pin" >/dev/null
+      printf '%s %s' "$IMAGE_STATE" "$IMAGE_ID"
+    )"
+    rc=$?
+    set -e
+    if ((rc == 0)) && [[ "$out" =~ ^ready\ (sha256:[0-9a-f]{64})$ ]]; then
+      printf '%s\n' "${BASH_REMATCH[1]}"
+      return 0
+    fi
+  done
 }

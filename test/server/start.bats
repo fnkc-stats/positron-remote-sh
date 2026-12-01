@@ -52,6 +52,8 @@ jq -cn --arg n "$4" '"'"'[{Name: $n, Labels: {"fnkcsh.managed": "1", "fnkcsh.use
   fake_reply -o "$CTR_ID" -- docker create
   fake_reply -- docker cp
   fake_reply -o '' -- docker ps
+  # The checkout reader's helper: no checkout yet (exit 44) unless a test sets one (checkout_as).
+  fake_reply -s 44 -- docker run
   fake_reply -o "$CTR_ID" -- docker start
   fake_reply -o "$HOST_KEY" -- docker exec -- "$CTR_ID" cat
   fake_reply -- docker exec -- "$CTR_ID" sh
@@ -176,8 +178,10 @@ setup_of_create() {
   assert_called docker cp - "$CTR_ID:/"
   assert_called docker start -- "$CTR_ID"
   assert_called docker exec -- "$CTR_ID" sh -c 'kill -0 "$(cat /run/fnkc-sshd.pid)" && /usr/sbin/sshd -t'
-  # Order: create, copy, admission (docker ps under the host lock), start.
-  [[ "$(sed -nE 's/^docker (create|cp|ps|start) .*/\1/p' "$FAKE_DIR/calls.log" | tr '\n' ' ')" == 'create cp ps start ' ]]
+  # Order: create, copy, admission (docker ps under the host lock), start; the checkout helper's leftover check
+  # (docker ps -a --format) comes before all of them.
+  [[ "$(grep -v '^docker ps -a --format' "$FAKE_DIR/calls.log" | sed -nE 's/^docker (create|cp|ps|start) .*/\1/p' |
+    tr '\n' ' ')" == 'create cp ps start ' ]]
   refute_docker_verb 'rm|pull|volume create|network create'
   [[ -f "$LOCKS/project-alice-proj.kernel" && -f "$LOCKS/host.kernel" ]]
   local line
@@ -211,7 +215,7 @@ setup_of_create() {
   start
   assert_status 0
   [[ "$(reply_field .result.created)" == false && "$(reply_field .result.hostKey)" == "\"$HOST_KEY\"" ]]
-  [[ "$(docker_verbs)" == 'container exec image info ' ]]
+  [[ "$(docker_verbs)" == 'container exec image info ps run volume ' ]]
 }
 
 # --- update pending ---------------------------------------------------------------------------------------------
@@ -486,7 +490,7 @@ if grep -q '^docker rm -f -- $NEW_ID\$' \"\$FAKE_DIR/calls.log\"; then cat \"\$F
   start
   assert_status 1
   [[ "$(reply_field '{code, imageMissing}')" == "{\"code\":\"image-missing\",\"imageMissing\":{\"image\":\"$IMAGE\",\"arch\":\"x64\"}}" ]]
-  refute_docker_verb 'create|cp|start|volume|network'
+  refute_docker_verb 'create|cp|start|volume create|network'
   [[ "$(journal_lines)" == *' result=error code=image-missing '* ]]
 }
 
@@ -579,7 +583,7 @@ start_proof() {
   [[ "$(reply_field .code)" == '"provenance-refused"' ]]
   [[ "$(reply_field .error)" == "\"image provenance verification failed for $IMAGE: Error: ?[31msigner mismatch?[0m (the server's trust root was last refreshed "* ]]
   [[ ! -e "$MARK" ]]
-  refute_docker_verb 'create|cp|start|volume|network'
+  refute_docker_verb 'create|cp|start|volume create|network'
   # a manifest that is not the pinned digest is refused before gh
   fresh
   start '.provenanceBundle = $ENV.P_BUNDLE | .provenanceSubject = "bm90IHRoZSBtYW5pZmVzdA=="'
@@ -587,7 +591,7 @@ start_proof() {
   [[ "$(reply_field .code)" == '"provenance-refused"' ]]
   [[ "$(reply_field .error)" == "\"the manifest sent for $IMAGE does not match its digest; refusing to start\"" ]]
   refute_called gh
-  refute_docker_verb 'create|cp|start|volume|network'
+  refute_docker_verb 'create|cp|start|volume create|network'
 }
 
 @test "start: with requireProvenance a missing or hostile proof is refused without a code and without gh" {
@@ -602,7 +606,7 @@ start_proof() {
     [[ "$(reply_field .code)" == null ]]
     [[ "$(reply_field .error)" == *"for $IMAGE; refusing to start (update FNKC Projects on your computer)\"" ]]
     refute_called gh
-    refute_docker_verb 'create|cp|start|volume|network'
+    refute_docker_verb 'create|cp|start|volume create|network'
   done
 }
 
@@ -765,6 +769,68 @@ start_proof() {
   start
   assert_status 1
   [[ "$(reply_field .error)" == "\"no SSH key for user 'alice' on this host\"" ]]
-  refute_docker_verb 'start|ps'
+  refute_docker_verb 'start|ps -aq'
   assert_called docker rm -f -- "$CTR_ID"
+}
+
+# --- the existing checkout (server/lib/checkout.sh) ----------------------------------------------------------------
+
+# checkout_as <repository> <revision> <image>: the checkout reader's helper prints that checkout.
+checkout_as() {
+  rm -rf -- "$FAKE_DIR/docker/run"
+  fake_reply -o "$(printf '%s\n%s\n{"image": "%s"}' "$1" "$2" "$3")" -- docker run
+}
+
+@test "start: the checkout's revision and pin take precedence over the request's" {
+  local rev2
+  rev2="$(printf '4%.0s' {1..40})"
+  image_on_host "$OLD_PIN" "$OLD_ID"
+  checkout_as "$REPOSITORY" "$rev2" "$OLD_PIN"
+  start
+  assert_status 0
+  [[ "$(reply_field '[.result.image, .result.revision]')" == "[\"$OLD_PIN\",\"$rev2\"]" ]]
+  local create
+  create="$(grep -E '^docker create ' "$FAKE_DIR/calls.log")"
+  [[ "$create" == *" --label fnkcsh.revision=$rev2 "* && "$create" == *" -- $OLD_ID" ]]
+  # Read with the request's resolved image ID, the volume read-only, in a helper without network.
+  local read
+  read="$(grep -E '^docker run ' "$FAKE_DIR/calls.log")"
+  [[ "$read" == *" --network none "* && "$read" == *" -v fnkcsh-alice-proj-project:/work:ro "* ]]
+  [[ "$read" == *" --entrypoint sh -- $ID -c "* ]]
+}
+
+@test "start: a positronImage whose pin the checkout does not share answers checkout-pins" {
+  image_on_host "$VARIANT" "$VID" amd64 "$(jq -cn --arg i "$IMAGE" '{"r-env.base": $i}')"
+  checkout_as "$REPOSITORY" "$REV" "$OLD_PIN"
+  start "$(printf '.positronImage = {image: "%s"}' "$VARIANT")"
+  assert_status 1
+  [[ "$(reply_field '[.code, .checkoutPins, .error]')" == "[\"checkout-pins\",\"$OLD_PIN\",\"the checkout on the host pins $OLD_PIN\"]" ]]
+  refute_docker_verb 'create|cp|start|volume create'
+}
+
+@test "start: a checkout of another repository, or one that cannot be read, fails before any create" {
+  checkout_as 'ssh://git@git.example.org/other/proj.git' "$REV" "$IMAGE"
+  start
+  assert_status 1
+  [[ "$(reply_field .error)" == '"the checkout of proj on this host belongs to another repository (ssh://git@git.example.org/other/proj.git)"' ]]
+  refute_docker_verb 'create|cp|start|volume create'
+  fresh
+  rm -rf -- "$FAKE_DIR/docker/run"
+  fake_reply -e $'fatal: bad object HEAD\ngit: broken' -s 1 -- docker run
+  start
+  assert_status 1
+  [[ "$(reply_field .error)" == '"cannot read existing checkout: git: broken"' ]]
+  refute_docker_verb 'create|cp|start|volume create'
+}
+
+@test "start: a running container whose new pin is not on the host has its checkout read with its own image" {
+  rm -f -- "$FAKE_DIR/objects/"*
+  image_on_host "$OLD_PIN" "$OLD_ID"
+  inspect_as "$(CTR_PIN="$OLD_PIN" ctr true 0000 "$OLD_ID")"
+  checkout_as "$REPOSITORY" "$REV" "$IMAGE"
+  start
+  assert_status 0
+  [[ "$(reply_field '[.result.image, .result.pinnedImage, .result.updatePending]')" == "[\"$OLD_PIN\",\"$IMAGE\",true]" ]]
+  [[ "$(grep -E '^docker run ' "$FAKE_DIR/calls.log")" == *" --entrypoint sh -- $OLD_ID -c "* ]]
+  refute_docker_verb 'create|cp|start|stop|rm|rename|pull'
 }

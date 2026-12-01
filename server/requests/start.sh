@@ -16,8 +16,13 @@
 #      discardReplacement: true (discard-replacement-v1), which removes it (never its volumes) and creates the
 #      container afresh; the recovery container then stays until a start succeeds;
 #   2. the image to run (the pinned image, or positronImage.image with its r-env.base label equal to the pin) is
-#      resolved by images_environment (images.sh): missing → code image-missing with {image, arch}; the host's and
-#      the image's architecture must agree and the image must serve the client's Positron build (check_positron);
+#      resolved by images_environment (images.sh): missing → code image-missing with {image, arch} (unless the
+#      container runs and the host has no such image at all: step 4); then the existing checkout is read with that
+#      image ID, or the running container's own (checkout.sh checkout_read): a checkout of another repository is
+#      refused, and its revision and pinned image take precedence over the request's (a positronImage request whose
+#      pin the checkout does not share → code checkout-pins with checkoutPins, so the client chooses for that pin);
+#      a changed pin is resolved again. The host's and the image's architecture must agree and the image must serve
+#      the client's Positron build (check_positron);
 #   3. the create arguments and their setup checksum (container.sh): an existing container whose setup or image ID
 #      differs is "changed";
 #   4. a running container is never replaced: unchanged, it is reconnected to as it is; changed, or without its
@@ -39,12 +44,12 @@
 # updatePending true. sshPort is 22: connect streams through `docker exec … sshd -i` and nothing is published
 # (docs/spec.md «connect»).
 #
-# Not here yet: reading the existing checkout (its revision and pinned image, code checkout-pins; R51) and the
-# extensions helper (R56). Until then the request's revision and image are used as they are.
+# Not here yet: the extensions helper (R56).
 # project-locks-v1: under the project lock; explicit-snapshot-v1: the container scripts (snapshot.R) copied on start.
-# resumable-init-v1 comes with the checkout reader (R51).
+# resumable-init-v1: a ready initialization (.fnkc-init/ready) counts as the checkout (step 2), so an interrupted
+# clone resumes with its own repository and revision (container/fnkc-projects.sh init).
 # image-provenance-v1: provenance_verify before any create or replacement (step 5).
-# fnkc-capabilities: explicit-snapshot-v1 project-locks-v1 discard-replacement-v1 image-provenance-v1
+# fnkc-capabilities: explicit-snapshot-v1 project-locks-v1 discard-replacement-v1 image-provenance-v1 resumable-init-v1
 source "$FNKC_LIB/request.sh"
 # shellcheck source=server/lib/config.sh
 source "$FNKC_LIB/config.sh"
@@ -62,6 +67,8 @@ source "$FNKC_LIB/images.sh"
 source "$FNKC_LIB/container.sh"
 # shellcheck source=server/lib/replace.sh
 source "$FNKC_LIB/replace.sh"
+# shellcheck source=server/lib/checkout.sh
+source "$FNKC_LIB/checkout.sh"
 
 # Readiness (agent.ts READY_CHECKS, readyPollMs, READY_LOG_LINES, READY_LOG_CHARS).
 readonly READY_CHECKS=30 READY_POLL_SECONDS=0.2 READY_LOG_LINES=20 READY_LOG_CHARS=4000
@@ -74,11 +81,16 @@ readonly ID_RE='[0-9a-f]{64}' IMAGE_ID_RE='sha256:[0-9a-f]{64}'
 
 # --- helpers ----------------------------------------------------------------------------------------------------
 
-# user_check <command...>: run a library check whose refusal (die) is meant for the user, and answer its message as
-# the request's error. In a background job, so errexit stays on inside the check (an `||` would turn it off).
+# user_check [-o <file>] <command...>: run a library check whose refusal (die) is meant for the user, and answer its
+# message as the request's error; its stdout goes to <file> (default: nowhere). In a background job, so errexit stays
+# on inside the check (an `||` would turn it off).
 user_check() {
-  local errf="$FNKC_REQ_DIR/start-check" rc=0 msg
-  "$@" 2>"$errf" >/dev/null &
+  local errf="$FNKC_REQ_DIR/start-check" rc=0 msg out=/dev/null
+  if [[ "${1-}" == -o ]]; then
+    out="$2"
+    shift 2
+  fi
+  "$@" 2>"$errf" >"$out" &
   wait "$!" || rc=$?
   ((rc != 0)) || return 0
   msg="$(tail -n 1 -- "$errf")"
@@ -339,12 +351,30 @@ recover
 container_host
 # Docker's immutable ID of the image to run, never a tag that could be moved (images.sh). With a variant the pinned
 # environment itself is not needed on this host.
-images_environment "$run" "$running_id"
-if [[ -z "$ENV_ID" ]]; then
-  # A running container is never replaced: without its image on this host at all, the update waits (not an upload).
-  if [[ "$running" == true && "$IMAGE_STATE" == absent ]]; then start_pending; fi
-  fail_image_missing "environment image $run ($HOST_ARCH) is not on this host yet" "$run" "$HOST_ARCH"
+# environment: images_environment, then image-missing unless a running container waits for an image this host does
+# not have at all (it is never replaced: the update waits, not an upload).
+environment() {
+  images_environment "$run" "$running_id"
+  [[ -n "$ENV_ID" || ("$running" == true && "$IMAGE_STATE" == absent) ]] ||
+    fail_image_missing "environment image $run ($HOST_ARCH) is not on this host yet" "$run" "$HOST_ARCH"
+}
+environment
+# The existing checkout (also a ready initialization) takes precedence over the request: read with the image just
+# resolved, else the running container's own image ID, which adds no code the project did not already run.
+checkout_file="$FNKC_REQ_DIR/checkout"
+user_check -o "$checkout_file" checkout_read "$FNKC_USER" "$project" "${ENV_ID:-$running_id}" "$FNKC_REQ_DIR" \
+  "$repository"
+if [[ -s "$checkout_file" ]]; then
+  revision="$(jq -r '.revision' <"$checkout_file")"
+  pinned="$(jq -r '.image' <"$checkout_file")"
+  # The client chose the Positron image for the environment it read; the checkout pins another one: choose for that.
+  [[ -z "$variant" || "$pinned" == "$image" ]] || fail_checkout_pins "the checkout on the host pins $pinned" "$pinned"
+  if [[ "$pinned" != "$image" ]]; then
+    image="$pinned" run="$pinned"
+    environment
+  fi
 fi
+[[ -n "$ENV_ID" ]] || start_pending
 
 docker_capture -- image inspect -- "$ENV_ID"
 ((DOCKER_STATUS == 0)) || die "cannot inspect image: $(_docker_why)"
