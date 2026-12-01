@@ -134,16 +134,20 @@ $(line_of alice ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOfakeKeyForTestsOnly)"
   assert_output_contains 'invalid account name'
 }
 
-@test "remove-user without --lose-work refuses until the work check exists, and changes nothing" {
+@test "remove-user without --lose-work checks for projects first (test/server/offboard.bats); none: it revokes" {
   admin add-user alice "$KEY"
   : >"$FAKE_DIR/journal"
-  run admin remove-user alice
-  assert_status 1
-  assert_output_contains 'not revoked'
-  [ -f "$KEYS/alice.pub" ] && grep -q 'fnkc-ctl-sh:alice$' "$AUTH"
+  fake_reply -o '' -- docker ps
+  fake_reply -o '' -- docker volume ls -q
+  run --separate-stderr admin remove-user alice
+  assert_status 0
+  [ "$output" = 'alice revoked; containers stopped, volumes kept for you to decide' ]
+  [ -z "$stderr" ]
+  [ ! -e "$KEYS/alice.pub" ] && [ ! -s "$AUTH" ]
+  assert_called docker ps -a --format '{{.Names}}'
+  assert_called docker volume ls -q
   run cat "$FAKE_DIR/journal"
-  [[ "$output" == "fnkc-ctl-sh user.warning user=alice command=admin-remove-user key=$FP "*"result=error error=\"not revoked:"* ]]
-  refute_called docker
+  [[ "$output" == "fnkc-ctl-sh user.info user=alice command=admin-remove-user key=$FP ms="*" result=ok"* ]]
 }
 
 @test "remove-user --lose-work revokes, then stops only the user's own running projects" {
