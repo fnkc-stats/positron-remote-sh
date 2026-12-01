@@ -27,13 +27,16 @@ fail() {
 # check_env: refuse values that could add lines to the files they are written to
 check_env() {
   local LC_ALL=C # ASCII ranges only
-  # The same patterns as the gateway's (server/lib/grammar.sh sshkey, server/lib/config.sh cranMirror)
+  # The same patterns and length caps as the gateway's (server/lib/grammar.sh sshkey and image, server/lib/config.sh
+  # cranMirror). FNKC_IMAGE_DIGEST is the pin fnkc-ctl runs, repository@sha256:<hex>, not the bare digest.
   local key='^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com) [A-Za-z0-9+/]+={0,3}( [^[:cntrl:]]*)?$'
+  local image='^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$'
   local mirror='^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~-]+)*/$'
   [[ -z "${SSH_PUBLIC_KEY:-}" || (${#SSH_PUBLIC_KEY} -le 16384 && "$SSH_PUBLIC_KEY" =~ $key) ]] ||
     fail 'invalid SSH_PUBLIC_KEY'
   [[ -z "${FNKC_PROJECT:-}" || "$FNKC_PROJECT" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$ ]] || fail 'invalid FNKC_PROJECT'
-  [[ -z "${FNKC_IMAGE_DIGEST:-}" || "$FNKC_IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || fail 'invalid FNKC_IMAGE_DIGEST'
+  [[ -z "${FNKC_IMAGE_DIGEST:-}" || (${#FNKC_IMAGE_DIGEST} -le 1024 && "$FNKC_IMAGE_DIGEST" =~ $image) ]] ||
+    fail 'invalid FNKC_IMAGE_DIGEST'
   [[ -z "${FNKC_CRAN_MIRROR:-}" || (${#FNKC_CRAN_MIRROR} -le 2048 && "$FNKC_CRAN_MIRROR" =~ $mirror) ]] ||
     fail 'invalid FNKC_CRAN_MIRROR'
 }
