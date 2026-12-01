@@ -10,7 +10,7 @@
 #   replace_rename <user> <project> <id> <name>
 #                                          docker rename of the container ID to one of the project's container names
 #   replace_restore <user> <project> <id>  for cleanup: the set-aside container <id> goes back under the project's
-#                                          name if that name is free; never dies, only logs what it could not do
+#                                          name if that name is free; never dies, only warns about what it could not do
 #   replace_remove_predecessor <user> <project> <id>
 #                                          remove the stopped container a ready replacement took over from; a failure
 #                                          only warns (the next start removes it), never touches the replacement
@@ -54,16 +54,16 @@ replace_restore() {
   recovery="$(recovery_container "$user" "$project")" || return 0
   docker_capture -- container inspect -- "$name"
   if ((DOCKER_STATUS == 0)); then
-    log warning "the previous container stays as $recovery: $name is taken; the next start recovers it"
+    warn "the previous container stays as $recovery: $name is taken; the next start recovers it" || true
     return 0
   fi
   if ! _docker_only_missing; then
-    log warning "could not check $name ($(_docker_why)); the previous container stays as $recovery"
+    warn "could not check $name ($(_docker_why)); the previous container stays as $recovery" || true
     return 0
   fi
   docker_capture -- rename -- "$id" "$name"
   ((DOCKER_STATUS == 0)) ||
-    log warning "could not rename $recovery back to $name ($(_docker_why)); the next start recovers it"
+    warn "could not rename $recovery back to $name ($(_docker_why)); the next start recovers it" || true
   return 0
 }
 

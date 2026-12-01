@@ -310,7 +310,8 @@ replacing() {
   assert_status 1
   [[ "$(reply_field .code)" == '"replacement-not-ready"' ]]
   refute grep -qF "docker rename -- $CTR_ID $NAME" "$FAKE_DIR/calls.log"
-  [[ "$stderr" == *"the previous container stays as $RECOVERY"* ]]
+  [[ "$stderr" == *"Warning: the previous container stays as $RECOVERY: $NAME is taken"* ]]
+  [[ "$(journal_lines)" == *"warnings=\"the previous container stays as $RECOVERY"* ]]
 }
 
 @test "start: failures in setting aside surface and nothing is created; provenance comes before it" {
