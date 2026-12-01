@@ -1,0 +1,476 @@
+#!/usr/bin/env bash
+# fnkc: the terminal companion of the FNKC Projects SH extension (plan Decision 6). It talks to each team server's
+# gateway over plain ssh (`fnkc-ctl agent <request>`, docs/spec.md «Requests») and reads the hosts from the same
+# config.json the extension reads: $FNKC_CTL_SH_CONFIG, or ~/.config/fnkc-ctl-sh/config.json (--config <file> wins).
+#
+#   fnkc list [--host <name>]            projects on every configured host (or one)
+#   fnkc stop <project> [--host <name>]  stop it on every host (or one); exit 1 if a host could not be checked
+#   fnkc doctor                          check this computer's setup and each host
+#   fnkc --help | --version
+#
+# Runs under macOS's bash 3.2, Linux bash and Git Bash on Windows (Decision 1): no bash 4 features (associative
+# arrays, mapfile, namerefs); empty arrays are expanded as ${a[@]+"${a[@]}"}. Needs ssh and jq.
+#
+# Everything a host sends back is untrusted: replies are parsed only with jq, and every string shown is stripped of
+# control characters first. Host addresses from config.json are validated by anchored regexes and passed after "--".
+set -euo pipefail
+if shopt -q inherit_errexit 2>/dev/null; then shopt -s inherit_errexit; fi
+
+FNKC_VERSION="dev" # stamped by the release (R28)
+PROTOCOL=1
+REQUIRED_CAPABILITIES='["content-removal-v1","explicit-snapshot-v1","project-locks-v1","resumable-init-v1","image-provenance-v1","long-running-v1"]'
+
+HOST_NAME_RE='^[A-Za-z0-9][A-Za-z0-9_-]*$'
+# user@host[:port], optionally as ssh://…/ like the extension (parseSshTarget), but the user part must not start
+# with "-", ".", or "_" so that it can never be read as an ssh option
+SSH_TARGET_RE='^(ssh://)?(([A-Za-z0-9][A-Za-z0-9._-]*)@)?([A-Za-z0-9][A-Za-z0-9.-]*)(:([0-9]{1,5}))?/?$'
+PROJECT_RE='^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$'
+GET_CONFIG='Get config.json from your administrator and choose FNKC Projects SH: Import Configuration… in Positron'
+
+die() {
+  printf 'fnkc: %s\n' "$*" >&2
+  exit 1
+}
+usage_error() {
+  printf 'fnkc: %s\n' "$*" >&2
+  printf "Run 'fnkc --help' for usage.\n" >&2
+  exit 2
+}
+# clean <text>: one line without control characters, safe to print (host replies are untrusted)
+clean() {
+  local v="${1//[[:cntrl:]]/?}"
+  printf '%s' "$v"
+}
+# jqr <args…>: jq without the \r that jq.exe adds on Windows
+jqr() { jq "$@" | tr -d '\r'; }
+
+usage() {
+  cat <<'EOF'
+Usage: fnkc [--config <file>] <command>
+
+  list [--host <name>]            projects on every configured host, or on one
+  stop <project> [--host <name>]  stop a project on every host, or on one
+  doctor                          check this computer's setup and each host
+
+The hosts come from the extension's config.json: --config <file>, $FNKC_CTL_SH_CONFIG,
+or ~/.config/fnkc-ctl-sh/config.json.
+EOF
+}
+
+# --- Paths (Git Bash on Windows: Decision 1) ---------------------------------------------------------------------
+
+WINDOWS=0
+case "$(uname -s 2>/dev/null || true)" in MINGW* | MSYS* | CYGWIN*) WINDOWS=1 ;; esac
+
+# The extension's home folder: on Windows Node's homedir() is %USERPROFILE%, which Git Bash's $HOME may not be
+home_dir() {
+  if [ "$WINDOWS" = 1 ] && [ -n "${USERPROFILE:-}" ]; then
+    unix_path "$USERPROFILE"
+  else
+    printf '%s' "${HOME:?HOME is not set}"
+  fi
+}
+
+# unix_path <path>: under Git Bash, C:\Users\x or C:/Users/x as /c/Users/x; elsewhere unchanged
+unix_path() {
+  local p="$1"
+  if [ "$WINDOWS" = 1 ]; then
+    p="${p//\\//}"
+    if [[ "$p" =~ ^[A-Za-z]:/ ]]; then
+      p="$(cygpath -u -- "$p")" || die "cannot convert the Windows path $(clean "$1")"
+    fi
+  fi
+  printf '%s' "$p"
+}
+
+# local_path <path>: ~ expanded (as the extension's expandHome), then unix_path
+local_path() {
+  local p="$1" home
+  # shellcheck disable=SC2088 # a literal ~ from config.json, expanded here
+  case "$p" in
+    "~" | "~/"* | "~\\"*)
+      home="$(home_dir)"
+      p="$home${p:1}"
+      ;;
+  esac
+  unix_path "$p"
+}
+
+# --- Configuration ---------------------------------------------------------------------------------------------
+
+CONFIG_FILE=""   # --config
+CONFIG_PATH=""   # the file in use
+CONFIG_PRESENT=0 # 1 when it exists
+HOST_NAMES=()    # parallel arrays, one entry per configured host
+HOST_DEST=()     # [user@]host, validated; "" for a host without ssh (Docker on this computer, not supported)
+HOST_PORT=()     # "" or 1-65535
+SSH_KEY=""       # -i for ssh, when sshKey is set and the file exists
+
+config_path() {
+  if [ -n "$CONFIG_FILE" ]; then
+    local_path "$CONFIG_FILE"
+  elif [ -n "${FNKC_CTL_SH_CONFIG:-}" ]; then
+    local_path "$FNKC_CTL_SH_CONFIG"
+  else
+    printf '%s/.config/fnkc-ctl-sh/config.json' "$(home_dir)"
+  fi
+}
+
+need_jq() {
+  command -v jq >/dev/null 2>&1 || die "jq is not installed; run 'fnkc doctor' to see how to get it"
+}
+
+# load_config: fills the arrays above; dies on a broken file. A missing file is not an error here (CONFIG_PRESENT=0),
+# unless it was named with --config or $FNKC_CTL_SH_CONFIG (as the extension's readClientConfigFile).
+load_config() {
+  local rows err name ssh line key
+  CONFIG_PATH="$(config_path)"
+  if [ ! -e "$CONFIG_PATH" ]; then
+    if [ -n "$CONFIG_FILE" ] || [ -n "${FNKC_CTL_SH_CONFIG:-}" ]; then die "config file $(clean "$CONFIG_PATH") does not exist"; fi
+    return 0
+  fi
+  [ -f "$CONFIG_PATH" ] && [ -r "$CONFIG_PATH" ] || die "cannot read the config file $(clean "$CONFIG_PATH")"
+  CONFIG_PRESENT=1
+  err="$(mktemp)"
+  # One row per host: name TAB ssh (empty when the host has none). Types are checked here, values below.
+  # shellcheck disable=SC2016 # a jq program, not shell
+  if ! rows="$(jqr -r '
+      if type != "object" then error("config.json must hold a JSON object") else . end
+      | if has("hosts") | not then empty
+        elif (.hosts | type) != "array" or (.hosts | length) == 0 then error("\"hosts\" must be a non-empty list")
+        else .hosts[]
+          | if type != "object" or (.name | type) != "string" or ((.ssh // "") | type) != "string"
+            then error("each host needs a \"name\" and an optional \"ssh\" string") else . end
+          | [.name, (.ssh // "")] | @tsv
+        end' <"$CONFIG_PATH" 2>"$err")"; then
+    line="$(tail -n 1 -- "$err" | tr -d '\r')"
+    rm -f -- "$err"
+    die "config: $(clean "$CONFIG_PATH"): $(clean "${line#jq: error (at <stdin>:*): }")"
+  fi
+  rm -f -- "$err"
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    name="${line%%$'\t'*}"
+    ssh="${line#*$'\t'}"
+    [[ "$name" =~ $HOST_NAME_RE ]] || die "config: invalid host name $(clean "$name")"
+    if [ ${#HOST_NAMES[@]} -gt 0 ]; then
+      for key in "${HOST_NAMES[@]}"; do [ "$key" != "$name" ] || die "config: host names must be unique ($name)"; done
+    fi
+    HOST_NAMES+=("$name")
+    if [ -z "$ssh" ]; then
+      HOST_DEST+=("")
+      HOST_PORT+=("")
+      continue
+    fi
+    [[ "$ssh" =~ $SSH_TARGET_RE ]] || die "config: invalid SSH address of host $name: $(clean "$ssh")"
+    HOST_DEST+=("${BASH_REMATCH[2]}${BASH_REMATCH[4]}")
+    local port="${BASH_REMATCH[6]}"
+    if [ -n "$port" ] && { [ "$((10#$port))" -lt 1 ] || [ "$((10#$port))" -gt 65535 ]; }; then
+      die "config: invalid SSH port of host $name: $port"
+    fi
+    HOST_PORT+=("${port:+$((10#$port))}")
+  done <<<"$rows"
+
+  # sshKey: the extension's key for containers; ssh tries its default keys anyway, so it is passed only when set
+  if ! key="$(jqr -r 'if (.sshKey | type) == "string" then .sshKey else "" end' <"$CONFIG_PATH")"; then
+    die "config: $(clean "$CONFIG_PATH"): cannot read sshKey"
+  fi
+  case "$key" in *$'\n'* | -*) die "config: invalid sshKey $(clean "$key")" ;; esac
+  if [ -n "$key" ]; then
+    key="$(local_path "$key")"
+    [ ! -f "$key" ] || SSH_KEY="$key"
+  fi
+}
+
+# require_hosts [name]: SELECTED gets the indexes of the hosts to work on (all, or the one named)
+SELECTED=()
+require_hosts() {
+  local want="$1" i
+  [ ${#HOST_NAMES[@]} -gt 0 ] || die "not set up yet: no hosts in $(clean "$CONFIG_PATH"). $GET_CONFIG"
+  SELECTED=()
+  for i in "${!HOST_NAMES[@]}"; do
+    if [ -z "$want" ] || [ "${HOST_NAMES[i]}" = "$want" ]; then SELECTED+=("$i"); fi
+  done
+  [ ${#SELECTED[@]} -gt 0 ] || die "no host named $(clean "$want") in $(clean "$CONFIG_PATH")"
+}
+
+# --- Gateway ---------------------------------------------------------------------------------------------------
+
+TMPD=""
+cleanup() { [ -z "$TMPD" ] || rm -rf -- "$TMPD"; }
+trap cleanup EXIT
+
+G_RESULT="" # the reply's result (compact JSON) after gateway returned 0
+G_ERROR=""  # the message after it returned 1 (cleaned)
+G_CODE=""   # the reply's error code, if any
+G_STDERR="" # what ssh and the gateway wrote to stderr
+
+# gateway <host index> <request words…>: one request over ssh, as the extension's SshTransport sends it
+gateway() {
+  local i="$1" out rc=0 last why
+  shift
+  G_RESULT="" G_ERROR="" G_CODE="" G_STDERR=""
+  if [ -z "${HOST_DEST[i]}" ]; then
+    G_ERROR="'${HOST_NAMES[i]}' is Docker on this computer, which this version does not support: give the host an ssh address (user@host) in the settings"
+    return 1
+  fi
+  [ -n "$TMPD" ] || TMPD="$(mktemp -d)"
+  local args=(-o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes
+    -o ServerAliveInterval=30 -o ServerAliveCountMax=4)
+  [ -z "${HOST_PORT[i]}" ] || args+=(-p "${HOST_PORT[i]}")
+  [ -z "$SSH_KEY" ] || args+=(-i "$SSH_KEY")
+  out="$(ssh "${args[@]}" -- "${HOST_DEST[i]}" fnkc-ctl agent "$@" </dev/null 2>"$TMPD/stderr")" || rc=$?
+  G_STDERR="$(tr -d '\r' <"$TMPD/stderr")"
+  out="$(printf '%s' "$out" | tr -d '\r')"
+  last="${out##*$'\n'}"
+  if [ -z "$last" ] || ! printf '%s\n' "$last" | jq -e 'type == "object" and (.ok | type) == "boolean"' >/dev/null 2>&1; then
+    # No reply line: ssh's or the gateway's last message that is not progress
+    why="$(printf '%s\n' "$G_STDERR" | grep -v -E '^(==>|Warning:)' | grep -v '^[[:space:]]*$' | tail -n 1 || true)"
+    G_ERROR="$(clean "${why:-no answer from fnkc-ctl (exit code $rc)}")"
+    return 1
+  fi
+  if [ "$(printf '%s\n' "$last" | jqr -r '.ok')" = true ]; then
+    G_RESULT="$(printf '%s\n' "$last" | jqr -c '.result')"
+    return 0
+  fi
+  G_ERROR="$(clean "$(printf '%s\n' "$last" | jqr -r '.error // "error" | tostring')")"
+  G_CODE="$(clean "$(printf '%s\n' "$last" | jqr -r '.code // "" | tostring')")"
+  return 1
+}
+
+# ping_host <i>: ping and the protocol check (requireCompatible in the extension); G_RESULT is the PingResult
+ping_host() {
+  local i="$1" ok
+  gateway "$i" ping || return 1
+  ok="$(printf '%s\n' "$G_RESULT" | jqr -r --argjson p "$PROTOCOL" --argjson caps "$REQUIRED_CAPABILITIES" '
+    (.protocol | type) == "number" and (.minProtocol // .protocol) <= $p and $p <= .protocol
+    and ((.capabilities // []) as $have | all($caps[]; . as $c | $have | any(. == $c)))')" || ok=false
+  if [ "$ok" != true ]; then
+    G_ERROR="host runs fnkc-ctl $(clean "$(printf '%s\n' "$G_RESULT" | jqr -r '.version // "?" | tostring')") with incompatible protocol/capabilities; upgrade the server before using this client (fnkc $FNKC_VERSION)"
+    G_CODE=incompatible
+    return 1
+  fi
+}
+
+# --- Commands --------------------------------------------------------------------------------------------------
+
+cmd_list() {
+  local failed=0 i rows host project state memory stops shown=0
+  printf '%-14s %-28s %-14s %-18s %s\n' HOST PROJECT STATE MEMORY 'STOPS AT'
+  for i in "${SELECTED[@]}"; do
+    host="${HOST_NAMES[i]}"
+    if ! gateway "$i" list; then
+      printf 'fnkc: %s: could not list: %s\n' "$host" "$G_ERROR" >&2
+      failed=1
+      continue
+    fi
+    # One row per container; "-" for empty fields (a tab-separated read would merge them)
+    if ! rows="$(printf '%s\n' "$G_RESULT" | jqr -r '
+        if type != "array" then error("not a list") else .[] end
+        | [(.project // "?"), (if .running == true then "running" else (.state // "?") end), (.memory // "-"),
+           (.stopsAt // "-")] | map(tostring | if . == "" then "-" else . end) | @tsv' 2>/dev/null)"; then
+      printf 'fnkc: %s: could not list: the host sent an unexpected answer\n' "$host" >&2
+      failed=1
+      continue
+    fi
+    while IFS=$'\t' read -r project state memory stops; do
+      [ -n "$project" ] || continue
+      printf '%-14s %-28s %-14s %-18s %s\n' "$host" "$(clean "$project")" "$(clean "$state")" "$(clean "$memory")" "$(clean "$stops")"
+      shown=$((shown + 1))
+    done <<<"$rows"
+  done
+  [ "$shown" -gt 0 ] || [ "$failed" = 1 ] || echo "(no projects)"
+  return "$failed"
+}
+
+cmd_stop() {
+  local project="$1" failed=0 i host outcome
+  case "$project" in *$'\n'* | *$'\r'*) usage_error "invalid project name" ;; esac
+  [[ "$project" =~ $PROJECT_RE ]] || usage_error "invalid project name: $(clean "$project")"
+  for i in "${SELECTED[@]}"; do
+    host="${HOST_NAMES[i]}"
+    if ! ping_host "$i" || ! gateway "$i" stop "$project"; then
+      printf '%s: could not check: %s\n' "$host" "$G_ERROR"
+      failed=1
+      continue
+    fi
+    # StopResult: outcome, or (an older host) stopped (stopOutcome in the extension)
+    outcome="$(printf '%s\n' "$G_RESULT" | jqr -r '
+      if (.outcome | type) == "string" then .outcome elif .stopped == true then "stopped" else "absent" end')" || outcome="?"
+    case "$outcome" in
+      stopped) printf '%s: stopped\n' "$host" ;;
+      already-stopped) printf '%s: already stopped\n' "$host" ;;
+      absent) printf '%s: no container\n' "$host" ;;
+      other-repository) printf '%s: the container belongs to another repository, left running\n' "$host" ;;
+      *)
+        printf '%s: could not check: unexpected answer %s\n' "$host" "$(clean "$outcome")"
+        failed=1
+        ;;
+    esac
+  done
+  return "$failed"
+}
+
+# doctor: one line per check, "ok", "FAIL" (and exit 1) or "note"; a fix line under each failure
+DOCTOR_FAILED=0
+check() { # check ok|FAIL|note <name> <detail> [fix]
+  printf '  %-5s %s: %s\n' "$1" "$2" "$3"
+  [ -z "${4:-}" ] || printf '        -> %s\n' "$4"
+  [ "$1" != FAIL ] || DOCTOR_FAILED=1
+}
+
+install_hint() { # install_hint <package>: how to get it on this system
+  if [ "$WINDOWS" = 1 ]; then
+    printf 'winget install %s (then open a new Git Bash window)' "$2"
+  elif [ "$(uname -s 2>/dev/null || true)" = Darwin ]; then
+    printf 'brew install %s' "$1"
+  else
+    printf 'sudo apt-get install %s (or your system'"'"'s package manager)' "$1"
+  fi
+}
+
+doctor_host() {
+  local i="$1" name text target
+  name="${HOST_NAMES[i]}"
+  if [ -z "${HOST_DEST[i]}" ]; then
+    check FAIL "host $name" "no ssh address: Docker on this computer is not supported" "Give the host an ssh address (user@host) in config.json"
+    return 0
+  fi
+  target="${HOST_DEST[i]}${HOST_PORT[i]:+:${HOST_PORT[i]}}"
+  if ping_host "$i"; then
+    check ok "host $name" "fnkc-ctl $(clean "$(printf '%s\n' "$G_RESULT" | jqr -r '"\(.version // "?") as \(.user // "?")"')") at $target"
+    return 0
+  fi
+  text="$G_STDERR $G_ERROR"
+  if [ "$G_CODE" = incompatible ]; then
+    check FAIL "host $name" "$G_ERROR" "Ask the admin to upgrade the server"
+  elif [[ "$text" == *"REMOTE HOST IDENTIFICATION HAS CHANGED"* ]]; then
+    check FAIL "host $name" "$target has a different host key than this computer remembers" \
+      "Ask the admin whether its key changed (otherwise someone may be in between); only then remove the old key with ssh-keygen -R"
+  elif [[ "$text" == *"Host key verification failed"* || "$text" == *"host key is known"* ]]; then
+    check FAIL "host $name" "this computer does not know the host key of $target yet" \
+      "Connect once: ssh ${HOST_PORT[i]:+-p ${HOST_PORT[i]} }${HOST_DEST[i]} ping, compare the fingerprint with the one from the admin, then answer yes"
+  elif [[ "$text" == *"Permission denied"* ]]; then
+    check FAIL "host $name" "your key is not accepted by $target" "Send your public key (.pub) to the admin"
+  else
+    check FAIL "host $name" "$G_ERROR" "Check the network (VPN?) and the address in config.json"
+  fi
+}
+
+cmd_doctor() {
+  local v key k
+  echo "fnkc $FNKC_VERSION"
+  if command -v ssh >/dev/null 2>&1; then
+    v="$(ssh -V 2>&1 </dev/null | head -n 1 || true)"
+    check ok ssh "$(clean "${v:-installed}")"
+  else
+    check FAIL ssh "the ssh command was not found" "$(install_hint openssh Git.Git)"
+  fi
+  if command -v git >/dev/null 2>&1; then
+    check ok git "$(clean "$(git --version 2>/dev/null | head -n 1 || true)")"
+  else
+    check FAIL git "the git command was not found" "$(install_hint git Git.Git)"
+  fi
+  if command -v gpg >/dev/null 2>&1; then
+    check ok GnuPG "$(clean "$(gpg --version 2>/dev/null | head -n 1 || true)")"
+  else
+    check note GnuPG "gpg was not found (needed only to decrypt git-crypt project data)" "$(install_hint gnupg GnuPG.Gpg4win)"
+  fi
+  if ! command -v jq >/dev/null 2>&1; then
+    check FAIL jq "the jq command was not found (fnkc reads config.json and the hosts' answers with it)" "$(install_hint jq jqlang.jq)"
+    return 1
+  fi
+  check ok jq "$(clean "$(jq --version 2>/dev/null | tr -d '\r' || true)")"
+
+  # A broken config.json is a failed check, not the end of the report
+  local why
+  if ! why="$( (load_config) 2>&1 >/dev/null)"; then
+    check FAIL Configuration "${why#fnkc: }" "$GET_CONFIG"
+    return 1
+  fi
+  load_config
+  if [ "$CONFIG_PRESENT" = 0 ] || [ ${#HOST_NAMES[@]} -eq 0 ]; then
+    check FAIL Configuration "no hosts in $(clean "$CONFIG_PATH")" "$GET_CONFIG (or put it in ~/.config/fnkc-ctl-sh/config.json)"
+  else
+    check ok Configuration "${#HOST_NAMES[@]} host(s) in $(clean "$CONFIG_PATH"); Positron's own FNKC Projects SH settings are not read here"
+  fi
+
+  key="$SSH_KEY"
+  if [ -z "$key" ]; then
+    for k in id_ed25519 id_ecdsa id_rsa; do
+      if [ -f "$(home_dir)/.ssh/$k.pub" ]; then
+        key="$(home_dir)/.ssh/$k"
+        break
+      fi
+    done
+  fi
+  if [ -n "$key" ]; then
+    check ok "SSH key" "$(clean "$key")"
+  else
+    check FAIL "SSH key" "no SSH key in ~/.ssh (id_ed25519, id_ecdsa or id_rsa)" "Create one: ssh-keygen -t ed25519, then send the .pub file to the admin"
+  fi
+
+  if [ ${#HOST_NAMES[@]} -gt 0 ]; then
+    local i
+    for i in "${!HOST_NAMES[@]}"; do doctor_host "$i"; done
+  fi
+  [ "$DOCTOR_FAILED" = 0 ]
+}
+
+# --- Main ------------------------------------------------------------------------------------------------------
+
+main() {
+  local command="" host="" args=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -h | --help)
+        usage
+        return 0
+        ;;
+      --version)
+        echo "fnkc $FNKC_VERSION"
+        return 0
+        ;;
+      --config | --host)
+        [ $# -ge 2 ] && [ -n "$2" ] || usage_error "$1 needs a value"
+        if [ "$1" = --config ]; then CONFIG_FILE="$2"; else host="$2"; fi
+        shift 2
+        ;;
+      --config=* | --host=*) usage_error "write $(clean "${1%%=*}") <value>, without =" ;;
+      -*) usage_error "unknown option $(clean "$1")" ;;
+      *)
+        if [ -z "$command" ]; then command="$1"; else args+=("$1"); fi
+        shift
+        ;;
+    esac
+  done
+  if [ -n "$host" ] && ! [[ "$host" =~ $HOST_NAME_RE ]]; then usage_error "invalid host name $(clean "$host")"; fi
+
+  case "$command" in
+    list)
+      [ ${#args[@]} -eq 0 ] || usage_error "list takes no arguments"
+      need_jq
+      load_config
+      require_hosts "$host"
+      cmd_list
+      ;;
+    stop)
+      [ ${#args[@]} -eq 1 ] || usage_error "usage: fnkc stop <project> [--host <name>]"
+      need_jq
+      load_config
+      require_hosts "$host"
+      cmd_stop "${args[0]}"
+      ;;
+    doctor)
+      [ ${#args[@]} -eq 0 ] && [ -z "$host" ] || usage_error "doctor takes no arguments"
+      cmd_doctor
+      ;;
+    "")
+      usage >&2
+      return 2
+      ;;
+    *) usage_error "unknown command $(clean "$command")" ;;
+  esac
+}
+
+main "$@"

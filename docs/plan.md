@@ -35,7 +35,8 @@ Everything there that is not explicitly dropped below must keep working the same
 
 Server needs: bash ≥ 5, Docker, OpenSSH, util-linux (`flock`, `setpriv` for admin commands writing as the gateway account), coreutils, GNU tar, `jq`, `git` (removal preview reads
 volumes inside a helper container, so git on the host is optional). Client needs: bash, OpenSSH, git, GnuPG (for
-git-crypt projects), Positron.
+git-crypt projects), Positron; for the terminal `fnkc` also `jq` (in macOS 15 and later; `winget install jqlang.jq`
+on Windows; checked by `fnkc doctor`). `fnkc` runs under macOS's bash 3.2 as well.
 
 ## Decisions (user, 2026-11-24)
 
