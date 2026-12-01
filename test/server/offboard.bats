@@ -140,7 +140,12 @@ key_gone() { [ ! -e "$BATS_TEST_TMPDIR/keys/alice.pub" ] && ! grep -q 'fnkc-ctl-
   volume fnkcsh-alicex-a-project a
   SUDO_USER=admin1 run --separate-stderr admin remove-user alice
   assert_status 0
-  [ "$output" = 'alice revoked; containers stopped, volumes kept for you to decide' ]
+  # Then what is left of alice, as admin projects shows it.
+  [ "$output" = "alice revoked; containers stopped, volumes kept for you to decide
+  a: unknown; volumes fnkcsh-alice-a-project
+  b.x: unknown; volumes fnkcsh-alice-b.x-project
+  bob-like: unknown; volumes fnkcsh-alice-bob-like-project
+See what deleting one would lose: fnkc-ctl admin remove-project alice <project>" ]
   key_gone
   [ "$(sort "$FAKE_DIR/locks.log")" = $'locked a\nlocked b.x\nlocked bob-like' ]
   no_call stop
@@ -198,7 +203,7 @@ Details: fnkc-ctl admin remove-project alice <project>" ]
   : >"$FAKE_DIR/open.b"
   run --separate-stderr admin remove-user alice
   assert_status 0
-  [ "$output" = $'stopped: b\nalice revoked; containers stopped, volumes kept for you to decide' ]
+  [ "$(head -n 2 <<<"$output")" = $'stopped: b\nalice revoked; containers stopped, volumes kept for you to decide' ]
   [[ "$stderr" == *"warning: opened after the check: b; see what is not on Gitea: fnkc-ctl admin remove-project alice <project>"* ]]
   key_gone
   [ "$(sort "$FAKE_DIR/locks.log")" = $'locked a\nlocked b' ]
@@ -251,7 +256,7 @@ Details: fnkc-ctl admin remove-project alice <project>" ]
   project a true
   run --separate-stderr admin remove-user alice
   assert_status 0
-  [ "$output" = $'stopped: a\nalice revoked; containers stopped, volumes kept for you to decide' ]
+  [ "$(head -n 2 <<<"$output")" = $'stopped: a\nalice revoked; containers stopped, volumes kept for you to decide' ]
   [[ "$stderr" != *'opened after the check'* ]]
   no_call run
 }

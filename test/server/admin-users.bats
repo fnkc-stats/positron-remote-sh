@@ -207,9 +207,9 @@ $(line_of alice ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOfakeKeyForTestsOnly)"
 }
 
 @test "fnkc-ctl admin: missing command files, unknown words and root are clear errors" {
-  run "$REPO_ROOT/server/fnkc-ctl" admin status
+  run "$REPO_ROOT/server/fnkc-ctl" admin nosuch
   assert_status 1
-  assert_output_contains 'admin status: no such command in this release'
+  assert_output_contains 'admin nosuch: no such command in this release'
   run "$REPO_ROOT/server/fnkc-ctl" admin '../serve'
   assert_status 1
   assert_output_contains 'usage: fnkc-ctl admin <command>'

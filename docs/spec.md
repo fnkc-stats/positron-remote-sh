@@ -289,8 +289,8 @@ clear error.
 | `add-user <name> <key file \| "key">` | writes `<keysDir>/<name>.pub` and the `authorized_keys` line, atomically (temp file, owner `fnkcsh`, mode 600), under lock `host`; replaces an existing line of that user | `admin.ts` `addUser` | R18 |
 | `remove-user <name> [--lose-work]` | unpushed-work check of every project (refuses and exits 1 if any), then removes the key under lock `host`, then stops the user's running projects; volumes kept; `--lose-work` skips the check | `cli.ts`, `offboard.ts` | R18 (revoke), R19 (check) |
 | `list-users` | users with a marked line in `authorized_keys` | `admin.ts` `listUsers` | R18 |
-| `status [--sizes] [--json]` | every user's projects, host memory against limits, installed releases, restore volumes | `admin-status.ts` | R21 |
-| `projects <user> [--sizes] [--json]` | the same for one user, also after remove-user | `admin-status.ts` | R21 |
+| `status [--sizes] [--json]` | every user's projects, host memory against limits, installed releases, restore volumes | `admin-status.ts` | R21 (done) |
+| `projects <user> [--sizes] [--json]` | the same for one user, also after remove-user | `admin-status.ts` | R21 (done) |
 | `remove-project <user> <project> [--delete] [--lose-work]` | removal report; `--delete` deletes unless work is not on Gitea (`--lose-work` anyway) | `cli.ts` | R33 (done) |
 | `stop-all <user> \| --all-users [--yes]` | lists running projects, asks (`--yes` for scripts), stops each under its project lock | `cli.ts`, `agent.ts` `stopAll` | R33 (done) |
 | `support-export [--since <time>] [--identifiers] [--json]` | journal summary for a support ticket, identifiers left out unless asked | `journal.ts` | gap (no task yet) |
@@ -313,8 +313,22 @@ Implemented in R18: the dispatcher (`server/fnkc-ctl admin`, root checked there;
   lock (`stopAll`); one stopped after a check is named `opened after the check`. Changed from `cli.ts`: the projects
   are found by the names of the user's containers and volumes (`docker ps -a`, `docker volume ls`), owned or not, not
   through `readAdminStatus` (R21), so an object under the user's names without the labels refuses instead of being
-  missed. The per-project status lines after
-  revocation come with R21 (`admin projects <user>` shows them).
+  missed. After revocation it lists each remaining project of the user, `  <project>: <state>; volumes <names>`,
+  and the `admin remove-project` hint (`cli.ts`; R21, from `server/lib/status.sh`); a failure of that listing is a
+  warning, the command still succeeds.
+- `status` and `projects` (R21, `server/admin/{status,projects}.sh`, `server/lib/status.sh`): text and `--json` as
+  `admin-status.ts` (same document fields; a volume is `{name, size?}`, without its labels), read-only, no lock, no
+  journal line. A project is a managed container named `fnkcsh-<user>-<project>` with those labels and no
+  `fnkcsh.restore` label (recovery and spoofed containers are not listed), or a volume under one of the project's
+  names (the user is the part up to the first `-`). Restore staging volumes (named `fnkcsh.restore.<name>` or
+  labelled `fnkcsh.restore`) are listed apart with creation time, age and `<snapshot>:<archive>`, never as a
+  project's. Changed: the host line counts the memory limits of **every** running container on the host (one
+  without a limit as the whole host), as admission does (`capacity.sh`), not only managed ones; the installed
+  releases are `/opt/fnkc-ctl-sh/current` and `previous-release`, each file checked against its `MANIFEST` and any
+  file the `MANIFEST` does not list named (as `server/install.sh` `complete`); no link check of program files (the
+  program is the fixed wrapper `/opt/fnkc-ctl-sh/fnkc-ctl`). Docker's strings are shown with control characters as
+  `?`. A failure of `docker stats` only leaves memory use out (a warning); every other docker failure ends the
+  command (exit 1). `admin-status.ts` has no journal part: the journal summary is `support-export`.
 - `remove-project` and `stop-all` (R33, `server/admin/{remove-project,stop-all}.sh`, `server/lib/stop.sh`):
   `remove-project` runs the removal inspection (sizes included) under the project lock and prints `removalReport`'s
   Markdown (`offboard_report`, wording unchanged; control characters in names shown as `?`); it works for a revoked
@@ -380,7 +394,7 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
 | --- | --- | --- | --- | --- |
 | `check-config` | kept; also `--account` for the defaults under `~` | `cli.ts`, `agent-config.ts` | R4 | done (#10) |
 | `add-user`, `remove-user` (revoke and stop), `list-users` | kept; command line in `authorized_keys` without Node; files under the account's home written as the account | `admin.ts`, `cli.ts` | R18 | done (#14) |
-| `status`, `projects` | kept | `admin-status.ts` | R21 | todo |
+| `status`, `projects` | kept; changed: reserved memory counts every running container, as admission (see «Admin commands») | `admin-status.ts` | R21 | done |
 | `remove-project`, `stop-all` | kept; `remove-project --delete` deletes under the inspection's lock hold | `cli.ts`, `agent.ts` `stopAll` | R33 | done |
 | `support-export` | kept | `journal.ts` | gap | todo |
 | `install.sh`: releases with `MANIFEST`, one `current` link, rollback, switch recovery, installer lock | kept, changed (see below); checks bash ≥ 5, docker, OpenSSH, flock, setpriv, getent, GNU tar, jq, gh instead of Node | `ctl/server/install.sh` | R20, R68 | done (`server/install.sh`) |
@@ -431,8 +445,8 @@ environment would drop restic's settings). Changed from `ctl/server/`:
   `fnkcsh.report.<id>` and `fnkcsh.report.<id>.work` (a namespace no project can match; positron-remote's
   `fnkc-report-<id>` was a valid project container name of a user `report`). Python 3 is needed only on the host that
   renders reports.
-- Not yet: an integration test against real Docker and restic (positron-remote's `backup-integration.py`), and
-  `admin status` listing `fnkcsh.restore.*` volumes (R21).
+- Not yet: an integration test against real Docker and restic (positron-remote's `backup-integration.py`).
+  `admin status` lists the `fnkcsh.restore.*` volumes (R21).
 
 ### Extension and client
 
