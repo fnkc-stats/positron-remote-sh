@@ -291,8 +291,8 @@ clear error.
 | `list-users` | users with a marked line in `authorized_keys` | `admin.ts` `listUsers` | R18 |
 | `status [--sizes] [--json]` | every user's projects, host memory against limits, installed releases, restore volumes | `admin-status.ts` | R21 |
 | `projects <user> [--sizes] [--json]` | the same for one user, also after remove-user | `admin-status.ts` | R21 |
-| `remove-project <user> <project> [--delete] [--lose-work]` | removal report; `--delete` deletes unless work is not on Gitea (`--lose-work` anyway) | `cli.ts` | R19 (gap, see below) |
-| `stop-all <user> \| --all-users [--yes]` | lists running projects, asks (`--yes` for scripts), stops each under its project lock | `cli.ts`, `agent.ts` `stopAll` | R19 (gap) |
+| `remove-project <user> <project> [--delete] [--lose-work]` | removal report; `--delete` deletes unless work is not on Gitea (`--lose-work` anyway) | `cli.ts` | R33 |
+| `stop-all <user> \| --all-users [--yes]` | lists running projects, asks (`--yes` for scripts), stops each under its project lock | `cli.ts`, `agent.ts` `stopAll` | R33 |
 | `support-export [--since <time>] [--identifiers] [--json]` | journal summary for a support ticket, identifiers left out unless asked | `journal.ts` | gap (no task yet) |
 
 Implemented in R18: the dispatcher (`server/fnkc-ctl admin`, root checked there; a command whose file is missing →
@@ -303,9 +303,18 @@ Implemented in R18: the dispatcher (`server/fnkc-ctl admin`, root checked there;
   account (`setpriv`), never as root, so a symlink or swapped temp file planted there gains nothing. Lines without
   our marker are kept as they are.
 - The account must exist (`getent passwd`), not be root, and have a plain absolute home.
-- `remove-user` without `--lose-work` refuses (`not revoked: this release cannot check …`) until R19 adds the
-  unpushed-work check; with it, it revokes, then stops each running project under its project lock (`stopAll`).
-  The per-project status lines after revocation come with R21 (`admin projects <user>` shows them).
+- `remove-user` (R19, `server/lib/offboard.sh`): without `--lose-work`, and while the user still has a line or a key
+  file, it first runs the removal inspection (`removal_inspect`, as `remove-check`) on each of the user's projects
+  under its project lock, two at a time, each in its own subshell (a refusal there ends only that inspection and
+  becomes `not checked: <why>`; its EXIT trap never replaces the command's). Work not on Gitea (`lostWork`'s lines)
+  or a project not checked (running, recovery container, restored archive, foreign object under the user's names,
+  busy lock, docker failure) refuses: the list, `Details: …`, the `not revoked: ask <user> …` warning, journal
+  `unverified=<projects>`, exit 1, nothing changed. Then it revokes and stops each running project under its project
+  lock (`stopAll`); one stopped after a check is named `opened after the check`. Changed from `cli.ts`: the projects
+  are found by the names of the user's containers and volumes (`docker ps -a`, `docker volume ls`), owned or not, not
+  through `readAdminStatus` (R21), so an object under the user's names without the labels refuses instead of being
+  missed. `remove-project` and `stop-all`, named in the messages, come with R33. The per-project status lines after
+  revocation come with R21 (`admin projects <user>` shows them).
 - Messages go to the terminal (stderr), not to the journal; the journal gets the one `admin-<sub>` line, also when the
   command dies midway (`error="failed (exit status N)"`).
 
@@ -325,10 +334,10 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
 | Create with hardening: capabilities `AUDIT_WRITE CHOWN DAC_OVERRIDE FOWNER KILL NET_BIND_SERVICE SETGID SETUID SYS_CHROOT` only, limits, own network, log rotation 10m×3, `--restart no`, read-only Positron server, extensions helper with `ext-owner-seccomp.json` | kept | `agent.ts` `createArgs`, `docker.ts`, `positron-server.ts`, `ctl/server/ext-owner-seccomp.json` | R10 | create arguments, volumes, network, script copy and the Positron build check done (R10, `server/lib/container.sh`); changed, all stricter: an existing volume under a project's name must carry the project's labels (the source used unlabelled ones too), and `docker create` gets the verified image ID and the inspected network ID after `--`; the extensions helper (`prepareExtensions`, `ext-owner-seccomp.json`) is todo (follow-up) |
 | Admission: `quota`, `capacity` under lock `host` | kept | `capacity.ts` | R10 | done (R10, `server/lib/capacity.sh` `capacity_admit`; refuses unless the caller holds lock `host`; Docker names that do not look like names are shown as `?`) |
 | Removal of the legacy `-ext` volume | dropped: clean start (Decision 4) | `layout.ts` | R10 | dropped (R10): nothing ported |
-| Start: validate, create or start, readiness (30 checks, log tail 20 lines / 4000 chars) | kept | `agent.ts` `startLocked`, `ready` | R11 | done (R11, `server/requests/start.sh`): StartRequest checked with `jq` and the gateway patterns, image by `images_environment`, create, script copy, admission and `docker start` by container ID under lock `host`, readiness by container ID; changed: no published-port check in readiness and `sshPort` is 22 (see «connect»); the key is rechecked under lock `host` and must equal the one the container is created with; a container this start created that does not become ready is removed (never its volumes). Until R12 a running container that needs an update, and a stopped one of another setup, are refused with a message instead of `updatePending` or a replacement; until R51 the checkout is not read (no `checkout-pins`, the request's revision and image are used); until R16 `requireProvenance` refuses every new container (`provenance-refused`) |
-| Update pending: never replace a running container (`updatePending: true`) | kept | `agent.ts` `connectPending` | R12 | todo |
-| Recovery container, `replacement-not-ready`, `discardReplacement` | kept | `agent.ts` `startLocked` | R12 | todo |
-| Rename of legacy `<container>-previous` | dropped: clean start | `agent.ts` `startLocked` | R12 | todo |
+| Start: validate, create or start, readiness (30 checks, log tail 20 lines / 4000 chars) | kept | `agent.ts` `startLocked`, `ready` | R11 | done (R11, `server/requests/start.sh`): StartRequest checked with `jq` and the gateway patterns, image by `images_environment`, create, script copy, admission and `docker start` by container ID under lock `host`, readiness by container ID; changed: no published-port check in readiness and `sshPort` is 22 (see «connect»); the key is rechecked under lock `host` and must equal the one the container is created with; a container this start created that does not become ready is removed (never its volumes). An update pending and the replacement of a stopped container of another setup are R12 (rows below); until R51 the checkout is not read (no `checkout-pins`, the request's revision and image are used); until R16 `requireProvenance` refuses every new container (`provenance-refused`) |
+| Update pending: never replace a running container (`updatePending: true`) | kept | `agent.ts` `connectPending` | R12 | done (R12, `server/requests/start.sh` `start_pending`): a running container of another setup, or whose new pin is not on the host at all (no upload asked; an untrusted upload tag still answers `image-missing`), is reconnected to as it is with `image` = its own pin (`FNKC_IMAGE_DIGEST`, else `Config.Image`), `pinnedImage` = the request's pin and `updatePending: true` (journal `updatePending=true`, warning); refused with a request to stop and reopen when its image serves another Positron build (or its build is unknown) |
+| Recovery container, `replacement-not-ready`, `discardReplacement` | kept | `agent.ts` `startLocked` | R12 | done (R12, `server/lib/replace.sh`, `server/requests/start.sh` `recover`): every step by container ID under the project lock; a stopped container of another setup is renamed to `fnkcsh.recovery.<user>.<project>` after the provenance check, the new one created; any failure before readiness removes the new one and renames the old one back if the name is free (else it stays for the next start); readiness is the commit point, then the predecessor is removed with `docker rm` (no `-f`; a failure only warns). At the next start a recovery container comes back when nothing or a stopped (unstarted) replacement is under the name; a running replacement must pass readiness, else `replacement-not-ready`; `discardReplacement: true` (only the JSON boolean) removes the unready one with `-f` (never volumes) and creates afresh, the recovery container then stays until a start succeeds; `discard-replacement-v1` advertised by `start`. A recovery container that is not the user's is refused (own_object), as before |
+| Rename of legacy `<container>-previous` | dropped: clean start | `agent.ts` `startLocked` | R12 | dropped (R12): nothing ported |
 | Stop (90 s), qualified stop and outcomes, `busy`, `keep` (3 days), `checkout` | kept | `agent.ts` | R13 | stop, qualified stop, `busy`, `keep` done (R13; `server/requests/{stop,busy,keep}.sh`); `checkout` todo (needs the checkout reader and the trusted environment image, R14) |
 | Locks with timeouts, lock order (reference/lifecycle.md «Lock ordering and availability») | changed: `flock` instead of Python `fcntl`; default timeout 120 s; busy ends the request with exit status 75 and `operation is busy; timed out waiting for <file>` (the reply layer answers code `busy`); order project → image-upload → image-store → host enforced in-process (a violation or a repeated lock dies at once instead of waiting for itself); released by the kernel when the holder ends, even on SIGKILL | `lock.ts` | R6 | done (#9) |
 
@@ -351,14 +360,14 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
 | `remove-check` report via the unchanged `REMOVAL_SCRIPT` in a `read` helper container | kept | `removal-inspection.ts` | R17 | done (R17, `server/lib/removal.sh`, `server/requests/remove-check.sh`): the script byte for byte (a test pins its hash), `parseRemovalOutput`, `outsideProject` and `writableContent` in jq and bash; without a container the newest trusted environment image reads the volumes; capability `content-removal-v1` |
 | Fingerprint, recomputed under the project lock by `remove` | changed: sha256 of a canonical `jq -S` document (opaque 64 hex to the client, as before) | `agent.ts` `inspectRemoval`, `remove` | R17 | done (R17): the RemovalCheck without sizes and `holds`, plus the volumes' content hash, the writable layer's hash and the container's image ID; `remove` deletes the container and network by their inspected IDs |
 | Refuse restored-archive volumes, running projects, recovery containers; delete without `-f` | kept; changed: an object under one of the project's names (recovery container, volume, network) that is not the user's is refused, not ignored; the legacy `<container>-previous` is not looked for (clean start) | `agent.ts` `refuseRestored`, `remove` | R17 | done (R17) |
-| Offboarding check before revocation, `--lose-work` | kept | `offboard.ts`, `cli.ts` | R19 | todo |
+| Offboarding check before revocation, `--lose-work` | kept | `offboard.ts`, `cli.ts` | R19 | done |
 
 ### Admin and install
 
 | Behaviour | Status | Source | Task | Done |
 | --- | --- | --- | --- | --- |
 | `check-config` | kept; also `--account` for the defaults under `~` | `cli.ts`, `agent-config.ts` | R4 | done (#10) |
-| `add-user`, `remove-user` (revoke and stop), `list-users` | kept; command line in `authorized_keys` without Node; files under the account's home written as the account; `remove-user` needs `--lose-work` until R19 | `admin.ts`, `cli.ts` | R18 | done (#14) |
+| `add-user`, `remove-user` (revoke and stop), `list-users` | kept; command line in `authorized_keys` without Node; files under the account's home written as the account | `admin.ts`, `cli.ts` | R18 | done (#14) |
 | `status`, `projects` | kept | `admin-status.ts` | R21 | todo |
 | `remove-project`, `stop-all`, `support-export` | kept | `cli.ts`, `journal.ts` | gap | todo |
 | `install.sh`: releases with `MANIFEST`, one `current` link, rollback, switch recovery, installer lock | kept, changed (see below); checks bash ≥ 5, docker, OpenSSH, flock, setpriv, getent, GNU tar, jq, gh instead of Node | `ctl/server/install.sh` | R20 | done (`server/install.sh`) |
