@@ -209,6 +209,20 @@ sleeper() {
   [ -z "$(fake_calls docker | grep inspect)" ]
 }
 
+@test "find_owned: large inspect output is fed to jq on stdin, never as an argument" {
+  # Linux caps one argument at 128 KiB (macOS all of them at 1 MiB): four 400 KiB objects pass neither as arguments.
+  fake_reply -o $'id1\nid2\nid3\nid4\nid5' -- docker ps -aq --no-trunc
+  jq -cn --argjson l "$L" '("x" * 400000) as $big | [range(4) | {Name: "/fnkcsh-alice-a",
+    Config: {Labels: ($l + {"fnkcsh.note": $big})}, State: {Running: true}}] +
+    [{Name: "/fnkcsh-bob-a", Config: {Labels: $l}, State: {Running: true}}]' \
+    >"$(fake_dir docker container inspect)/stdout"
+  run call find_owned container alice a
+  assert_status 0
+  [ "$(jq -c 'map(.Name) | unique' <<<"$output")" = '["/fnkcsh-alice-a"]' ]
+  [ "$(jq 'length' <<<"$output")" = 4 ]
+  [ "$(jq '.[3].Config.Labels["fnkcsh.note"] | length' <<<"$output")" = 400000 ]
+}
+
 @test "remove_helpers: only this project's helpers, by exact name" {
   fake_reply -o "$(printf '%s\n' fnkcsh.read.alice.a.0123456789ab fnkcsh.ext.alice.a.aaaaaaaaaaaa \
     fnkcsh.read.alice.a.b.0123456789ab fnkcsh.read.bob.a.0123456789ab fnkc.read.alice.a.0123456789ab \
