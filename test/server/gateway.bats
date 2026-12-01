@@ -163,9 +163,37 @@ ISO='^"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z"$'
   [[ "$status" -eq 1 && -z "$output" && "$stderr" == 'Error: server mode requires keysDir' ]]
   echo '{"keysDir": 1}' >"$GW_CONFIG"
   run --separate-stderr gateway 'agent ping'
-  [[ "$status" -eq 1 && "$stderr" == 'Error: agent config: "keysDir" must be a string' ]]
+  [[ "$status" -eq 1 && "$stderr" == 'Error: agent config: "keysDir" must be an absolute path' ]]
   run --separate-stderr gateway 'agent ping' --path 'relative:/bin'
   [[ "$status" -eq 1 && "$stderr" == 'Error: serve: --path must be'* ]]
+}
+
+@test "config: a missing default agent.json means all defaults, a missing --agent-config file is an error" {
+  [[ ! -e /etc/fnkc-ctl-sh/agent.json ]] || skip 'this machine has /etc/fnkc-ctl-sh/agent.json'
+  run --separate-stderr env -i SSH_ORIGINAL_COMMAND='agent ping' "$GW/fnkc-ctl" serve --user alice --path "$GW_PATH"
+  [[ "$status" -eq 1 && -z "$output" && "$stderr" == 'Error: server mode requires keysDir' ]]
+  : >"$FAKE_DIR/journal"
+  run --separate-stderr gateway 'agent ping' --agent-config "$BATS_TEST_TMPDIR/none.json"
+  [[ "$status" -eq 1 && -z "$output" && "$stderr" == "Error: cannot read $BATS_TEST_TMPDIR/none.json" ]]
+  [[ "$(journal_lines)" == *" user=alice from=203.0.113.5 "*"cannot read $BATS_TEST_TMPDIR/none.json"* ]]
+  refute_called docker
+}
+
+@test "config: requests see the agent.json serve read, as CFG_* and FNKC_* settings" {
+  jq --arg t "$BATS_TEST_TMPDIR/root.jsonl" '.requireProvenance = false | .trustedRootFile = $t | .idleMinutes = 7' \
+    "$GW_CONFIG" >"$GW_CONFIG.new" && mv -- "$GW_CONFIG.new" "$GW_CONFIG"
+  stub_request list 'jq -cn --arg c "$FNKC_AGENT_CONFIG" --arg k "$FNKC_KEYS_DIR" --arg p "$FNKC_REQUIRE_PROVENANCE" \
+    --arg t "$FNKC_TRUSTED_ROOT_FILE" --arg i "$CFG_IDLE_MINUTES" --arg f "$CFG_FILE" "[\$c, \$k, \$p, \$t, \$i, \$f]"'
+  run --separate-stderr gateway 'agent list'
+  assert_status 0
+  [[ "$(reply_field .result)" == "$(jq -cn --arg c "$GW_CONFIG" --arg k "$GW_KEYS" \
+    --arg t "$BATS_TEST_TMPDIR/root.jsonl" '[$c, $k, "false", $t, "7", $c]')" ]]
+  # requireProvenance defaults to true when keysDir is set, trustedRootFile to the path under /etc.
+  jq -n --arg k "$GW_KEYS" '{keysDir: $k}' >"$GW_CONFIG"
+  stub_request list 'jq -cn --arg p "$FNKC_REQUIRE_PROVENANCE" --arg t "$FNKC_TRUSTED_ROOT_FILE" "[\$p, \$t]"'
+  run --separate-stderr gateway 'agent list'
+  assert_status 0
+  [[ "$(reply_field .result)" == '["true","/etc/fnkc-ctl-sh/trusted-root.jsonl"]' ]]
 }
 
 @test "environment: nothing from the caller reaches serve or its requests" {
@@ -179,7 +207,7 @@ ISO='^"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z"$'
     "$GW/fnkc-ctl" serve --user alice --agent-config "$GW_CONFIG" --path "$GW_PATH"
   assert_status 0
   [[ ! -e "$marker" && -z "$stderr" ]]
-  [[ "$(reply_field '.result - ["PWD", "SHLVL", "_"]')" == '["FNKC_AGENT_CONFIG","FNKC_KEYS_DIR","FNKC_LIB","FNKC_LOG","FNKC_LOG_TAG","FNKC_REQUEST","FNKC_REQUIRE_PROVENANCE","FNKC_REQ_DIR","FNKC_ROOT","FNKC_STDIN_FILE","FNKC_TRUSTED_ROOT_FILE","FNKC_USER","FNKC_VERSION","HOME","LANG","LC_ALL","PATH","TMPDIR"]' ]]
+  [[ "$(reply_field '.result - ["PWD", "SHLVL", "_"]')" == '["FNKC_AGENT_CONFIG","FNKC_LIB","FNKC_LOG","FNKC_LOG_TAG","FNKC_REQUEST","FNKC_REQ_DIR","FNKC_ROOT","FNKC_STDIN_FILE","FNKC_USER","FNKC_VERSION","HOME","LANG","LC_ALL","PATH","TMPDIR"]' ]]
   [[ "$(journal_lines)" == 'fnkc-ctl-sh user.info user=alice from=203.0.113.5 command=list ms='* ]]
 }
 

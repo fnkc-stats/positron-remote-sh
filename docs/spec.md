@@ -44,7 +44,9 @@ tests; like `--agent-config` it is in the authorized_keys command line, so a cli
 1. Clears the environment (keeps nothing it did not set itself: `PATH`, `LANG`, `IFS`, `BASH_ENV`, `ENV` are reset
    before any other code runs; it reads only `SSH_ORIGINAL_COMMAND` and `SSH_CONNECTION`). *Changed:* new hardening.
    `$FNKC_CTL_AGENT_CONFIG` is *dropped*; `--agent-config` stays for admins and tests.
-2. Reads the config (`agent.json`); `keysDir` unset → stderr `server mode requires keysDir`, exit 1.
+2. Reads the config (`agent.json`, `config.sh`: a `--agent-config` file must exist, else the default path if it
+   exists, else all defaults); `keysDir` unset → stderr `server mode requires keysDir`, exit 1. Each request loads
+   the same file again through `request.sh`, so it sees every `CFG_*` setting.
 3. Parses `SSH_ORIGINAL_COMMAND` as `parseCommand`: split on whitespace, drop a leading `fnkc-ctl`, the next word
    must be `agent`, the rest are the request words. Otherwise stderr `Error: unsupported command: …`, exit 1, no
    JSON reply (as positron-remote: the failure happens before a request exists).

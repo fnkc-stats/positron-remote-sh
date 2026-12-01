@@ -56,9 +56,9 @@ reply (`server/lib/reply.sh`) and the journal line (`server/lib/journal.sh`). A 
 1. Its row in `docs/spec.md` (argv, stdin, reply, errors) must exist. `grammar.sh` already lists every request with
    its argument kinds, stdin mode and value patterns; if yours is missing, that is a separate small task.
 2. Create `server/requests/<request>.sh` starting with `source "$FNKC_LIB/request.sh"` (its header lists the
-   variables you get: `FNKC_USER`, `FNKC_KEYS_DIR`, `FNKC_STDIN_FILE`, …). `"$@"` are the validated words
-   (a repository without its trailing `/`); validate anything else you read (stdin JSON via `jq`, Docker output,
-   with `grammar_value <kind> <value>` for the spec's patterns).
+   variables you get: `FNKC_USER`, `FNKC_KEYS_DIR`, `FNKC_STDIN_FILE`, every `CFG_*` setting, …). `"$@"` are the
+   validated words (a repository without its trailing `/`); validate anything else you read (stdin JSON via `jq`,
+   Docker output, with `grammar_value <kind> <value>` for the spec's patterns).
 3. Result: one JSON value on stdout, written with `jq`, exit 0. Refusal: `fail <message>`, `fail_code <code>
    <message>`, `fail_image_missing <message> <image> <arch>` or `fail_checkout_pins <message> <image>`; they work
    inside subshells too. Any other failure answers `internal error`. `info`/`warn` write progress to stderr;
