@@ -2,7 +2,7 @@
 # shellcheck disable=SC2154 # stderr is set by bats run --separate-stderr
 # server/requests/start.sh through the gateway, with the fake docker: create, start of a stopped container,
 # reconnect to a running one, refusals (image missing, architecture, Positron build, variant base, repository,
-# ownership, provenance, admission), readiness with its log tail, removal of a container that did not become ready,
+# ownership, provenance with the fake gh, admission), readiness with its log tail, removal of a container that did not become ready,
 # hostile request fields, and the journal fields; update pending, replacement through the recovery container (set
 # aside, put back on failure, removed once the new one is ready), recovery after an interrupted replacement,
 # replacement-not-ready and discardReplacement (server/lib/replace.sh).
@@ -321,12 +321,24 @@ replacing() {
   assert_status 1
   refute_docker_verb 'create|cp|start|rm'
   fresh
+  proven
   replacing
-  set_config '.requireProvenance = true'
-  start
+  fake_reply -e 'Error: signer mismatch' -s 1 -- gh attestation verify
+  start_proof
   assert_status 1
   [[ "$(reply_field .code)" == '"provenance-refused"' ]]
   refute_docker_verb 'rename|create|cp|start|rm'
+}
+
+@test "start: with requireProvenance a replacement is verified first, then set aside and created" {
+  proven
+  replacing
+  start_proof
+  assert_status 0
+  local order
+  order="$(sed -nE 's/^(gh attestation|docker rename|docker create) .*/\1/p' "$FAKE_DIR/calls.log" | tr '\n' '|')"
+  [[ "$order" == 'gh attestation|docker rename|docker create|' ]]
+  [[ -f "$MARK" ]]
 }
 
 @test "start: a recovery container that appears before setting aside is refused, never overwritten" {
@@ -518,12 +530,105 @@ if grep -q '^docker rm -f -- $NEW_ID\$' \"\$FAKE_DIR/calls.log\"; then cat \"\$F
   done
 }
 
-@test "start: with requireProvenance an unverified image is refused with provenance-refused before any create" {
-  set_config '.requireProvenance = true'
+# proven: requireProvenance with a verifiedDir and a trust root; $IMAGE becomes the digest of a manifest whose
+# base64 text start_proof sends as provenanceSubject (with provenanceBundle $P_BUNDLE); gh attestation verify passes.
+proven() {
+  VERIFIED="$BATS_TEST_TMPDIR/verified"
+  set_config --arg v "$VERIFIED" '.requireProvenance = true | .verifiedDir = $v'
+  printf '{"mediaType":"application/vnd.dev.sigstore.trustedroot+json;version=0.1"}\n' >"$GW_ROOT_FILE"
+  printf '{"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[]}' >"$BATS_TEST_TMPDIR/manifest"
+  local hex
+  hex="$(sha256sum <"$BATS_TEST_TMPDIR/manifest")"
+  hex="${hex%% *}"
+  IMAGE="$REPO@sha256:$hex"
+  MARK="$VERIFIED/$hex"
+  image_on_host "$IMAGE" "$ID"
+  P_SUBJECT="$(base64 <"$BATS_TEST_TMPDIR/manifest" | tr -d '\n')"
+  P_BUNDLE="$(printf '{"mediaType":"%s"}' application/vnd.dev.sigstore.bundle.v0.3+json)"
+  export P_SUBJECT P_BUNDLE
+  fake_reply -- gh attestation verify
+}
+
+# start_proof [jq filter]: start with the proof in the request, then the filter.
+start_proof() {
+  start ".provenanceBundle = \$ENV.P_BUNDLE | .provenanceSubject = \$ENV.P_SUBJECT | ${1:-.}"
+}
+
+@test "start: with requireProvenance a verified proof lets the container be created; the digest is remembered" {
+  proven
+  start_proof
+  assert_status 0
+  [[ "$(reply_field .result.created)" == true ]]
+  [[ "$(fake_calls gh)" == 'gh attestation verify '* ]]
+  [[ "$(fake_calls gh)" == *' --repo=fnkc-stats/positron-remote '* ]]
+  [[ "$(cat -- "$MARK")" == 'fnkc-stats/positron-remote|.github/workflows/positron.yml|refs/heads/main' ]]
+  grep -E '^docker create ' "$FAKE_DIR/calls.log" | grep -qF "fnkcsh.provenance=$IMAGE"
+  # a remembered digest needs neither the proof nor gh
+  fresh
   start
+  assert_status 0
+  refute_called gh
+  grep -q "^docker create " "$FAKE_DIR/calls.log"
+}
+
+@test "start: with requireProvenance an unverified image is refused with provenance-refused before any create" {
+  proven
+  fake_reply -e $'Loaded 1 attestation\nError: \e[31msigner mismatch\e[0m' -s 1 -- gh attestation verify
+  start_proof
   assert_status 1
   [[ "$(reply_field .code)" == '"provenance-refused"' ]]
+  [[ "$(reply_field .error)" == "\"image provenance verification failed for $IMAGE: Error: ?[31msigner mismatch?[0m (the server's trust root was last refreshed "* ]]
+  [[ ! -e "$MARK" ]]
   refute_docker_verb 'create|cp|start|volume|network'
+  # a manifest that is not the pinned digest is refused before gh
+  fresh
+  start '.provenanceBundle = $ENV.P_BUNDLE | .provenanceSubject = "bm90IHRoZSBtYW5pZmVzdA=="'
+  assert_status 1
+  [[ "$(reply_field .code)" == '"provenance-refused"' ]]
+  [[ "$(reply_field .error)" == "\"the manifest sent for $IMAGE does not match its digest; refusing to start\"" ]]
+  refute_called gh
+  refute_docker_verb 'create|cp|start|volume|network'
+}
+
+@test "start: with requireProvenance a missing or hostile proof is refused without a code and without gh" {
+  proven
+  local filter
+  for filter in 'del(.provenanceBundle, .provenanceSubject)' '.provenanceSubject = 42' \
+    '.provenanceBundle = {"a": 1}' 'del(.provenanceSubject)'; do
+    fresh
+    start_proof "$filter"
+    assert_status 1
+    [[ "$(reply_field .ok)" == false ]]
+    [[ "$(reply_field .code)" == null ]]
+    [[ "$(reply_field .error)" == *"for $IMAGE; refusing to start (update FNKC Projects on your computer)\"" ]]
+    refute_called gh
+    refute_docker_verb 'create|cp|start|volume|network'
+  done
+}
+
+@test "start: with requireProvenance an existing unchanged container needs no proof, stopped or running" {
+  proven
+  start_proof
+  assert_status 0
+  local setup
+  setup="$(setup_of_create)"
+  [[ -n "$setup" ]]
+  # the mark is gone (e.g. verifiedDir cleared): the container was verified when it was created
+  rm -f -- "$MARK"
+  : >"$FAKE_DIR/calls.log"
+  inspect_as "$(ctr false "$setup")"
+  fake_reply -o "$(ctr true "$setup")" -n 2 -- docker container inspect -- "$NAME"
+  start
+  assert_status 0
+  [[ "$(reply_field .result.created)" == false ]]
+  assert_called docker start -- "$CTR_ID"
+  : >"$FAKE_DIR/calls.log"
+  inspect_as "$(ctr true "$setup")"
+  start
+  assert_status 0
+  [[ "$(reply_field .result.created)" == false ]]
+  refute_called gh
+  refute_docker_verb 'create|rename'
 }
 
 @test "start: admission refuses with its code and the container just created is removed, never its volumes" {
