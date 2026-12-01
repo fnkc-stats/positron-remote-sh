@@ -23,8 +23,9 @@
 #   4. a running container is never replaced: unchanged, it is reconnected to as it is; changed, or without its
 #      pinned image on the host, start_pending reconnects to it with updatePending: true if it serves the client's
 #      Positron build (else a refusal asking to stop and reopen); the update waits for an explicit stop;
-#   5. provenance before any create (requireProvenance; code provenance-refused); a stopped changed container is
-#      set aside under the recovery name (replace.sh), so that the new one is created under the project's name;
+#   5. provenance before any create (requireProvenance; provenance.sh provenance_verify with the request's proof:
+#      code provenance-refused, none for a missing proof); only then is a stopped changed container set aside under
+#      the recovery name (replace.sh), so that the new one is created under the project's name;
 #   6. volumes, network, docker create (new container), the container scripts copied into the stopped container,
 #      then under the host lock the key recheck, admission (capacity.sh, codes quota and capacity) and docker start;
 #   7. readiness: up to READY_CHECKS checks READY_POLL_SECONDS apart (the container runs, its host key can be read,
@@ -42,7 +43,8 @@
 # extensions helper (R56). Until then the request's revision and image are used as they are.
 # project-locks-v1: under the project lock; explicit-snapshot-v1: the container scripts (snapshot.R) copied on start.
 # resumable-init-v1 comes with the checkout reader (R51).
-# fnkc-capabilities: explicit-snapshot-v1 project-locks-v1 discard-replacement-v1
+# image-provenance-v1: provenance_verify before any create or replacement (step 5).
+# fnkc-capabilities: explicit-snapshot-v1 project-locks-v1 discard-replacement-v1 image-provenance-v1
 source "$FNKC_LIB/request.sh"
 # shellcheck source=server/lib/config.sh
 source "$FNKC_LIB/config.sh"
@@ -375,12 +377,16 @@ if [[ "$changed" == true && "$running" == true ]]; then start_pending; fi
 if [[ "$ENV_TRUSTED" != true && ("$running" != true || "$changed" == true) ]]; then
   fail_image_missing "environment image $run ($HOST_ARCH) is not on this host yet" "$run" "$HOST_ARCH"
 fi
-# Provenance before any container is created from the image (an existing one was verified when it was created,
-# and connect checks its mark). images_provenance_verified refuses every image until R16.
-if [[ (-z "$c" || "$changed" == true) && "$CFG_REQUIRE_PROVENANCE" == true ]]; then
-  images_provenance_verified "$run"
-  [[ "$IMAGE_PROVENANCE_OK" == true ]] ||
-    fail_code provenance-refused "image provenance verification failed for $run: not verified on this host"
+# Provenance before any container is created from the image and before a stopped one is set aside for a replacement
+# (an existing one was verified when it was created, and connect checks its mark): the request's proof
+# (provenanceBundle, provenanceSubject) unless the digest passed before (provenance.sh). A missing or oversized proof
+# (an old client) has no code.
+if [[ -z "$c" || "$changed" == true ]]; then
+  provenance_verify "$run" "$FNKC_STDIN_FILE"
+  if [[ "$PROVENANCE_OK" != true ]]; then
+    if [[ -n "$PROVENANCE_CODE" ]]; then fail_code "$PROVENANCE_CODE" "$PROVENANCE_ERROR"; fi
+    fail "$PROVENANCE_ERROR"
+  fi
 fi
 if [[ "$changed" == true ]]; then
   # A stopped container of another setup: set aside under the recovery name until its replacement is ready. After
