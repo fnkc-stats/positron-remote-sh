@@ -291,8 +291,8 @@ clear error.
 | `list-users` | users with a marked line in `authorized_keys` | `admin.ts` `listUsers` | R18 |
 | `status [--sizes] [--json]` | every user's projects, host memory against limits, installed releases, restore volumes | `admin-status.ts` | R21 |
 | `projects <user> [--sizes] [--json]` | the same for one user, also after remove-user | `admin-status.ts` | R21 |
-| `remove-project <user> <project> [--delete] [--lose-work]` | removal report; `--delete` deletes unless work is not on Gitea (`--lose-work` anyway) | `cli.ts` | R19 (gap, see below) |
-| `stop-all <user> \| --all-users [--yes]` | lists running projects, asks (`--yes` for scripts), stops each under its project lock | `cli.ts`, `agent.ts` `stopAll` | R19 (gap) |
+| `remove-project <user> <project> [--delete] [--lose-work]` | removal report; `--delete` deletes unless work is not on Gitea (`--lose-work` anyway) | `cli.ts` | R33 |
+| `stop-all <user> \| --all-users [--yes]` | lists running projects, asks (`--yes` for scripts), stops each under its project lock | `cli.ts`, `agent.ts` `stopAll` | R33 |
 | `support-export [--since <time>] [--identifiers] [--json]` | journal summary for a support ticket, identifiers left out unless asked | `journal.ts` | gap (no task yet) |
 
 Implemented in R18: the dispatcher (`server/fnkc-ctl admin`, root checked there; a command whose file is missing →
@@ -303,9 +303,18 @@ Implemented in R18: the dispatcher (`server/fnkc-ctl admin`, root checked there;
   account (`setpriv`), never as root, so a symlink or swapped temp file planted there gains nothing. Lines without
   our marker are kept as they are.
 - The account must exist (`getent passwd`), not be root, and have a plain absolute home.
-- `remove-user` without `--lose-work` refuses (`not revoked: this release cannot check …`) until R19 adds the
-  unpushed-work check; with it, it revokes, then stops each running project under its project lock (`stopAll`).
-  The per-project status lines after revocation come with R21 (`admin projects <user>` shows them).
+- `remove-user` (R19, `server/lib/offboard.sh`): without `--lose-work`, and while the user still has a line or a key
+  file, it first runs the removal inspection (`removal_inspect`, as `remove-check`) on each of the user's projects
+  under its project lock, two at a time, each in its own subshell (a refusal there ends only that inspection and
+  becomes `not checked: <why>`; its EXIT trap never replaces the command's). Work not on Gitea (`lostWork`'s lines)
+  or a project not checked (running, recovery container, restored archive, foreign object under the user's names,
+  busy lock, docker failure) refuses: the list, `Details: …`, the `not revoked: ask <user> …` warning, journal
+  `unverified=<projects>`, exit 1, nothing changed. Then it revokes and stops each running project under its project
+  lock (`stopAll`); one stopped after a check is named `opened after the check`. Changed from `cli.ts`: the projects
+  are found by the names of the user's containers and volumes (`docker ps -a`, `docker volume ls`), owned or not, not
+  through `readAdminStatus` (R21), so an object under the user's names without the labels refuses instead of being
+  missed. `remove-project` and `stop-all`, named in the messages, come with R33. The per-project status lines after
+  revocation come with R21 (`admin projects <user>` shows them).
 - Messages go to the terminal (stderr), not to the journal; the journal gets the one `admin-<sub>` line, also when the
   command dies midway (`error="failed (exit status N)"`).
 
@@ -351,14 +360,14 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
 | `remove-check` report via the unchanged `REMOVAL_SCRIPT` in a `read` helper container | kept | `removal-inspection.ts` | R17 | done (R17, `server/lib/removal.sh`, `server/requests/remove-check.sh`): the script byte for byte (a test pins its hash), `parseRemovalOutput`, `outsideProject` and `writableContent` in jq and bash; without a container the newest trusted environment image reads the volumes; capability `content-removal-v1` |
 | Fingerprint, recomputed under the project lock by `remove` | changed: sha256 of a canonical `jq -S` document (opaque 64 hex to the client, as before) | `agent.ts` `inspectRemoval`, `remove` | R17 | done (R17): the RemovalCheck without sizes and `holds`, plus the volumes' content hash, the writable layer's hash and the container's image ID; `remove` deletes the container and network by their inspected IDs |
 | Refuse restored-archive volumes, running projects, recovery containers; delete without `-f` | kept; changed: an object under one of the project's names (recovery container, volume, network) that is not the user's is refused, not ignored; the legacy `<container>-previous` is not looked for (clean start) | `agent.ts` `refuseRestored`, `remove` | R17 | done (R17) |
-| Offboarding check before revocation, `--lose-work` | kept | `offboard.ts`, `cli.ts` | R19 | todo |
+| Offboarding check before revocation, `--lose-work` | kept | `offboard.ts`, `cli.ts` | R19 | done |
 
 ### Admin and install
 
 | Behaviour | Status | Source | Task | Done |
 | --- | --- | --- | --- | --- |
 | `check-config` | kept; also `--account` for the defaults under `~` | `cli.ts`, `agent-config.ts` | R4 | done (#10) |
-| `add-user`, `remove-user` (revoke and stop), `list-users` | kept; command line in `authorized_keys` without Node; files under the account's home written as the account; `remove-user` needs `--lose-work` until R19 | `admin.ts`, `cli.ts` | R18 | done (#14) |
+| `add-user`, `remove-user` (revoke and stop), `list-users` | kept; command line in `authorized_keys` without Node; files under the account's home written as the account | `admin.ts`, `cli.ts` | R18 | done (#14) |
 | `status`, `projects` | kept | `admin-status.ts` | R21 | todo |
 | `remove-project`, `stop-all`, `support-export` | kept | `cli.ts`, `journal.ts` | gap | todo |
 | `install.sh`: releases with `MANIFEST`, one `current` link, rollback, switch recovery, installer lock | kept, changed (see below); checks bash ≥ 5, docker, OpenSSH, flock, setpriv, getent, GNU tar, jq, gh instead of Node | `ctl/server/install.sh` | R20 | done (`server/install.sh`) |
