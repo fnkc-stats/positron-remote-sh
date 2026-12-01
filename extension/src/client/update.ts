@@ -11,7 +11,7 @@ import { serves } from '../protocol.ts';
 /** Where this extension's releases are published; not envRepository, which only builds the images. */
 export const RELEASE_REPOSITORY = 'fnkc-stats/positron-remote-sh';
 export const VSIX = 'fnkcsh-projects.vsix';
-/** The release's server requirements (extension.yml writes it from `fnkc-ctl --version --json`). */
+/** The release's server requirements (release.yml writes PROTOCOL_VERSION and CAPABILITIES of protocol.ts into it). */
 export const COMPAT = 'fnkcsh-projects-compat.json';
 
 /** What a release needs from every server it talks to (protocol.ts: PROTOCOL_VERSION, CAPABILITIES). */
