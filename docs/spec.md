@@ -291,8 +291,8 @@ clear error.
 | `list-users` | users with a marked line in `authorized_keys` | `admin.ts` `listUsers` | R18 |
 | `status [--sizes] [--json]` | every user's projects, host memory against limits, installed releases, restore volumes | `admin-status.ts` | R21 |
 | `projects <user> [--sizes] [--json]` | the same for one user, also after remove-user | `admin-status.ts` | R21 |
-| `remove-project <user> <project> [--delete] [--lose-work]` | removal report; `--delete` deletes unless work is not on Gitea (`--lose-work` anyway) | `cli.ts` | R33 |
-| `stop-all <user> \| --all-users [--yes]` | lists running projects, asks (`--yes` for scripts), stops each under its project lock | `cli.ts`, `agent.ts` `stopAll` | R33 |
+| `remove-project <user> <project> [--delete] [--lose-work]` | removal report; `--delete` deletes unless work is not on Gitea (`--lose-work` anyway) | `cli.ts` | R33 (done) |
+| `stop-all <user> \| --all-users [--yes]` | lists running projects, asks (`--yes` for scripts), stops each under its project lock | `cli.ts`, `agent.ts` `stopAll` | R33 (done) |
 | `support-export [--since <time>] [--identifiers] [--json]` | journal summary for a support ticket, identifiers left out unless asked | `journal.ts` | gap (no task yet) |
 
 Implemented in R18: the dispatcher (`server/fnkc-ctl admin`, root checked there; a command whose file is missing →
@@ -313,8 +313,20 @@ Implemented in R18: the dispatcher (`server/fnkc-ctl admin`, root checked there;
   lock (`stopAll`); one stopped after a check is named `opened after the check`. Changed from `cli.ts`: the projects
   are found by the names of the user's containers and volumes (`docker ps -a`, `docker volume ls`), owned or not, not
   through `readAdminStatus` (R21), so an object under the user's names without the labels refuses instead of being
-  missed. `remove-project` and `stop-all`, named in the messages, come with R33. The per-project status lines after
+  missed. The per-project status lines after
   revocation come with R21 (`admin projects <user>` shows them).
+- `remove-project` and `stop-all` (R33, `server/admin/{remove-project,stop-all}.sh`, `server/lib/stop.sh`):
+  `remove-project` runs the removal inspection (sizes included) under the project lock and prints `removalReport`'s
+  Markdown (`offboard_report`, wording unchanged; control characters in names shown as `?`); it works for a revoked
+  user too. With `--delete` it deletes under the same lock hold, right after the inspection (changed: positron-remote
+  released the lock and compared fingerprints), unless work is not on Gitea (`not deleted: …`, exit 1) or
+  `--lose-work` is given; journal `admin-remove-project` with `project`, `lostWork`, `removed` (only with `--delete`).
+  `stop-all` lists `  <user>: <project> (since <start>)`, asks `[y/N]` (refuses without a terminal unless `--yes`),
+  then stops each project under its lock (`stop_all`, shared with `remove-user`; the `stop` request shares
+  `stop_container`); a failed stop is named, the others still stop, exit 1; journal `admin-stop-all` (`user=*` with
+  `--all-users`, `stopped=<user>/<project>,…`, `failed`), written only once confirmed. Users for `--all-users` are
+  found from the `fnkcsh.user` label of running managed containers, then each user's own containers by ownership
+  (`find_owned`): a recovery container or a container under a user's name with other labels is never stopped.
 - Messages go to the terminal (stderr), not to the journal; the journal gets the one `admin-<sub>` line, also when the
   command dies midway (`error="failed (exit status N)"`).
 
@@ -369,7 +381,8 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
 | `check-config` | kept; also `--account` for the defaults under `~` | `cli.ts`, `agent-config.ts` | R4 | done (#10) |
 | `add-user`, `remove-user` (revoke and stop), `list-users` | kept; command line in `authorized_keys` without Node; files under the account's home written as the account | `admin.ts`, `cli.ts` | R18 | done (#14) |
 | `status`, `projects` | kept | `admin-status.ts` | R21 | todo |
-| `remove-project`, `stop-all`, `support-export` | kept | `cli.ts`, `journal.ts` | gap | todo |
+| `remove-project`, `stop-all` | kept; `remove-project --delete` deletes under the inspection's lock hold | `cli.ts`, `agent.ts` `stopAll` | R33 | done |
+| `support-export` | kept | `journal.ts` | gap | todo |
 | `install.sh`: releases with `MANIFEST`, one `current` link, rollback, switch recovery, installer lock | kept, changed (see below); checks bash ≥ 5, docker, OpenSSH, flock, setpriv, getent, GNU tar, jq, gh instead of Node | `ctl/server/install.sh` | R20 | done (`server/install.sh`) |
 | `volume-backup.sh`, `render-reviewed.py` | kept, changed (see below) | `ctl/server/` | R22 | done (`server/volume-backup.sh`, `server/render-reviewed.py`) |
 | Node runtime on the host | dropped (plan) | — | R20 | done |

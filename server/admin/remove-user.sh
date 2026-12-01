@@ -21,7 +21,6 @@ source "$FNKC_LIB/users.sh"
 # shellcheck source=server/lib/docker.sh
 source "$FNKC_LIB/docker.sh"
 
-readonly STOP_SECONDS=90
 usage='usage: fnkc-ctl admin remove-user [--account <name>] [--agent-config <file>] <name> [--lose-work]'
 users_setup "$usage" lose-work "$@"
 ((${#USERS_ARGS[@]} == 1)) || die "$usage"
@@ -29,6 +28,8 @@ user="${USERS_ARGS[0]}"
 check_user "$user"
 # shellcheck source=server/lib/offboard.sh
 source "$FNKC_LIB/offboard.sh"
+# shellcheck source=server/lib/stop.sh
+source "$FNKC_LIB/stop.sh"
 
 joined() {
   local IFS=,
@@ -82,35 +83,9 @@ revoke() {
 }
 with_lock host "$FNKC_LOCK_TIMEOUT" -- revoke
 
-# stop_one <project>: stop the project's container if it is still the user's and runs; prints "stopped" if it did.
-stop_one() {
-  local name json
-  name="$(project_container "$user" "$1")"
-  json="$(own_object container "$user" "$1" "$name")"
-  [[ -n "$json" ]] || return 0
-  [[ "$(jq -r '.[0].State.Running' <<<"$json")" == true ]] || return 0
-  docker_ok -t $((STOP_SECONDS + 30)) -- stop --time "$STOP_SECONDS" -- "$name" >/dev/null
-  printf 'stopped\n'
-}
-
-containers="$(find_owned container "$user")"
-projects="$(jq -r --arg p "$LABEL_PROJECT" \
-  '.[] | select(.State.Running == true) | .Config.Labels[$p] // empty' <<<"$containers")"
-mapfile -t running <<<"$projects"
-stopped=() failed=()
-for project in "${running[@]}"; do
-  is_project "$project" || continue
-  # In the background, not in "$(...) || ...": errexit stays on in there, and one failure does not end the loop.
-  errf="$_USERS_TMP/stop-err" outf="$_USERS_TMP/stop-out" rc=0
-  (with_lock "project-$user-$project" "$FNKC_LOCK_TIMEOUT" -- stop_one "$project") >"$outf" 2>"$errf" &
-  wait "$!" || rc=$?
-  if ((rc == 0)); then
-    [[ "$(<"$outf")" != stopped ]] || stopped+=("$project")
-  else
-    why="$(head -n 1 -- "$errf")"
-    failed+=("$project: ${why#"$FNKC_LOG_TAG: "}")
-  fi
-done
+# Each running project stops under its project lock, as a stop of the user's own would (server/lib/stop.sh).
+stop_all "$user" "$_USERS_TMP"
+stopped=("${STOP_STOPPED[@]}") failed=("${STOP_FAILED[@]}")
 
 journal_set stopped "$(joined "${stopped[@]}")" failed "$(joined "${failed[@]}")"
 ((${#stopped[@]} == 0)) || printf 'stopped: %s\n' "$(joined "${stopped[@]}")"

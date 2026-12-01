@@ -6,10 +6,15 @@
 #   source "$FNKC_LIB/config.sh"; config_require ...   first: images.sh reads allowedImages and the staging folder
 #   source "$FNKC_LIB/removal.sh"                      sources images.sh (and through it docker.sh and lock.sh)
 #
-#   removal_inspect <user> <project> <sizes 0|1>
-#       the caller holds the project lock; sets an EXIT trap that removes its temporary folder. Sets REMOVAL_JSON (the RemovalCheck of src/protocol.ts, fingerprint
+#   removal_inspect <user> <project> <sizes 0|1> [<dir>]
+#       the caller holds the project lock. Its temporary files go to a new folder in <dir> (a private folder the
+#       caller removes, for a caller with an EXIT trap of its own); without <dir>, to a temporary folder that an EXIT
+#       trap removes. Sets REMOVAL_JSON (the RemovalCheck of src/protocol.ts, fingerprint
 #       included; volume sizes only with <sizes> 1), REMOVAL_CONTAINER_ID and REMOVAL_NETWORK_ID (the inspected IDs
 #       of the owned container and network, or empty). Returns 0; any refusal ends the process (see below).
+#   removal_delete              the caller still holds the lock of the inspection: delete what REMOVAL_JSON lists,
+#                               without force (container and network by their inspected IDs, volumes by name); sets
+#                               REMOVAL_REMOVED. A docker failure logs what was deleted before it and refuses.
 #   removal_trusted_image   print the newest environment image ID this host trusts (imageOnHost ready), or nothing
 #   removal_parse           stdin: the helper's output; stdout: {sizes, git?, content?} (parseRemovalOutput)
 #   removal_outside <project>   stdin: docker diff; stdout: outsideProject's sorted JSON array
@@ -41,6 +46,7 @@ readonly REMOVAL_READ_SECONDS=600
 readonly -a REMOVAL_READ_HELPER=(--user 1000:1000 --pids-limit 64)
 
 REMOVAL_JSON='' REMOVAL_CONTAINER_ID='' REMOVAL_NETWORK_ID='' REMOVAL_DIR=''
+REMOVAL_REMOVED=()
 
 # REMOVAL_SCRIPT: positron-remote's script, unchanged (src/removal-inspection.ts @ 9ff6fca, the template literal with
 # its escapes resolved). It reads the volumes mounted read-only (the project volume at /work, the others at
@@ -278,7 +284,7 @@ _removal_cleanup() {
 }
 
 removal_inspect() {
-  local user="${1-}" project="${2-}" sizes="${3-}" name net container='' volumes image='' dir
+  local user="${1-}" project="${2-}" sizes="${3-}" parent="${4-}" name net container='' volumes image='' dir
   local content root='' network='' fingerprint v pvol recovery
   local -a mounts=()
   check_user "$user"
@@ -315,9 +321,14 @@ removal_inspect() {
   [[ -n "$container" || "$volumes" != '[]' ]] || _removal_refuse "there is no project $project on this host"
 
   [[ -n "$image" ]] || image="$(removal_trusted_image)"
-  REMOVAL_DIR="$(mktemp -d)"
-  dir="$REMOVAL_DIR"
-  trap _removal_cleanup EXIT
+  if [[ -n "$parent" ]]; then
+    [[ -d "$parent" ]] || die "removal_inspect: no folder $parent"
+    dir="$(mktemp -d -- "$parent/removal.XXXXXX")"
+  else
+    REMOVAL_DIR="$(mktemp -d)"
+    dir="$REMOVAL_DIR"
+    trap _removal_cleanup EXIT
+  fi
   if [[ -n "$image" ]]; then
     while IFS= read -r v; do
       if [[ "$v" == "$pvol" ]]; then mounts+=(-v "$v:/work:ro"); else mounts+=(-v "$v:/v/$v:ro"); fi
@@ -370,4 +381,36 @@ removal_inspect() {
   fingerprint="${fingerprint%% *}"
   [[ "$fingerprint" =~ ^[0-9a-f]{64}$ ]] || die "cannot compute the fingerprint"
   REMOVAL_JSON="$(jq -c --arg f "$fingerprint" '.check + {fingerprint: $f}' <"$dir/check")"
+}
+
+# _removal_delete_one <name in the result> -- <docker args...>: one deletion.
+_removal_delete_one() {
+  local shown="$1" why project
+  shift 2
+  docker_capture -- "$@"
+  if ((DOCKER_STATUS == 0)); then
+    REMOVAL_REMOVED+=("$shown")
+    return 0
+  fi
+  why="${DOCKER_ERR%"${DOCKER_ERR##*[![:space:]]}"}"
+  ((DOCKER_STATUS != 124)) || why='operation timed out'
+  project="$(jq -r '.project' <<<"$REMOVAL_JSON")"
+  log warning "Deleting $project stopped at $shown; deleted before: ${REMOVAL_REMOVED[*]:-nothing}"
+  _removal_refuse "cannot delete $shown: ${why:-exit code $DOCKER_STATUS}"
+}
+
+removal_delete() {
+  local container network names v
+  local -a volumes=()
+  [[ -n "$REMOVAL_JSON" ]] || die "removal_delete: nothing inspected"
+  REMOVAL_REMOVED=()
+  container="$(jq -r '.container // ""' <<<"$REMOVAL_JSON")"
+  [[ -z "$container" ]] || _removal_delete_one "$container" -- rm -- "$REMOVAL_CONTAINER_ID"
+  names="$(jq -r '.volumes[].name' <<<"$REMOVAL_JSON")"
+  [[ -z "$names" ]] || mapfile -t volumes <<<"$names"
+  for v in "${volumes[@]}"; do
+    _removal_delete_one "$v" -- volume rm -- "$v"
+  done
+  network="$(jq -r '.network // ""' <<<"$REMOVAL_JSON")"
+  [[ -z "$network" ]] || _removal_delete_one "$network" -- network rm -- "$REMOVAL_NETWORK_ID"
 }
