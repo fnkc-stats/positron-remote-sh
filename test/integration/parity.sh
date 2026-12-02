@@ -108,6 +108,9 @@ sx mkdir -p /bundle
 docker cp -- "$REPO/server" "$SRV:/bundle/server"
 docker cp -- "$REPO/container" "$SRV:/bundle/container"
 sx chown -R root:root /bundle
+# install.sh validates its sshd drop-in with sshd -t, which needs host keys and the privilege separation directory
+sx ssh-keygen -A >/dev/null
+sx mkdir -p /run/sshd
 sx /bundle/server/install.sh >/dev/null
 jq -n --arg keys "$ETC/keys" --arg env "${ENV_IMAGE%@*}" --arg variant "$VARIANT_REPO" '{
   allowedImages: [$env, $variant], keysDir: $keys, limits: {memory: "2g", cpus: "1", pids: 512}, idleMinutes: 0,
@@ -119,8 +122,6 @@ step "user $USER_NAME and sshd"
 ssh-keygen -q -t ed25519 -N '' -C "$USER_NAME@ci" -f "$work/id"
 docker cp -- "$work/id.pub" "$SRV:/tmp/$USER_NAME.pub"
 sx "$P/fnkc-ctl" admin add-user "$USER_NAME" "/tmp/$USER_NAME.pub" >/dev/null
-sx ssh-keygen -A >/dev/null
-sx mkdir -p /run/sshd
 sx /usr/sbin/sshd
 hostkey="$(sx cat /etc/ssh/ssh_host_ed25519_key.pub)"
 [[ "$hostkey" =~ ^(ssh-ed25519\ [A-Za-z0-9+/]+=*)( .*)?$ ]] || fail "unexpected host key: $hostkey"
