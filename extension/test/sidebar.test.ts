@@ -73,8 +73,8 @@ test('a local listing error says what is wrong and promises a Docker start only 
   let listing: { host: string; error?: string; containers: ContainerInfo[] }[] = [];
   const cfg = { hosts: [{ name: 'local' }, { name: 'stats', ssh: 'stats.example' }] };
   const tree = new ProjectsTree(() => cfg as never, { info() {}, warn() {} }, undefined, async () => listing as never);
-  const hostRow = async (error: string, host = 'local') => {
-    listing = [{ host, error, containers: [] }];
+  const hostRow = async (error: string, host = 'local', unreachable?: boolean) => {
+    listing = [{ host, error, unreachable, containers: [] }];
     tree.refresh();
     const h = (await tree.getChildren()).find((i) => i.kind === 'host' && i.host === host)!;
     const t = tree.getTreeItem(h) as unknown as { description?: string; tooltip?: string };
@@ -112,7 +112,11 @@ test('a local listing error says what is wrong and promises a Docker start only 
   assert.match(other.tooltip, /unexpected end of JSON input/);
   assert.doesNotMatch(other.tooltip, starts);
 
-  const remote = await hostRow('ssh: connect to host stats.example port 22: Connection timed out', 'stats');
+  const remote = await hostRow('ssh: connect to host stats.example port 22: Connection timed out', 'stats', true);
   assert.equal(remote.description, 'unreachable');
   assert.doesNotMatch(remote.tooltip, starts);
+  // A host that answered with an error is not unreachable
+  const answered = await hostRow("host 'stats': docker ps failed", 'stats');
+  assert.equal(answered.description, 'error');
+  assert.match(answered.tooltip, /docker ps failed/);
 });
