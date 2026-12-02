@@ -118,8 +118,11 @@ resum() {
   [[ "$(tar -tzf fnkc-ctl-sh-server.tar.gz | cut -d/ -f1 | sort -u | tr '\n' ' ')" == "container server " ]]
   [[ "$(tar -xOzf fnkc-ctl-sh-server.tar.gz server/VERSION)" == 0.4.7 ]]
   [[ "$(jq -c . fnkcsh-projects-compat.json)" == '{"capabilities":["long-running-v1","content-removal-v1"],"protocol":1}' ]]
-  cmp -- fnkc "$REPO_ROOT/client/fnkc"
   [[ -x fnkc ]]
+  [[ "$(./fnkc --version)" == "fnkc 0.4.7" ]]
+  git -C "$W" show HEAD:client/fnkc >"$BATS_TEST_TMPDIR/client-original"
+  sed 's/^FNKC_VERSION="0\.4\.7"/FNKC_VERSION="dev"/' fnkc >"$BATS_TEST_TMPDIR/client-unstamped"
+  cmp -- "$BATS_TEST_TMPDIR/client-original" "$BATS_TEST_TMPDIR/client-unstamped"
   verify 0.4.7 "$OUT"
 }
 
@@ -299,6 +302,18 @@ resum() {
   [[ "$stderr" == *"server/VERSION is 0.4.7, not 0.4.8"* ]]
 }
 
+@test "verify: fnkc must report the release version, including after download without an exec bit" {
+  build
+  chmod 0644 -- "$OUT/fnkc"
+  verify 0.4.7 "$OUT"
+
+  git -C "$W" show HEAD:client/fnkc >"$OUT/fnkc"
+  resum "$OUT"
+  run --separate-stderr verify 0.4.7 "$OUT"
+  assert_status 1
+  [[ "$stderr" == *'fnkc --version did not report fnkc 0.4.7'* ]]
+}
+
 @test "verify: a bundle with a link or a stray top-level directory is refused" {
   build
   local s="$BATS_TEST_TMPDIR/s"
@@ -331,6 +346,8 @@ resum() {
       --signer-workflow fnkc-stats/positron-remote-sh/.github/workflows/release.yml --source-ref refs/heads/main
   done
   fake_reply -s 1 -e 'no matching attestation' -- gh attestation verify fnkc
+  git -C "$W" show HEAD:client/fnkc >"$OUT/fnkc"
+  resum "$OUT"
   run --separate-stderr verify 0.4.7 "$OUT" --attest fnkc-stats/positron-remote-sh
   assert_status 1
   [[ "$stderr" == *"fnkc: no valid attestation"* ]]
@@ -394,12 +411,12 @@ EOF
 @test "publish: a download that differs from the build is retried, then the draft stays unpublished" {
   publish_setup
   cp -R -- "$OUT" "$BATS_TEST_TMPDIR/bad"
-  printf 'x' >>"$BATS_TEST_TMPDIR/bad/fnkcsh-projects.vsix"
+  git -C "$W" show HEAD:client/fnkc >"$BATS_TEST_TMPDIR/bad/fnkc"
   resum "$BATS_TEST_TMPDIR/bad"
   export SERVED="$BATS_TEST_TMPDIR/bad"
   run --separate-stderr publish 0.4.7 "$OUT" "$C"
   assert_status 1
-  [[ "$stderr" == *"the downloaded fnkcsh-projects.vsix differs from the build"* ]]
+  [[ "$stderr" == *"the downloaded fnkc differs from the build"* ]]
   [[ "$stderr" == *"could not be completed; run the workflow again"* ]]
   [[ "$(fake_calls gh | grep -c 'release download')" -eq 3 ]]
   # the retries upload into the draft the first attempt made
