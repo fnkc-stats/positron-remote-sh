@@ -270,7 +270,7 @@ refute_read() {
   rm -f -- "$FAKE_DIR/helper.status"
   : >"$FAKE_DIR/fail.volume"
   query
-  [[ "$(reason)" == 'cannot inspect project volume: Error response from daemon: the daemon is down' ]]
+  [[ "$(reason)" == 'cannot inspect project volume: docker failed with exit code 1 (details in the server journal)' ]]
 }
 
 @test "checkout: hostile helper output is refused value by value" {

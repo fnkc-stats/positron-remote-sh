@@ -299,3 +299,28 @@ ISO='^"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z"$'
   [[ "$stderr" == $'Warning: first\nWarning: second' ]]
   [[ "$(journal_lines)" =~ command=keep\ project=p\ until=\"2026-11-28\ 10:00\"\ ms=[0-9]+\ result=ok\ warnings=\"first\ \|\ second\" ]]
 }
+
+@test "docker errors: a failed docker call's stderr goes to the journal only, never to the reply or stderr" {
+  # A mixed inspect failure in find_owned: docker's stderr names another user's object.
+  fake_reply -o $'id1\nid2' -- docker ps -aq --no-trunc
+  fake_reply -s 1 -e $'Error: No such object: id1\nError: permission denied on fnkcsh-bob-secret' -- docker container inspect
+  stub_request keep 'source "$FNKC_LIB/docker.sh"; x="$(find_owned container "$FNKC_USER" p)"; echo "{}"'
+  run --separate-stderr gateway 'agent keep p'
+  assert_status 1
+  [[ "$output" == '{"ok":false,"error":"internal error: keep failed (status 1)"}' ]]
+  [[ "$stderr" == *'cannot inspect containers: docker failed with exit code 1 (details in the server journal)'* ]]
+  [[ "$output$stderr" != *bob* ]]
+  journal_lines | tail -1 | grep -qF 'docker: Error: No such object: id1?Error: permission denied on fnkcsh-bob-secret'
+
+  # A refusal through fail gets the same generic text; a timeout still says so.
+  fake_reply -s 3 -e 'Error: volume fnkcsh-bob-x is in use' -- docker volume rm
+  stub_request keep 'source "$FNKC_LIB/docker.sh"; docker_capture -- volume rm -- v; fail "cannot delete v: $(_docker_why)"'
+  run --separate-stderr gateway 'agent keep p'
+  assert_status 1
+  [[ "$output" == '{"ok":false,"error":"cannot delete v: docker failed with exit code 3 (details in the server journal)"}' ]]
+  [[ "$output$stderr" != *bob* ]]
+  journal_lines | tail -1 | grep -q 'result=error error=.*warnings="docker: Error: volume fnkcsh-bob-x is in use"'
+  stub_request keep 'source "$FNKC_LIB/docker.sh"; DOCKER_STATUS=124 DOCKER_ERR=bob; fail "x: $(_docker_why)"'
+  run --separate-stderr gateway 'agent keep p'
+  [[ "$output" == '{"ok":false,"error":"x: operation timed out"}' ]]
+}

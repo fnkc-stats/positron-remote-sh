@@ -156,17 +156,15 @@ _removal_refuse() {
   die "$1"
 }
 
-# _removal_docker <what> -- <args...>: docker_capture, refusing with "<what>: <docker's error>" on a failure.
+# _removal_docker <what> -- <args...>: docker_capture, refusing with "<what>: <why>" on a failure (_docker_why: in a
+# request, docker's stderr goes to the journal only).
 _removal_docker() {
   local what="$1" why
   shift
   docker_capture "$@"
   ((DOCKER_STATUS != 0)) || return 0
-  why="$DOCKER_ERR"
-  why="${why#"${why%%[![:space:]]*}"}"
-  why="${why%"${why##*[![:space:]]}"}"
-  ((DOCKER_STATUS != 124)) || why='operation timed out'
-  _removal_refuse "$what: ${why:-exit code $DOCKER_STATUS}"
+  why="$(_docker_why)"
+  _removal_refuse "$what: $why"
 }
 
 # _removal_object <kind> <user> <project> <name>: print the inspect array of the user's project object, nothing if
@@ -236,8 +234,9 @@ _removal_writable() {
       printf '%s' "$?" >"$dir/cp.status"; } | sha256sum)"
     rc="$(<"$dir/cp.status")"
     if [[ "$rc" != 0 ]]; then
-      [[ "$rc" != 124 && "$rc" != 137 ]] || _removal_refuse "cannot read the container's changes: operation timed out"
-      _removal_refuse "cannot read the container's changes: $(tail -n 1 -- "$dir/cp.err")"
+      [[ "$rc" != 137 ]] || rc=124
+      DOCKER_STATUS="$rc" DOCKER_ERR="$(tail -n 1 -- "$dir/cp.err")"
+      _removal_refuse "cannot read the container's changes: $(_docker_why)"
     fi
     digest="${digest%% *}"
     [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || die "cannot hash the container's changes"
@@ -362,11 +361,10 @@ _removal_delete_one() {
     REMOVAL_REMOVED+=("$shown")
     return 0
   fi
-  why="${DOCKER_ERR%"${DOCKER_ERR##*[![:space:]]}"}"
-  ((DOCKER_STATUS != 124)) || why='operation timed out'
+  why="$(_docker_why)"
   project="$(jq -r '.project' <<<"$REMOVAL_JSON")"
   log warning "Deleting $project stopped at $shown; deleted before: ${REMOVAL_REMOVED[*]:-nothing}"
-  _removal_refuse "cannot delete $shown: ${why:-exit code $DOCKER_STATUS}"
+  _removal_refuse "cannot delete $shown: $why"
 }
 
 removal_delete() {

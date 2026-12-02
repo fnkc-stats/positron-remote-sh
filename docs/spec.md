@@ -122,6 +122,12 @@ One line of JSON on stdout, written with `jq -n --arg`/`--argjson` (`src/serve.t
 `code`, `imageMissing` and `checkoutPins` appear only where they apply: `imageMissing` with code `image-missing`,
 `checkoutPins` with code `checkout-pins`. Exit status 0 for ok, 1 for an error.
 
+Docker's own error text never reaches the client (changed, R42): it can name other users' objects (a mixed
+`inspect` failure while listing). In a request, a failed docker call reads `docker failed with exit code <n> (details
+in the server journal)` in the reply, in `die` text on stderr and in warnings; a timeout still reads `operation timed
+out`. Docker's stderr goes to the request's journal line, as a `docker: …` entry of `warnings`. Admin commands
+(trusted operators) keep docker's text (`_docker_why` in `server/lib/docker.sh`).
+
 ### Error codes
 
 From `src/errors.ts`; the complete list (a new one is its own task).
@@ -194,7 +200,8 @@ One line per request and per admin command through `logger -t fnkc-ctl-sh -p use
 `key=value` pairs (`src/journal.ts` `formatLine`: values with spaces, quotes, `=` or non-printable characters are
 JSON-quoted, at most 1000 characters). Fields: `user`, `from` (first word of `SSH_CONNECTION`), `command`,
 `project` or `image`, for `start` also `revision`, `image`, `positron`, `client`, `running`, `created`,
-`updatePending`; then `ms`, `result` (`ok`/`error`), `code`, `error`, `warnings` (joined by ` | `), `ctl` (version).
+`updatePending`; then `ms`, `result` (`ok`/`error`), `code`, `error`, `warnings` (joined by ` | `; also
+`docker: <stderr>` of each failed docker call, see «Reply envelope»), `ctl` (version).
 Admin lines: `command=admin-<sub>`, `by` (`$SUDO_USER`), and the fields `src/cli.ts` sets per command. A host
 without `logger` loses the line, never the request. Task: R3 (requests), R18 (admin).
 
