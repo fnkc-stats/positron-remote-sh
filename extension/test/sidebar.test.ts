@@ -18,7 +18,7 @@ const box = (project: string, running: boolean): ContainerInfo =>
 test('a pending update shows on the running project row until the host shows that container stopped', async () => {
   const store = memory();
   const pending = new PendingUpdates(store);
-  let listing: { host: string; error?: string; containers: ContainerInfo[] }[] = [];
+  let listing: { host: string; error?: string; unreachable?: boolean; containers: ContainerInfo[] }[] = [];
   const cfg = { hosts: [{ name: 'stats', ssh: 'stats.example' }, { name: 'other', ssh: 'other.example' }] };
   const tree = new ProjectsTree(() => cfg as never, { info() {}, warn() {} }, pending, async () => listing as never);
   const rows = async () => {
@@ -70,7 +70,7 @@ test('an Open without a pending update clears it', async () => {
 });
 
 test('a local listing error says what is wrong and promises a Docker start only when the daemon is offline', async () => {
-  let listing: { host: string; error?: string; containers: ContainerInfo[] }[] = [];
+  let listing: { host: string; error?: string; unreachable?: boolean; containers: ContainerInfo[] }[] = [];
   const cfg = { hosts: [{ name: 'local' }, { name: 'stats', ssh: 'stats.example' }] };
   const tree = new ProjectsTree(() => cfg as never, { info() {}, warn() {} }, undefined, async () => listing as never);
   const hostRow = async (error: string, host = 'local', unreachable?: boolean) => {
