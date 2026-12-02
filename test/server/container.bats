@@ -51,7 +51,7 @@ L='{"fnkcsh.managed":"1","fnkcsh.user":"alice","fnkcsh.project":"a.b"}'
     --label fnkcsh.managed=1 --label fnkcsh.user=alice --label fnkcsh.project=a.b
     --label "fnkcsh.repository=$REPO" --restart no --platform linux/amd64
     --label "fnkcsh.provenance=$IMG|fnkc-stats/positron-remote|.github/workflows/positron.yml"
-    --network fnkcsh-alice-a.b-net -p 127.0.0.1::22 --add-host gitea.example:10.0.0.5
+    --network fnkcsh-alice-a.b-net --add-host gitea.example:10.0.0.5
     --log-driver json-file --log-opt max-size=10m --log-opt max-file=3
     -e "SSH_PUBLIC_KEY=$KEY" -e FNKC_PROJECT=a.b -e "FNKC_IMAGE_DIGEST=$IMG" -e FNKC_IDLE_MINUTES=30
     -e FNKC_CRAN_MIRROR=https://mirror.truenetwork.ru/CRAN/ -e OMP_NUM_THREADS=2 -e OPENBLAS_NUM_THREADS=1
@@ -256,7 +256,7 @@ L='{"fnkcsh.managed":"1","fnkcsh.user":"alice","fnkcsh.project":"a.b"}'
   local line
   line="$(fake_calls docker)"
   [[ "$line" == "docker create --label fnkcsh.setup=$SETUP --label fnkcsh.revision=$REV --name fnkcsh-alice-a.b "* ]]
-  [[ "$line" == *" --network $NET_ID -p 127.0.0.1::22 "* ]]
+  [[ "$line" == *" --network $NET_ID --add-host "* && "$line" != *" -p "* ]]
   [[ "$line" == *" --entrypoint /usr/local/bin/fnkc-entrypoint -- $IMG_ID" ]]
   [[ "$line" == *"FNKC_IMAGE_DIGEST=$IMG "* && "$line" != *"-net "* ]]
 }

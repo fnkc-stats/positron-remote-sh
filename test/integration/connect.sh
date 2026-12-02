@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Integration (CI, the runner's Docker): `fnkc-ctl agent connect` against a real environment image run with the full
-# hardening flags of a project container (positron-remote src/agent.ts createArgs, minus the published port, which
-# the sshd -i path does not need). Checks with a real OpenSSH client through the gateway as ProxyCommand:
+# Integration (CI, the runner's Docker): `fnkc-ctl agent connect` against a real environment image, in a container
+# set up the way `start` sets it up: the server's own container.sh (create_args, ensure_volumes, ensure_network,
+# container_setup, create_container, copy_scripts, so the real container/entrypoint.sh and every hardening flag),
+# then start.sh's readiness check (READY_HEALTH within READY_CHECKS × READY_POLL_SECONDS, read from start.sh).
+# Checks:
+#   0. container/*.R parse with the image's own R
 #   1. a login as analyst works over `docker exec -i <id> /usr/sbin/sshd -i`, with the host key pinned
 #   2. the session is an sshd process of analyst, so the idle watch (ps -u analyst -o comm=) counts it
 #   3. TCP forwarding works over the stream (Positron forwards its server port; here -W to the container's port 22)
@@ -18,18 +21,23 @@ REPO="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 IMAGE=ghcr.io/fnkc-stats/r-env@sha256:13f9a16cc0fdae21e96a08d3fb7b1e937360de80991c0318ac7dda512514e24d
 USER_NAME=cir7
 PROJECT=connect
+REPOSITORY="ssh://git@git.example.invalid/$USER_NAME/$PROJECT.git"
+REVISION=0123456789abcdef0123456789abcdef01234567
 C="fnkcsh-$USER_NAME-$PROJECT"
 NET="$C-net"
-VOLUMES=("$C-project" "$C-data" "$C-library")
 MARK="$IMAGE|fnkc-stats/positron-remote|.github/workflows/positron.yml"
-CAPS=(AUDIT_WRITE CHOWN DAC_OVERRIDE FOWNER KILL NET_BIND_SERVICE SETGID SETUID SYS_CHROOT)
-H=/home/analyst
 
 work=''
 cleanup() {
+  local v
   docker rm -f -- "$C" >/dev/null 2>&1 || true
   docker network rm -- "$NET" >/dev/null 2>&1 || true
-  docker volume rm -- "${VOLUMES[@]}" >/dev/null 2>&1 || true
+  # The extensions volume's name depends on the image's Positron build: every volume of this fixture's project.
+  while IFS= read -r v; do
+    [[ "$v" =~ ^fnkcsh-(ext-)?$USER_NAME-$PROJECT-[A-Za-z0-9-]+$ ]] || continue
+    docker volume rm -- "$v" >/dev/null 2>&1 || true
+  done < <(docker volume ls -q --filter "label=fnkcsh.user=$USER_NAME" --filter "label=fnkcsh.project=$PROJECT" ||
+    true)
   [[ -z "$work" ]] || rm -rf -- "$work"
 }
 trap cleanup EXIT
@@ -44,75 +52,91 @@ fail() {
 cleanup
 work="$(mktemp -d)"
 
+# start.sh's readiness, read from the file rather than copied, so this check follows it.
+start_sh="$REPO/server/requests/start.sh"
+line="$(grep -E '^readonly READY_HEALTH=' -- "$start_sh")" || fail "no READY_HEALTH in $start_sh"
+[[ "$line" =~ ^readonly\ READY_HEALTH=\'([^\']+)\'$ ]] || fail "unexpected READY_HEALTH line: $line"
+READY_HEALTH="${BASH_REMATCH[1]}"
+line="$(grep -E '^readonly READY_CHECKS=' -- "$start_sh")" || fail "no READY_CHECKS in $start_sh"
+[[ "$line" =~ ^readonly\ READY_CHECKS=([0-9]+)\ READY_POLL_SECONDS=([0-9]+(\.[0-9]+)?)( |$) ]] ||
+  fail "unexpected READY_CHECKS line: $line"
+READY_CHECKS="${BASH_REMATCH[1]}" READY_POLL_SECONDS="${BASH_REMATCH[2]}"
+
 step "pull $IMAGE"
 docker pull --platform linux/amd64 -- "$IMAGE" >/dev/null
+
+step "0. container/*.R parse with the image's R"
+want="$(find "$REPO/container" -maxdepth 1 -name '*.R' -type f | wc -l)"
+((want > 0)) || fail "no container/*.R files"
+# shellcheck disable=SC2016 # R code, not shell
+out="$(docker run --rm --platform linux/amd64 --network none --user 65534:65534 --cap-drop ALL \
+  --security-opt no-new-privileges -e HOME=/tmp -v "$REPO/container:/fnkc:ro" --entrypoint Rscript -- "$IMAGE" \
+  --vanilla -e 'for (f in list.files("/fnkc", pattern = "[.]R$", full.names = TRUE)) {
+    invisible(parse(f, keep.source = FALSE)); cat("parsed", basename(f), "\n") }' 2>&1)" ||
+  fail "R could not parse container/*.R: $out"
+printf '%s\n' "$out"
+(($(grep -c '^parsed ' <<<"$out") == want)) || fail "parsed fewer than $want files"
 
 step "keys and gateway config"
 ssh-keygen -q -t ed25519 -N '' -C "$USER_NAME@ci" -f "$work/id"
 mkdir -p -- "$work/keys"
 cp -- "$work/id.pub" "$work/keys/$USER_NAME.pub"
+# keysDir set: requireProvenance defaults to true, so create_args writes the provenance mark connect checks.
 jq -n --arg k "$work/keys" --arg l "$work/locks" '{keysDir: $k, lockDir: $l}' >"$work/agent.json"
 jq '.provenanceRepository = "someone/else"' "$work/agent.json" >"$work/agent-other.json"
 
-# The SSH part of positron-remote's ctl/container/entrypoint.sh (R9 ports the whole file): the login key, mount
-# points owned by analyst, fresh host keys, sshd's privilege separation directory, sshd -D.
-cat >"$work/entrypoint" <<'EOF'
-#!/bin/sh
-set -e
-U=analyst
-H="/home/$U"
-install -d -m 700 -o "$U" -g "$U" "$H/.ssh"
-printf '%s\n' "$SSH_PUBLIC_KEY" > "$H/.ssh/authorized_keys"
-chown "$U:$U" "$H/.ssh/authorized_keys"
-chmod 600 "$H/.ssh/authorized_keys"
-for d in "$H/.positron-server" "$H/.positron-server/data" "$H/.fnkc-library" "$H/$FNKC_PROJECT"; do
-  if [ -d "$d" ] && [ "$(stat -c %u "$d")" = 0 ]; then chown "$U:$U" "$d"; fi
-done
-ssh-keygen -A >/dev/null
-mkdir -p /run/sshd
-/usr/sbin/sshd -D -e &
-SSHD=$!
-trap 'kill -TERM "$SSHD"; wait "$SSHD"; exit 0' TERM INT
-wait "$SSHD"
-EOF
-chmod 755 -- "$work/entrypoint"
+step "create and start $C as start does (server/lib/container.sh)"
+export FNKC_LIB="$REPO/server/lib" FNKC_LOG=stderr
+# shellcheck source=server/lib/core.sh
+source "$FNKC_LIB/core.sh"
+# shellcheck source=server/lib/config.sh
+source "$FNKC_LIB/config.sh"
+config_require "$work/agent.json"
+# shellcheck source=server/lib/container.sh
+source "$FNKC_LIB/container.sh"
+container_host
+[[ "$HOST_ARCH" == x64 ]] || fail "this fixture pulls linux/amd64; host is $HOST_ARCH"
+image_json="$(docker image inspect -- "$IMAGE")"
+image_id="$(jq -r '.[0].Id // "" | strings' <<<"$image_json")"
+arch="$(image_arch "$image_json")"
+[[ "$arch" == "$HOST_ARCH" ]] || fail "image architecture $arch"
+built="$(jq -r '.[0].Config.Labels // {} | [.["positron.version"], .["positron.commit"]] | map(strings) | join(" ")' \
+  <<<"$image_json")"
+read -r positron_version positron_commit _ <<<"$built"
+# start refuses an image without a Positron server (check_positron). This pin carries no such labels, and connect
+# does not need them, so only the extensions volume's name falls back to a fixed build.
+if [[ -n "${positron_commit-}" ]]; then
+  check_positron "$image_json" "$IMAGE" "$positron_version" "$positron_commit"
+else
+  echo "note: $IMAGE has no positron.version/positron.commit labels; check_positron skipped"
+  positron_commit=$REVISION
+fi
+ext="$(extensions_volume "$USER_NAME" "$PROJECT" "$arch" "$positron_commit")"
+create_args "$USER_NAME" "$PROJECT" "$REPOSITORY" "$IMAGE" "$arch" "$(<"$work/id.pub")" "$ext" "$HOST_CPUS"
+setup="$(container_setup "$image_id")"
+ensure_volumes "$USER_NAME" "$PROJECT" "$(project_volume "$USER_NAME" "$PROJECT" project)" \
+  "$(project_volume "$USER_NAME" "$PROJECT" data)" "$(project_volume "$USER_NAME" "$PROJECT" library)" "$ext"
+network_id="$(ensure_network "$USER_NAME" "$PROJECT")"
+id="$(create_container "$setup" "$REVISION" "$image_id" "$network_id")"
+copy_scripts "$id"
+mark="$(docker inspect -f '{{index .Config.Labels "fnkcsh.provenance"}}' -- "$id")"
+[[ "$mark" == "$MARK" ]] || fail "provenance mark: $mark"
+docker start -- "$id" >/dev/null
 
-step "create $C with the hardening flags"
-docker network create --label fnkcsh.managed=1 --label "fnkcsh.user=$USER_NAME" --label "fnkcsh.project=$PROJECT" \
-  -- "$NET" >/dev/null
-for v in "${VOLUMES[@]}"; do
-  docker volume create --label fnkcsh.managed=1 --label "fnkcsh.user=$USER_NAME" --label "fnkcsh.project=$PROJECT" \
-    -- "$v" >/dev/null
-done
-cap_args=()
-for c in "${CAPS[@]}"; do cap_args+=(--cap-add "$c"); done
-docker create --name "$C" --hostname "$PROJECT" \
-  --label fnkcsh.managed=1 --label "fnkcsh.user=$USER_NAME" --label "fnkcsh.project=$PROJECT" \
-  --label "fnkcsh.repository=ssh://git@git.example.invalid/$USER_NAME/$PROJECT.git" --restart no \
-  --platform linux/amd64 --label "fnkcsh.provenance=$MARK" --network "$NET" \
-  --log-driver json-file --log-opt max-size=10m --log-opt max-file=3 \
-  -e "SSH_PUBLIC_KEY=$(<"$work/id.pub")" -e "FNKC_PROJECT=$PROJECT" -e "FNKC_IMAGE_DIGEST=$IMAGE" \
-  -e FNKC_IDLE_MINUTES=0 -e FNKC_CRAN_MIRROR=https://mirror.truenetwork.ru/CRAN/ \
-  -e OMP_NUM_THREADS=1 -e OPENBLAS_NUM_THREADS=1 \
-  -v "$C-project:$H/$PROJECT" -v "$C-data:$H/.positron-server/data" -v "$C-library:$H/.fnkc-library" \
-  --memory 2g --memory-swap 2g --cpus 1 --pids-limit 512 --ulimit core=0 \
-  --cap-drop ALL "${cap_args[@]}" --security-opt no-new-privileges \
-  --init --entrypoint /usr/local/bin/fnkc-entrypoint -- "$IMAGE" >/dev/null
-docker cp -- "$work/entrypoint" "$C:/usr/local/bin/fnkc-entrypoint"
-docker start -- "$C" >/dev/null
-
-step "wait for host keys and sshd"
-ready=0
-for _ in $(seq 60); do
-  if docker exec -- "$C" sh -c 'test -s /etc/ssh/ssh_host_ed25519_key.pub && test -d /run/sshd && pgrep -x sshd' \
-    >/dev/null 2>&1; then
-    ready=1
+step "readiness as start checks it ($READY_CHECKS checks, $READY_POLL_SECONDS s apart)"
+hostkey=''
+for ((i = 0; i < READY_CHECKS; i++)); do
+  [[ "$(docker inspect -f '{{.State.Running}}' -- "$id")" == true ]] || fail "container failed to start"
+  why=''
+  if hostkey="$(docker exec -- "$id" cat /etc/ssh/ssh_host_ed25519_key.pub 2>&1)" &&
+    why="$(docker exec -- "$id" sh -c "$READY_HEALTH" 2>&1)"; then
     break
   fi
-  sleep 1
+  why="${why:-$hostkey}" hostkey=''
+  sleep "$READY_POLL_SECONDS"
 done
-((ready)) || fail "container did not become ready"
-hostkey="$(docker exec -- "$C" cat /etc/ssh/ssh_host_ed25519_key.pub)"
+[[ -n "$hostkey" ]] || fail "not ready after $READY_CHECKS checks: $why"
+echo "ok: ready after $((i + 1)) checks"
 [[ "$hostkey" =~ ^(ssh-ed25519\ [A-Za-z0-9+/]+=*)( .*)?$ ]] || fail "unexpected host key: $hostkey"
 printf 'fnkcsh-%s %s\n' "$PROJECT" "${BASH_REMATCH[1]}" >"$work/known_hosts"
 
