@@ -3,7 +3,7 @@
 # repository this script lives in (release.yml; docs/spec.md «Release»):
 #   fnkc-ctl-sh-server.tar.gz       the server bundle: server/ and container/ at the top level, as committed (exec
 #                                   bits kept), with server/VERSION stamped to <version>; what server/install.sh installs
-#   fnkc                            the bash client (client/fnkc)
+#   fnkc                            the executable bash client (client/fnkc), stamped to <version>
 #   fnkcsh-projects.vsix            the extension, built by `npm run package` with its version set to <version>
 #   fnkcsh-projects-compat.json     what the extension needs from every server: {"protocol": n, "capabilities": [...]}
 #                                   (its PROTOCOL_VERSION and CAPABILITIES, compared with each server's `ping`)
@@ -107,12 +107,16 @@ done
 git archive --format=tar HEAD -- server container | tar -x -C "$stage" -f -
 printf '%s\n' "$version" >"$stage/server/VERSION"
 
-# The client: as committed, executable
+# Stamp the committed development version before checking and hashing the client.
 check_dir="$stage/check"
 mkdir -- "$check_dir"
 jq -cS . -- "$compat" >"$check_dir/$COMPAT"
 [[ "$(git ls-tree --full-tree HEAD -- client/fnkc | cut -d' ' -f1)" == 100755 ]] || die "client/fnkc is not an executable file at HEAD"
-git cat-file blob HEAD:client/fnkc >"$check_dir/$CLIENT"
+git cat-file blob HEAD:client/fnkc | awk -v version="$version" '
+  /^FNKC_VERSION="dev"([[:blank:]]|$)/ { sub(/"dev"/, "\"" version "\""); stamps++ }
+  { print }
+  END { if (stamps != 1) exit 1 }
+' >"$check_dir/$CLIENT" || die "client/fnkc must have exactly one development version stamp at HEAD"
 chmod 0755 -- "$check_dir/$CLIENT"
 check_compatibility "$stage/server/fnkc-ctl" "$check_dir"
 
