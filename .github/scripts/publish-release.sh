@@ -62,7 +62,7 @@ upload_and_check() {
   fi
   rm -rf -- "$tmp/back" && mkdir -- "$tmp/back" || return 1
   gh release download "$tag" --dir "$tmp/back" || return 1
-  "$here/verify-release.sh" "$version" "$tmp/back" >/dev/null || return 1
+  # Match the local build before verify-release.sh runs the downloaded client's version command.
   local f
   for f in "${files[@]}"; do
     cmp -s -- "$f" "$tmp/back/${f##*/}" || {
@@ -70,6 +70,7 @@ upload_and_check() {
       return 1
     }
   done
+  "$here/verify-release.sh" "$version" "$tmp/back" >/dev/null || return 1
 }
 
 n=1
