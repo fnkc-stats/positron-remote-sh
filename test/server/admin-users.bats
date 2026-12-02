@@ -102,7 +102,7 @@ $(line_of alice ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOfakeKeyForTestsOnly)"
   done
   run admin add-user -x "$KEY"
   assert_status 1
-  assert_output_contains 'usage: fnkc-ctl admin add-user'
+  assert_output_contains 'usage: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin add-user'
   [ ! -e "$AUTH" ] && [ ! -e "$KEYS" ]
   refute_called docker
 }
@@ -212,14 +212,14 @@ $(line_of alice ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOfakeKeyForTestsOnly)"
   assert_output_contains 'admin nosuch: no such command in this release'
   run "$REPO_ROOT/server/fnkc-ctl" admin '../serve'
   assert_status 1
-  assert_output_contains 'usage: fnkc-ctl admin <command>'
+  assert_output_contains 'usage: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin <command>'
   run "$REPO_ROOT/server/fnkc-ctl" admin
   assert_status 1
-  assert_output_contains 'usage: fnkc-ctl admin <command>'
+  assert_output_contains 'usage: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin <command>'
   if ((EUID != 0)); then
     run "$REPO_ROOT/server/fnkc-ctl" admin list-users
     assert_status 1
-    assert_output_contains 'admin commands require root'
+    assert_output_contains 'admin commands require root: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin list-users'
   fi
   printf '{}\n' >"$BATS_TEST_TMPDIR/empty.json"
   run --separate-stderr "$REPO_ROOT/server/fnkc-ctl" admin check-config --account nobody "$BATS_TEST_TMPDIR/empty.json"
