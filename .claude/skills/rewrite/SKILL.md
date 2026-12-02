@@ -33,7 +33,9 @@ question per limit window), except that the resume prompt is `/rewrite <the same
 ## Claims (several chats may coordinate the same queue)
 As `.claude/skills/audit-fix/SKILL.md` «Claims», with the lock `lock="$main/docs/queue/.queue.lock"` and the 6-hour
 claim rule. Lock every queue edit, re-read the queue under the lock, claim before launch, release (restore the
-previous Status) for claimed tasks you do not launch.
+previous Status) for claimed tasks you do not launch. For Status changes use
+`.claude/bin/plan-status.sh [--expect <regex>] "$main/docs/queue/rewrite.md" <ID> "<status>"`: it takes the lock,
+and `--expect '^open$'` claims atomically (exit 3: taken, pick another). Hand-write a locked edit only to add rows.
 
 ## Steps
 1. **Read the queue.** A task is **ready** when its Status is `open` (or a claim older than 6 hours with no branch
@@ -51,7 +53,9 @@ previous Status) for claimed tasks you do not launch.
 5. **Claim, then launch** up to `--max` rewrite-builder agents (Agent tool, `subagent_type: "rewrite-builder"`,
    `isolation: "worktree"`). Pass: the absolute queue path, task ID, the exact task text and any recorded answer,
    assigned branch (from the queue, or `feat|build|ci|docs/<short-name>`), its plan phase, and the likely files.
-6. **Track.** Wait for task notifications; do not poll runs or read their output files. As each run reports, under
+   **Model**: pass `model: "sonnet"` for small tasks (`(S)` in the task text) that do not touch the gateway, ownership, image
+   verification, keys, backups, `install.sh` or release workflows; otherwise leave the agent's default (opus).
+6. **Track.** Wait for task notifications; do not poll runs or read their output files. Read queue rows with `grep`, never the whole queue. As each run reports, under
    the lock: replace your claim with its first line and today's date, and **add its `Follow-up:` lines as new
    tasks** (next free ID `R<n>`, `open`, `After` from the line, in the same group). With `--refill`, re-read the
    queue and launch the next ready task that is untaken and independent of everything still running (Usage gate

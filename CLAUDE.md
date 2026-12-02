@@ -36,6 +36,8 @@ findings they affect; otherwise (base changed, history rewritten, scope unclear)
 
 Token hygiene for long commands: redirect `./lint.sh`, test runs and `gh pr checks --watch` to a log file and show
 only the result or `tail -40` on failure; use `gh run view --job <id> --log-failed | tail -80`, never full logs.
+Wait for CI with `.claude/bin/ci-wait.sh <pr>` and change plan or queue Status cells with
+`.claude/bin/plan-status.sh`, both in the foreground (Bash timeout 600000), never as background tasks or `sleep` loops.
 
 Agent definitions live in `.claude/agents/`. When adding one, add its row here.
 

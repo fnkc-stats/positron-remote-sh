@@ -37,6 +37,15 @@ ship it. The user has authorized you to commit, push, open the PR, and merge aft
 - Do not run Docker integration fixtures locally (fixed container names clash between parallel runs); CI covers
   them. bats unit tests with the fake `docker` are fine.
 
+## Turn economy (every turn re-reads your whole context, so turns and context size are the cost)
+- Batch: independent reads, greps and edits go in **one response** as parallel tool calls, or one Bash call with
+  several `sed -n` ranges. Write a new file with one Write; make several changes to one file in one pass.
+- Read ranges, not files (at most ~150 lines each); never re-read what you just wrote or edited.
+- The old positron-remote source (`../positron-remote`) only when `reference/` and the spec do not answer, and then
+  only the function in question.
+- Waiting: `./lint.sh` and `.claude/bin/ci-wait.sh` run in the **foreground** with Bash `timeout: 600000`. Never
+  `run_in_background`, `sleep`, or `until` loops over task output files: each check-in is a full-context turn.
+
 ## Procedure
 1. **Confirm**: echo task ID, branch name (from the queue, or `feat|build|ci|docs/<short-name>`), dependencies.
 2. **Branch**: in your worktree, on a new branch from fresh `origin/main`. If the branch already exists locally or on
@@ -55,12 +64,12 @@ ship it. The user has authorized you to commit, push, open the PR, and merge aft
    or compatibility; `docs-sync.md` for commands, messages and settings. Fix what you find; list what you left in
    the PR body.
 7. **Verify**: `log=$(mktemp); ./lint.sh >"$log" 2>&1 && echo LINT OK || tail -40 "$log"` — never let full lint
-   or test output into your context. Run single bats files while iterating, not the whole suite.
+   or test output into your context (foreground, timeout 600000). Run single bats files while iterating, not the whole suite.
 8. **Ship**: commit (imperative subject; body: task ID, what and why, tests; end with the attribution line from the
    session's instructions), `git push -u origin HEAD`, `gh pr create` (body: task ID and phase, what/why, spec rows
-   covered, tests, self-review notes, host steps; end with the PR attribution line). Wait quietly:
-   `gh pr checks <n> --watch --interval 60 >/dev/null 2>&1; gh pr checks <n> | grep -v pass` (never `--watch` to
-   the terminal). Red → `gh run view --job <id> --log-failed | tail -80`; fix if it is yours, otherwise leave the
+   covered, tests, self-review notes, host steps; end with the PR attribution line). Wait with
+   `.claude/bin/ci-wait.sh <n>` (foreground, timeout 600000): `green`, `pending` (call it again once), or `red`
+   with the failed jobs' log tails; fix if it is yours, otherwise leave the
    PR open and report (flaky/infra with evidence). **No CI yet** (no `.github/workflows/`, before R1 merges): a
    clean `./lint.sh` is the gate; say so in the PR body.
 9. **Merge** (other runs may have merged meanwhile): `git fetch && git merge origin/main`. Conflicts: resolve them if

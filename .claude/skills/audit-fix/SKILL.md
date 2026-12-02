@@ -46,6 +46,8 @@ Subagents cannot ask the user, so this gate is yours alone; check it before each
   open PR (`gh pr list --head <branch>`). Never launch a taken item. Older claims with no branch and no PR are
   abandoned: you may reclaim them (say so).
 - Under the claim lock, recheck file overlap and dependencies against every current claim, including Codex claims, before reserving the item.
+- **Status changes**: `.claude/bin/plan-status.sh [--expect <regex>] <plan> <#> "<status>"` takes and releases
+  the lock itself; `--expect '^open$'` (or the item's current Status) claims atomically, exit 3 means taken.
 - **Release**: when a run reports, replace your claim with its result line. If you stop before launching a claimed item,
   or the user interrupts, restore those items' previous Status under the lock.
 
@@ -65,6 +67,8 @@ Subagents cannot ask the user, so this gate is yours alone; check it before each
    `isolation: "worktree"`), pass the exact item text and any recorded decision from the plan version checked under the claim lock.
    Include the absolute plan path, item ID, assigned branch, audit IDs, and likely files. If the plan gives no branch,
    use `fix|ops|ux|build|ci/<short-name>`.
+   **Model**: pass `model: "sonnet"` for small tasks (Cost `low`) that do not touch the gateway, ownership, image
+   verification, keys, backups, `install.sh` or release workflows; otherwise leave the agent's default (opus).
 6. **Track.** Wait for task notifications; do not poll runs or read their output files. As each run reports, replace your claim with its first line and today's date (under the lock). Without `--refill`, launch nothing new.
    With `--refill`, when a slot frees up, re-read the plan and launch the next item that is untaken and independent of
    everything still running, in any chat (Usage gate first).
