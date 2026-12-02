@@ -12,7 +12,7 @@ import type { ClientConfig } from './config.ts';
 import { Registry } from './image-download.ts';
 import type { HostListing } from './open.ts';
 import { projectSource, ProjectUnreachable, readProjectRevision } from './project.ts';
-import { OlderHost, transportFor } from './transport.ts';
+import { NoAnswer, OlderHost, transportFor } from './transport.ts';
 
 // What CI publishes, each also as -amd64 / -arm64 for one architecture before it joins them into one image:
 //   <series>-env-<commit>-<run id>-<attempt>   an R environment, what container.json pins (image.yml);
@@ -228,6 +228,8 @@ export interface HostImages {
   error?: string;
   /** The host's fnkc-ctl predates the images command. */
   older?: boolean;
+  /** The host gave no answer at all. */
+  unreachable?: boolean;
 }
 
 export async function listHostImages(cfg: ClientConfig, log: Logger): Promise<HostImages[]> {
@@ -235,7 +237,7 @@ export async function listHostImages(cfg: ClientConfig, log: Logger): Promise<Ho
     try {
       return { host: h.name, ssh: h.ssh, images: await transportFor(h, cfg, log).images() };
     } catch (e) {
-      return { host: h.name, ssh: h.ssh, images: [], error: (e as Error).message, older: e instanceof OlderHost || undefined };
+      return { host: h.name, ssh: h.ssh, images: [], error: (e as Error).message, older: e instanceof OlderHost || undefined, unreachable: e instanceof NoAnswer || undefined };
     }
   }));
 }
