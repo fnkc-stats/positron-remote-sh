@@ -66,7 +66,7 @@ sha() {
 build_image() {
   W="$BATS_TEST_TMPDIR/img"
   mkdir -p -- "$W/root"
-  head -c 4096 /dev/zero >"$W/root/data"
+  head -c "${DATA_BYTES:-4096}" /dev/urandom >"$W/root/data"
   tar -C "$W/root" -cf "$W/layer.tar" data
   gzip -n -c -- "$W/layer.tar" >"$W/layer.tgz"
   DIFF="$(sha "$W/layer.tar")" LAYER="$(sha "$W/layer.tgz")"
@@ -290,6 +290,26 @@ ID_X="sha256:$(printf 'e%.0s' {1..64})"
   assert_status 1
   assert_reply_error 'unexpected data after the last layer'
   refute_called_load
+}
+
+@test "install-image: a slow but steady upload is not taken for a stall" {
+  sed -i 's/^: "${STORE_IDLE_SECONDS:=60}"/STORE_IDLE_SECONDS=2/' "$GW/lib/image-store.sh"
+  grep -qx 'STORE_IDLE_SECONDS=2' "$GW/lib/image-store.sh"
+  DATA_BYTES=400000 build_image amd64
+  stream "$W/manifest.json" "$W/config.json" >"$W/s"
+  printf '%s\n' "$(wc -c <"$W/layer.tgz")" >>"$W/s"
+  # The layer in 70000-byte pieces, one a second: the whole takes longer than the idle limit, each piece less.
+  split -b 70000 -- "$W/layer.tgz" "$W/piece."
+  loads_as "$CONFIG"
+  run --separate-stderr gateway "agent install-image $IMAGE" < <(
+    cat -- "$W/s"
+    for p in "$W"/piece.*; do
+      cat -- "$p"
+      sleep 1
+    done
+  )
+  assert_status 0
+  [[ "$(reply_field .result)" == '{"installed":true}' ]]
 }
 
 @test "install-image: a stalled stream times out and cleans up" {
