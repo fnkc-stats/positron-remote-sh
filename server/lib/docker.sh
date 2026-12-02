@@ -91,8 +91,10 @@ docker_ok() {
   if ((DOCKER_STATUS != 0)); then
     local -a args=("$@")
     while ((${#args[@]})) && [[ "${args[0]}" != -- ]]; do args=("${args[@]:1}"); done
-    local what="docker${args[1]+ ${args[1]}}${args[2]+ ${args[2]}}"
-    die "$what: $(_docker_why)"
+    # The verb and its subcommand ("docker volume create"), never an option or an argument of the call.
+    local what="docker${args[1]+ ${args[1]}}"
+    if [[ "${args[2]-}" =~ ^[a-z]+$ ]]; then what+=" ${args[2]}"; fi
+    refuse "$what: $(_docker_why)"
   fi
   [[ -z "$DOCKER_OUT" ]] || printf '%s\n' "$DOCKER_OUT"
 }
@@ -131,7 +133,7 @@ docker_inspect() {
   docker_capture -- "$kind" inspect -- "$name"
   if ((DOCKER_STATUS != 0)); then
     _docker_only_missing && return 0
-    die "cannot inspect $kind: $(_docker_why)"
+    refuse "cannot inspect $kind: $(_docker_why)"
   fi
   jq -e 'type == "array" and length == 1' <<<"$DOCKER_OUT" >/dev/null 2>&1 ||
     die "cannot inspect $kind: unexpected output from docker"
@@ -147,7 +149,7 @@ own_object() {
     die "own_object: $name is not a name of this user's project"
   json="$(docker_inspect "$kind" "$name")"
   [[ -n "$json" ]] || return 0
-  is_owned "$kind" "$user" "$project" "$json" || die "refusing $kind not owned by this user/project: $name"
+  is_owned "$kind" "$user" "$project" "$json" || refuse "refusing $kind not owned by this user/project: $name"
   printf '%s\n' "$json"
 }
 
@@ -174,7 +176,7 @@ find_owned() {
   fi
   # Objects listed a moment ago may be gone (other users' --rm helpers): docker prints the rest and fails.
   docker_capture -- "$kind" inspect -- "${idlist[@]}"
-  if ((DOCKER_STATUS != 0)) && ! _docker_only_missing; then die "cannot inspect ${kind}s: $(_docker_why)"; fi
+  if ((DOCKER_STATUS != 0)) && ! _docker_only_missing; then refuse "cannot inspect ${kind}s: $(_docker_why)"; fi
   # Objects go to jq on stdin, never as an argument: Linux caps one argument at 128 KiB.
   objs="$(jq -c 'if type == "array" then .[] else error("not an array") end' <<<"${DOCKER_OUT:-[]}" 2>/dev/null)" ||
     die "cannot inspect ${kind}s: unexpected output from docker"

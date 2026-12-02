@@ -245,6 +245,30 @@ ISO='^"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z"$'
   [[ "$status" -eq 1 && "$(reply_field .error)" == '"internal error: keep failed (status 1)"' ]]
 }
 
+@test "refuse: a library refusal is the reply with its message and code, also from a subshell; the first counts" {
+  stub_request keep 'refuse "refusing volume v: it holds a restored archive"'
+  run --separate-stderr gateway 'agent keep p'
+  [[ "$status" -eq 1 && "$output" == '{"ok":false,"error":"refusing volume v: it holds a restored archive"}' ]]
+  journal_lines | tail -1 | grep -q 'result=error error="refusing volume v: it holds a restored archive"'
+
+  stub_request keep 'x="$(refuse --code capacity "host capacity reserved or exhausted")"; refuse "second"'
+  run --separate-stderr gateway 'agent keep p'
+  [[ "$status" -eq 1 && "$output" == '{"ok":false,"error":"host capacity reserved or exhausted","code":"capacity"}' ]]
+
+  # A code the protocol does not have is a broken invariant: internal error, not a reply with a made-up code.
+  stub_request keep 'refuse --code nope "x"'
+  run --separate-stderr gateway 'agent keep p'
+  [[ "$status" -eq 1 && "$(reply_field .error)" == '"internal error: keep failed (status 1)"' ]]
+
+  # With FNKC_REFUSE_DIES=1 (a check the caller handles itself) nothing is recorded: the caller's own answer counts.
+  stub_request keep '(FNKC_REFUSE_DIES=1; refuse "skipped candidate") 2>/dev/null || true; fail "the real reason"'
+  run --separate-stderr gateway 'agent keep p'
+  [[ "$status" -eq 1 && "$output" == '{"ok":false,"error":"the real reason"}' ]]
+  stub_request keep '(FNKC_REFUSE_DIES=1; refuse "skipped candidate") 2>/dev/null || true; echo "{}"'
+  run --separate-stderr gateway 'agent keep p'
+  [[ "$status" -eq 0 && "$output" == '{"ok":true,"result":{}}' ]]
+}
+
 @test "a held lock: code busy with lock.sh's message, not an internal error" {
   local locks="$BATS_TEST_TMPDIR/locks" fd
   jq --arg l "$locks" '.lockDir = $l' "$GW_CONFIG" >"$GW_CONFIG.new" && mv -- "$GW_CONFIG.new" "$GW_CONFIG"
@@ -307,8 +331,7 @@ ISO='^"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z"$'
   stub_request keep 'source "$FNKC_LIB/docker.sh"; x="$(find_owned container "$FNKC_USER" p)"; echo "{}"'
   run --separate-stderr gateway 'agent keep p'
   assert_status 1
-  [[ "$output" == '{"ok":false,"error":"internal error: keep failed (status 1)"}' ]]
-  [[ "$stderr" == *'cannot inspect containers: docker failed with exit code 1 (details in the server journal)'* ]]
+  [[ "$output" == '{"ok":false,"error":"cannot inspect containers: docker failed with exit code 1 (details in the server journal)"}' ]]
   [[ "$output$stderr" != *bob* ]]
   journal_lines | tail -1 | grep -qF 'docker: Error: No such object: id1?Error: permission denied on fnkcsh-bob-secret'
 

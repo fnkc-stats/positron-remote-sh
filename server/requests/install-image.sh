@@ -25,13 +25,7 @@ trap 'exit 129' HUP
 trap 'exit 143' TERM
 
 image="$1"
-repository="$(images_repository "$image")"
-allowed=0 list=''
-for a in "${CFG_ALLOWED_IMAGES[@]}"; do
-  [[ "$repository" != "$a" ]] || allowed=1
-  list+="${list:+, }$a"
-done
-((allowed)) || fail "image not allowed on this host: $image (allowed: $list)"
+images_check "$image"
 
 image_on_host "$image"
 if [[ "$IMAGE_STATE" == ready ]]; then

@@ -106,8 +106,8 @@ iso_s() {
   run --separate-stderr gateway 'agent list'
   assert_status 1
   [[ "$(reply_field '[.ok, has("result")]')" == '[false,false]' ]]
-  [[ "$(reply_field .error)" == '"internal error: list failed (status 1)"' ]]
-  [[ "$stderr" == *'docker failed with exit code 1 (details in the server journal)'* && "$stderr" != *Cannot* ]]
+  [[ "$(reply_field .error)" == '"docker ps: docker failed with exit code 1 (details in the server journal)"' ]]
+  [[ "$output$stderr" != *Cannot* ]]
 
   rm -rf -- "$FAKE_DIR/docker/ps"
   fake_reply -o 'id-a' -- docker ps

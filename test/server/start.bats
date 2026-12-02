@@ -486,7 +486,7 @@ if grep -q '^docker rm -f -- $NEW_ID\$' \"\$FAKE_DIR/calls.log\"; then cat \"\$F
   recovery_as "$(rec '' '' bob)"
   start
   assert_status 1
-  [[ "$stderr" == *"refusing container not owned by this user/project: $RECOVERY"* ]]
+  [[ "$(reply_field .error)" == "\"refusing container not owned by this user/project: $RECOVERY\"" ]]
   refute_docker_verb 'rm|rename|create|cp|start'
 }
 
@@ -528,7 +528,10 @@ if grep -q '^docker rm -f -- $NEW_ID\$' \"\$FAKE_DIR/calls.log\"; then cat \"\$F
 }
 
 @test "start: a container of another repository, another user or with spoofed labels is refused, never touched" {
-  local c
+  local c i=0
+  local -a why=("\"project proj on this host is ssh://git@git.example.org/other/proj.git, not $REPOSITORY\"")
+  why+=("\"refusing container not owned by this user/project: $NAME\"")
+  why+=("${why[1]}" "${why[1]}")
   for c in "$(ctr true '' "$ID" ssh://git@git.example.org/other/proj.git)" "$(ctr true '' "$ID" "$REPOSITORY" bob)" \
     "$(ctr true | jq -c '.[0].Config.Labels |= del(."fnkcsh.managed")')" \
     "$(ctr true | jq -c '.[0].Name = "/fnkcsh-alice-proj.b"')"; do
@@ -536,9 +539,30 @@ if grep -q '^docker rm -f -- $NEW_ID\$' \"\$FAKE_DIR/calls.log\"; then cat \"\$F
     inspect_as "$c"
     start
     assert_status 1
-    [[ "$(reply_field .ok)" == false ]]
+    [[ "$(reply_field .error)" == "${why[i]}" ]]
     refute_docker_verb 'create|cp|start|exec|rm|stop'
+    i=$((i + 1))
   done
+}
+
+@test "start: refusals written in the libraries reach the reply: an image without its digest, a restored volume" {
+  # Docker's image under the pin does not carry the pinned digest (image_on_host).
+  local obj="$FAKE_DIR/objects/${IMAGE//\//_}"
+  jq -c '.RepoDigests = []' "$obj" >"$BATS_TEST_TMPDIR/o" && mv -- "$BATS_TEST_TMPDIR/o" "$obj"
+  start
+  assert_status 1
+  [[ "$(reply_field .error)" == "\"Docker's image for $IMAGE does not carry that digest; refusing it\"" ]]
+  refute_docker_verb 'create|cp|start'
+  # The data volume holds a restored archive (_container_restored in ensure_volumes).
+  fresh
+  image_on_host "$IMAGE" "$ID"
+  script "$(fake_dir docker volume inspect)" '
+jq -cn --arg n "$4" '"'"'[{Name: $n, Labels: ({"fnkcsh.managed": "1", "fnkcsh.user": "alice", "fnkcsh.project": "proj"}
+  + (if $n == "fnkcsh-alice-proj-data" then {"fnkcsh.restore": "2026-11-30"} else {} end))}]'"'"
+  start
+  assert_status 1
+  [[ "$(reply_field .error)" == '"refusing volume fnkcsh-alice-proj-data: it holds a restored archive (label fnkcsh.restore), not the project'"'"'s own data; ask an administrator to inspect and remove it (docs/operations.md, restore)"' ]]
+  refute_docker_verb 'create|cp|start'
 }
 
 # proven: requireProvenance with a verifiedDir and a trust root; $IMAGE becomes the digest of a manifest whose
@@ -704,6 +728,8 @@ start_proof() {
   fake_reply -e 'Error response from daemon: Conflict' -s 1 -- docker create
   start
   assert_status 1
+  [[ "$(reply_field .error)" == '"docker create: docker failed with exit code 1 (details in the server journal)"' ]]
+  [[ "$output$stderr" != *Conflict* ]]
   refute_docker_verb 'cp|start|rm'
   fresh
   rm -rf -- "$FAKE_DIR/docker/create"
@@ -711,6 +737,7 @@ start_proof() {
   fake_reply -e 'Error: No such container' -s 1 -- docker cp
   start
   assert_status 1
+  [[ "$(reply_field .error)" == '"docker cp: docker failed with exit code 1 (details in the server journal)"' ]]
   refute_docker_verb start
   assert_called docker rm -f -- "$CTR_ID"
   fresh
@@ -719,6 +746,8 @@ start_proof() {
   fake_reply -e 'Error response from daemon: OCI runtime create failed' -s 1 -- docker start
   start
   assert_status 1
+  [[ "$(reply_field .error)" == '"docker start: docker failed with exit code 1 (details in the server journal)"' ]]
+  [[ "$output$stderr" != *OCI* ]]
   assert_called docker rm -f -- "$CTR_ID"
   refute_docker_verb exec
 }

@@ -60,14 +60,14 @@ _checkout_volume() {
       printf 'absent\n'
       return 0
     fi
-    die "cannot inspect project volume: $(_docker_why)"
+    refuse "cannot inspect project volume: $(_docker_why)"
   fi
   jq -e 'type == "array" and length == 1 and (.[0] | type) == "object"' <<<"$DOCKER_OUT" >/dev/null 2>&1 ||
     die "cannot inspect project volume: unexpected answer from docker volume inspect $volume"
   if jq -e --arg r "$LABEL_RESTORE" '.[0].Labels // {} | objects | has($r)' <<<"$DOCKER_OUT" >/dev/null; then
-    die "refusing volume $volume: it holds a restored archive (label $LABEL_RESTORE), not the project's own data; ask an administrator to inspect and remove it (docs/operations.md, restore)"
+    refuse "refusing volume $volume: it holds a restored archive (label $LABEL_RESTORE), not the project's own data; ask an administrator to inspect and remove it (docs/operations.md, restore)"
   fi
-  is_owned volume "$user" "$project" "$DOCKER_OUT" || die "refusing volume not owned by this user/project: $volume"
+  is_owned volume "$user" "$project" "$DOCKER_OUT" || refuse "refusing volume not owned by this user/project: $volume"
   printf 'present\n'
 }
 
@@ -93,11 +93,11 @@ checkout_read() {
   run_helper -o "$dir/checkout.out" -e "$dir/checkout.err" read "$user" "$project" "$CHECKOUT_READ_SECONDS" '0 44' -- \
     "${CHECKOUT_READ_HELPER[@]}" -v "$volume:/work:ro" --entrypoint sh -- "$ref" -c "$CHECKOUT_SCRIPT"
   ((HELPER_STATUS != 44)) || return 0
-  ((HELPER_STATUS != 124)) || die "cannot read existing checkout: timed out after $CHECKOUT_READ_SECONDS s"
+  ((HELPER_STATUS != 124)) || refuse "cannot read existing checkout: timed out after $CHECKOUT_READ_SECONDS s"
   ((HELPER_STATUS == 0)) ||
-    die "cannot read existing checkout: $(_checkout_why "$dir/checkout.err")"
+    refuse "cannot read existing checkout: $(_checkout_why "$dir/checkout.err")"
   size="$(wc -c <"$dir/checkout.out")"
-  ((${size//[^0-9]/} <= CHECKOUT_OUTPUT_MAX)) || die "cannot read existing checkout: its output is too large"
+  ((${size//[^0-9]/} <= CHECKOUT_OUTPUT_MAX)) || refuse "cannot read existing checkout: its output is too large"
 
   # origin, HEAD, then container.json (checkout.stdout.trim().split('\n')), split by jq in linear time (bash pattern
   # removal on long hostile text is quadratic). Blank lines are skipped; control characters in origin and HEAD
@@ -105,18 +105,18 @@ checkout_read() {
   jq -Rsj "$CHECKOUT_LINES_JQ"' | .[2:] | join("\n")' <"$dir/checkout.out" >"$dir/checkout.manifest"
   origin="$(jq -Rsr "$CHECKOUT_LINES_JQ"' | .[0] // "" | '"$CHECKOUT_PRINTABLE_JQ" <"$dir/checkout.out")"
   head="$(jq -Rsr "$CHECKOUT_LINES_JQ"' | .[1] // "" | '"$CHECKOUT_PRINTABLE_JQ" <"$dir/checkout.out")"
-  grammar_value repository "$origin" || die "${GRAMMAR_ERROR:0:500}"
+  grammar_value repository "$origin" || refuse "${GRAMMAR_ERROR:0:500}"
   origin="$GRAMMAR_VALUE"
   if [[ -n "$repository" && "$origin" != "$repository" ]]; then
-    die "the checkout of $project on this host belongs to another repository ($origin)"
+    refuse "the checkout of $project on this host belongs to another repository ($origin)"
   fi
-  grammar_value commit "$head" || die "${GRAMMAR_ERROR:0:500}"
+  grammar_value commit "$head" || refuse "${GRAMMAR_ERROR:0:500}"
   head="$GRAMMAR_VALUE"
   # One JSON value whose image is a string without control characters (manifestImage); images_check does the rest.
-  jq -e -s 'length == 1' <"$dir/checkout.manifest" >/dev/null 2>&1 || die 'container.json is not valid JSON'
+  jq -e -s 'length == 1' <"$dir/checkout.manifest" >/dev/null 2>&1 || refuse 'container.json is not valid JSON'
   image="$(jq -r -s '.[0] | objects | .image | strings | select(explode | all(. > 31 and . != 127))' \
     <"$dir/checkout.manifest")" || image=''
-  [[ -n "$image" ]] || die 'container.json must contain an image digest'
+  [[ -n "$image" ]] || refuse 'container.json must contain an image digest'
   images_check "$image"
   jq -cn --arg repository "$origin" --arg revision "$head" --arg image "$image" \
     '{repository: $repository, revision: $revision, image: $image}'

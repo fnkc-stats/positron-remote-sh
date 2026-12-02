@@ -219,7 +219,7 @@ _store_load() {
     --numeric-owner -- manifest.json blobs)
   local tar_pid=$! tar_rc=0
   wait "$tar_pid" || tar_rc=$?
-  ((DOCKER_STATUS == 0)) || die "docker load: $(_docker_why)"
+  ((DOCKER_STATUS == 0)) || refuse "docker load: $(_docker_why)"
   ((tar_rc == 0)) || die "cannot write the image archive for docker load (tar status $tar_rc)"
 
   img="$(image_inspect "$tag")"

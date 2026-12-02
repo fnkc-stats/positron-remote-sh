@@ -2,7 +2,7 @@
 // positron-remote) is not supported in v1 (docs/plan.md, decision 7).
 import { existsSync } from 'node:fs';
 import type { Readable } from 'node:stream';
-import { hostError, UnknownCommand } from '../errors.ts';
+import { HostFault, hostError, isHostFault, UnknownCommand } from '../errors.ts';
 import { run } from '../exec.ts';
 import type { Logger } from '../log.ts';
 import { CheckoutPinsOther, EnvironmentImageMissing } from '../image-store.ts';
@@ -76,6 +76,7 @@ export class SshTransport implements Transport {
       this.jump.dest, 'fnkc-ctl', 'agent', ...words,
     ];
     // The agent's progress messages ("==> ..." / "Warning: ...") are passed on as they arrive
+    const started = new Date();
     const r = await run('ssh', args, {
       input, signal: this.signal, timeoutMs: words[0] === 'install-image' ? 4 * 3600_000 : words[0] === 'start' ? 30 * 60_000 : words[0] === 'stop' || words[0].startsWith('remove') ? 10 * 60_000 : 30_000,
       onStderr: (line) => {
@@ -94,6 +95,9 @@ export class SshTransport implements Transport {
     }
     if (!reply.ok && reply.imageMissing) throw new EnvironmentImageMissing(reply.imageMissing);
     if (!reply.ok && reply.checkoutPins) throw new CheckoutPinsOther(reply.checkoutPins);
+    if (!reply.ok && !reply.code && isHostFault(reply.error)) {
+      throw new HostFault(`host '${this.host.name}': ${reply.error}`, this.host.name, words[0], started, new Date());
+    }
     if (!reply.ok) throw hostError(`host '${this.host.name}': ${reply.error}`, reply.code, reply.error);
     return reply.result;
   }

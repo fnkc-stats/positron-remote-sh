@@ -56,6 +56,18 @@ script() {
   assert_status 1
 }
 
+@test "refuse: outside a request it dies with the message; --code is dropped" {
+  script 'refuse --code quota "per-user memory budget exceeded"; echo "not reached"'
+  FNKC_LOG=journal run "$SCRIPT"
+  assert_status 1
+  [ "$output" = "fnkc-ctl: per-user memory budget exceeded" ]
+  assert_called logger -t fnkc-ctl -p user.err -- "per-user memory budget exceeded"
+  script 'v="$(refuse "inner")"; echo "not reached $v"'
+  FNKC_LOG=stderr run "$SCRIPT"
+  assert_status 1
+  [ "$output" = "fnkc-ctl: inner" ]
+}
+
 @test "die inside a command substitution stops the caller too" {
   script 'v="$(die "inner")"; echo "not reached $v"'
   FNKC_LOG=stderr run "$SCRIPT"

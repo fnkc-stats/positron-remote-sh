@@ -18,8 +18,8 @@
 #   removal_outside <project>   stdin: docker diff; stdout: outsideProject's sorted JSON array
 #
 # Refusals (a running project, a recovery container, a restored-archive volume, an object under one of the project's
-# names that is not the user's, no project at all, volumes that cannot be read): through `fail` when the caller is
-# a gateway request (request.sh), else die; either way the process ends.
+# names that is not the user's, no project at all, volumes that cannot be read): through `refuse` (core.sh), the
+# request's error reply in a gateway request, else a die; either way the process ends.
 #
 # The fingerprint is the sha256 of one canonical document (jq -S -c): the RemovalCheck without sizes and holds (volume
 # names only), plus the volumes' content hash from REMOVAL_SCRIPT, the hash of the container's writable layer and the
@@ -153,12 +153,6 @@ readonly REMOVAL_OUTSIDE_JQ='
         else . end)
   | to_entries | map(if .value then .key + "/" else .key end) | sort'
 
-# _removal_refuse <message>: the request's error reply, or die outside a request.
-_removal_refuse() {
-  if declare -F fail >/dev/null; then fail "$1"; fi
-  die "$1"
-}
-
 # _removal_docker <what> -- <args...>: docker_capture, refusing with "<what>: <why>" on a failure (_docker_why: in a
 # request, docker's stderr goes to the journal only).
 _removal_docker() {
@@ -167,7 +161,7 @@ _removal_docker() {
   docker_capture "$@"
   ((DOCKER_STATUS != 0)) || return 0
   why="$(_docker_why)"
-  _removal_refuse "$what: $why"
+  refuse "$what: $why"
 }
 
 # _removal_object <kind> <user> <project> <name>: print the inspect array of the user's project object, nothing if
@@ -177,9 +171,9 @@ _removal_object() {
   json="$(docker_inspect "$kind" "$name")"
   [[ -n "$json" ]] || return 0
   if [[ "$kind" == volume ]] && jq -e --arg r "$LABEL_RESTORE" '.[0].Labels // {} | has($r)' <<<"$json" >/dev/null; then
-    _removal_refuse "refusing volume $name: it holds a restored archive (label $LABEL_RESTORE), not the project's own data; ask an administrator to inspect and remove it (docs/operations.md, restore)"
+    refuse "refusing volume $name: it holds a restored archive (label $LABEL_RESTORE), not the project's own data; ask an administrator to inspect and remove it (docs/operations.md, restore)"
   fi
-  is_owned "$kind" "$user" "$project" "$json" || _removal_refuse "refusing $kind not owned by this user/project: $name"
+  is_owned "$kind" "$user" "$project" "$json" || refuse "refusing $kind not owned by this user/project: $name"
   printf '%s\n' "$json"
 }
 
@@ -230,7 +224,7 @@ _removal_writable() {
   mapfile -t leaves <"$dir/leaf-paths"
   : >"$dir/leaves"
   for path in "${leaves[@]}"; do
-    [[ "$path" == /* ]] && ((${#path} <= 4096)) || _removal_refuse "unexpected path in docker diff"
+    [[ "$path" == /* ]] && ((${#path} <= 4096)) || refuse "unexpected path in docker diff"
     printf '0' >"$dir/cp.status"
     # The tar stream goes straight into sha256sum (binary, possibly large); docker's status is kept in a file.
     digest="$({ timeout -k 5 -- "$REMOVAL_READ_SECONDS" docker cp -- "$id:$path" - 2>"$dir/cp.err" ||
@@ -239,7 +233,7 @@ _removal_writable() {
     if [[ "$rc" != 0 ]]; then
       [[ "$rc" != 137 ]] || rc=124
       DOCKER_STATUS="$rc" DOCKER_ERR="$(tail -n 1 -- "$dir/cp.err")"
-      _removal_refuse "cannot read the container's changes: $(_docker_why)"
+      refuse "cannot read the container's changes: $(_docker_why)"
     fi
     digest="${digest%% *}"
     [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || die "cannot hash the container's changes"
@@ -270,7 +264,7 @@ removal_inspect() {
   container="$(_removal_object container "$user" "$project" "$name")"
   if [[ -n "$container" ]]; then
     [[ "$(jq -r '.[0].State.Running == true' <<<"$container")" != true ]] ||
-      _removal_refuse "$project is running: stop it first"
+      refuse "$project is running: stop it first"
     REMOVAL_CONTAINER_ID="$(jq -r '.[0].Id // "" | strings' <<<"$container")"
     image="$(jq -r '.[0].Image // "" | strings' <<<"$container")"
     [[ "$REMOVAL_CONTAINER_ID" =~ ^[0-9a-f]{64}$ && "$image" =~ ^sha256:[0-9a-f]{64}$ ]] ||
@@ -281,7 +275,7 @@ removal_inspect() {
   v="$(recovery_container "$user" "$project")"
   recovery="$(_removal_object container "$user" "$project" "$v")"
   [[ -z "$recovery" ]] ||
-    _removal_refuse "a recovery container $v exists; reopen the project to recover it before removal"
+    refuse "a recovery container $v exists; reopen the project to recover it before removal"
 
   volumes="$(_removal_volumes "$user" "$project")"
   network="$(_removal_object network "$user" "$project" "$net")"
@@ -290,7 +284,7 @@ removal_inspect() {
     [[ "$REMOVAL_NETWORK_ID" =~ ^[0-9a-f]{64}$ ]] || die "cannot inspect network: unexpected output from docker"
     network="$net"
   fi
-  [[ -n "$container" || "$volumes" != '[]' ]] || _removal_refuse "there is no project $project on this host"
+  [[ -n "$container" || "$volumes" != '[]' ]] || refuse "there is no project $project on this host"
 
   helper=''
   if [[ -n "$container" ]]; then
@@ -315,9 +309,9 @@ removal_inspect() {
       "${REMOVAL_READ_HELPER[@]}" --memory 512m --tmpfs /tmp:rw,nosuid,nodev,size=64m,mode=1777 \
       -e "SIZES=$sizes" "${mounts[@]}" --entrypoint bash -- "$helper" -c "$REMOVAL_SCRIPT"
     if ((HELPER_STATUS == 124)); then
-      _removal_refuse "could not read the project's volumes: operation timed out"
+      refuse "could not read the project's volumes: operation timed out"
     elif ((HELPER_STATUS != 0)); then
-      _removal_refuse "could not read the project's volumes: $(tail -n 1 -- "$dir/err")"
+      refuse "could not read the project's volumes: $(tail -n 1 -- "$dir/err")"
     fi
   else
     : >"$dir/out"
@@ -325,7 +319,7 @@ removal_inspect() {
   removal_parse <"$dir/out" >"$dir/parsed"
   content="$(jq -r '.content // ""' <"$dir/parsed")"
   [[ "$volumes" == '[]' || -n "$content" ]] ||
-    _removal_refuse 'cannot fingerprint all project volumes; deletion is unavailable'
+    refuse 'cannot fingerprint all project volumes; deletion is unavailable'
   if [[ -n "$container" ]]; then
     root="$(_removal_writable "$REMOVAL_CONTAINER_ID" "$dir")"
     removal_outside "$project" <"$dir/diff" >"$dir/outside"
@@ -372,7 +366,7 @@ _removal_delete_one() {
   why="$(_docker_why)"
   project="$(jq -r '.project' <<<"$REMOVAL_JSON")"
   log warning "Deleting $project stopped at $shown; deleted before: ${REMOVAL_REMOVED[*]:-nothing}"
-  _removal_refuse "cannot delete $shown: $why"
+  refuse "cannot delete $shown: $why"
 }
 
 removal_delete() {

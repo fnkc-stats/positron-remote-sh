@@ -85,23 +85,6 @@ readonly ID_RE='[0-9a-f]{64}' IMAGE_ID_RE='sha256:[0-9a-f]{64}'
 
 # --- helpers ----------------------------------------------------------------------------------------------------
 
-# user_check [-o <file>] <command...>: run a library check whose refusal (die) is meant for the user, and answer its
-# message as the request's error; its stdout goes to <file> (default: nowhere). In a background job, so errexit stays
-# on inside the check (an `||` would turn it off).
-user_check() {
-  local errf="$FNKC_REQ_DIR/start-check" rc=0 msg out=/dev/null
-  if [[ "${1-}" == -o ]]; then
-    out="$2"
-    shift 2
-  fi
-  "$@" 2>"$errf" >"$out" &
-  wait "$!" || rc=$?
-  ((rc != 0)) || return 0
-  msg="$(tail -n 1 -- "$errf")"
-  msg="${msg#"$FNKC_LOG_TAG: "}"
-  fail "${msg:-start: check failed (status $rc)}"
-}
-
 # enrolled_key: the user's key as serve.sh reads it (first 16 KiB, trimmed), checked; empty when gone or invalid.
 enrolled_key() {
   local file="$FNKC_KEYS_DIR/$FNKC_USER.pub" key
@@ -329,11 +312,11 @@ repository="$GRAMMAR_VALUE"
 [[ "$(repository_name "$repository")" == "$project" ]] || fail 'project name does not match repository'
 check_value commit "${f[3]}"
 revision="$GRAMMAR_VALUE"
-user_check images_check "${f[4]}"
+images_check "${f[4]}"
 image="${f[4]}"
 variant=''
 if [[ "${f[7]}" == 1 ]]; then
-  user_check images_check "${f[8]}"
+  images_check "${f[8]}"
   variant="${f[8]}"
 fi
 check_value version "${f[5]}"
@@ -413,7 +396,7 @@ checkout_helper() {
 # The existing checkout (also a ready initialization) takes precedence over the request.
 checkout_helper
 checkout_file="$FNKC_REQ_DIR/checkout"
-user_check -o "$checkout_file" checkout_read "$FNKC_USER" "$project" "$helper_id" "$FNKC_REQ_DIR" "$repository"
+checkout_read "$FNKC_USER" "$project" "$helper_id" "$FNKC_REQ_DIR" "$repository" >"$checkout_file"
 if [[ -s "$checkout_file" ]]; then
   revision="$(jq -r '.revision' <"$checkout_file")"
   pinned="$(jq -r '.image' <"$checkout_file")"
@@ -427,11 +410,10 @@ fi
 [[ -n "$ENV_ID" ]] || start_pending
 
 docker_capture -- image inspect -- "$ENV_ID"
-((DOCKER_STATUS == 0)) || die "cannot inspect image: $(_docker_why)"
+((DOCKER_STATUS == 0)) || refuse "cannot inspect image: $(_docker_why)"
 img="$DOCKER_OUT"
 jq -e 'type == "array" and length == 1 and (.[0] | type) == "object"' <<<"$img" >/dev/null 2>&1 ||
   die "cannot inspect image: unexpected output from docker"
-user_check image_arch "$img"
 arch="$(image_arch "$img")"
 [[ "$arch" == "$HOST_ARCH" ]] || fail 'image architecture differs from host; use a native image or the remote server'
 if [[ -n "$variant" ]]; then
@@ -440,7 +422,7 @@ if [[ -n "$variant" ]]; then
     fail "$variant is not built on $image (its $IMAGE_LABEL_BASE label is '$base'): it would not run the project's environment"
   fi
 fi
-user_check check_positron "$img" "$run" "$version" "$commit"
+check_positron "$img" "$run" "$version" "$commit"
 
 ext="$(extensions_volume "$FNKC_USER" "$project" "$arch" "$commit")"
 create_args "$FNKC_USER" "$project" "$repository" "$run" "$arch" "$key" "$ext" "$HOST_CPUS"

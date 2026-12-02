@@ -20,7 +20,12 @@
 #   fail_image_missing <message> <image> <arch>  code image-missing with imageMissing {image, arch}
 #   fail_checkout_pins <message> <image>         code checkout-pins with checkoutPins
 #
+#   refuse [--code <code>] <message...>         (core.sh) the same seam for library code: fail_code with a code,
+#                                                else fail
+#
 # They record the error and exit 1; they work inside subshells and command substitutions too (the first one counts).
+# A check whose refusal the caller handles itself (a background job it reads the stderr of, a subshell whose failure
+# only skips a candidate) sets FNKC_REFUSE_DIES=1 inside: refuse then dies as outside a request and records nothing.
 # Any other failure (set -e) answers "internal error". Also:
 #
 #   info <message>          progress on stderr
@@ -70,6 +75,19 @@ fail_image_missing() {
 fail_checkout_pins() {
   _request_error "$(jq -cn --arg error "${1-}" --arg image "${2-}" \
     '{error: $error, code: "checkout-pins", checkoutPins: $image}')"
+}
+
+# refuse: core.sh's, here the request's error reply (see above).
+FNKC_REFUSE_DIES=''
+refuse() {
+  local code=''
+  if [[ "${1-}" == --code ]]; then
+    code="${2-}"
+    shift 2 || shift
+  fi
+  [[ "${FNKC_REFUSE_DIES-}" != 1 ]] || die "$@"
+  [[ -z "$code" ]] || fail_code "$code" "$*"
+  fail "$*"
 }
 
 info() {
