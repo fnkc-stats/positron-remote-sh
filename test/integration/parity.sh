@@ -98,7 +98,8 @@ docker run -d --name "$SRV" --hostname "$SRV" --network "$NET" -v /var/run/docke
 sx bash -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
   openssh-server jq util-linux tar coreutils passwd procps >/dev/null'
 # The runner's docker CLI (same Ubuntu release), talking to the runner's daemon; group docker owns the socket.
-docker cp -- "$(command -v docker)" "$SRV:/usr/local/bin/docker"
+# In /usr/bin: fnkc-ctl runs with PATH=/usr/sbin:/usr/bin:/sbin:/bin, as on a host with Docker from its packages.
+docker cp -- "$(command -v docker)" "$SRV:/usr/bin/docker"
 sock_gid="$(stat -c %g /var/run/docker.sock)"
 [[ "$sock_gid" =~ ^[0-9]+$ ]] || fail "docker socket group: $sock_gid"
 sx groupadd --system -g "$sock_gid" docker
