@@ -137,14 +137,19 @@ docker cp -- "$work/known_hosts" "$CLI:/root/.ssh/known_hosts"
 docker exec -- "$CLI" sh -c 'chown -R root:root /root/.ssh && chmod 700 /root/.ssh && chmod 600 /root/.ssh/*'
 
 step "parity: the extension's SshTransport against the bash server"
-docker exec \
+if ! docker exec \
   -e "PARITY_SSH=fnkcsh@$SRV" -e PARITY_SSH_KEY=/root/.ssh/id_ed25519 -e "PARITY_USER=$USER_NAME" \
   -e "PARITY_PROJECT=$PROJECT" -e "PARITY_REPOSITORY=ssh://git@git.example.invalid/$USER_NAME/$PROJECT.git" \
   -e "PARITY_OTHER_REPOSITORY=ssh://git@git.example.invalid/someone/$PROJECT.git" \
   -e "PARITY_IMAGE=$ENV_IMAGE" -e "PARITY_VARIANT=$variant" -e PARITY_REVISION=1111111111111111111111111111111111111111 \
   -e "PARITY_POSITRON_VERSION=$POSITRON_VERSION" -e "PARITY_POSITRON_COMMIT=$POSITRON_COMMIT" \
-  -- "$CLI" node --disable-warning=ExperimentalWarning /work/test/integration/parity/driver.mts ||
+  -- "$CLI" node --disable-warning=ExperimentalWarning /work/test/integration/parity/driver.mts; then
+  # The transport keeps only the reply: show the server's stderr for a plain list and the user's containers
+  echo '--- list over plain ssh, with the server stderr'
+  docker exec -- "$CLI" ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -- "fnkcsh@$SRV" fnkc-ctl agent list || true
+  docker ps -a --filter "label=fnkcsh.user=$USER_NAME" || true
   fail "the driver reported mismatches (above)"
+fi
 
 step "no objects of $USER_NAME left after remove"
 left="$(docker ps -aq --filter "label=fnkcsh.user=$USER_NAME")$(docker volume ls -q --filter "label=fnkcsh.user=$USER_NAME")"
