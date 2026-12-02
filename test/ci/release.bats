@@ -238,17 +238,34 @@ resum() {
   grep -qF 'changed: yes (since fnkcsh-projects-v0.4.8)' "$BATS_TEST_TMPDIR/c/notes.md"
 }
 
-@test "build notes: whether this release's server serves its extension" {
+@test "build notes: the staged server serves both clients" {
   build 0.4.7 "$BATS_TEST_TMPDIR/a"
-  grep -qF 'serves this extension: yes' "$BATS_TEST_TMPDIR/a/notes.md"
+  grep -qF 'serves this extension and fnkc: yes' "$BATS_TEST_TMPDIR/a/notes.md"
+}
 
+@test "build: refuses a ping response missing the extension's required capabilities or protocol" {
   printf '{"protocol":1,"capabilities":["long-running-v1","aa-v1","zz-v2"]}\n' >"$IN/compat.json"
-  build 0.4.7 "$BATS_TEST_TMPDIR/b"
-  grep -qF 'serves this extension: no: the server does not declare aa-v1, zz-v2 yet' "$BATS_TEST_TMPDIR/b/notes.md"
+  run --separate-stderr build
+  assert_status 1
+  [[ "$stderr" == *'the extension requires missing capabilities: aa-v1, zz-v2'* ]]
+  [ ! -e "$OUT/SHA256SUMS" ]
 
   printf '{"protocol":2,"capabilities":["long-running-v1"]}\n' >"$IN/compat.json"
-  build 0.4.7 "$BATS_TEST_TMPDIR/c"
-  grep -qF 'no: the extension speaks protocol 2, the server 1 to 1' "$BATS_TEST_TMPDIR/c/notes.md"
+  run --separate-stderr build 0.4.7 "$BATS_TEST_TMPDIR/b"
+  assert_status 1
+  [[ "$stderr" == *'the extension speaks protocol 2, the server 1 to 1'* ]]
+  [ ! -e "$BATS_TEST_TMPDIR/b/SHA256SUMS" ]
+}
+
+@test "build: the shipped fnkc refuses a missing capability that the extension fixture does not require" {
+  # Leave the declaration in HEAD intact. Only the staged gateway's actual reply drops the capability.
+  sed -i '/^caps=/s/capabilities/capabilities | grep -vx project-locks-v1/' "$W/server/requests/ping.sh"
+  commit_all 'omit a CLI capability from ping'
+  run --separate-stderr build
+  assert_status 1
+  [[ "$stderr" == *'with incompatible protocol/capabilities'* ]]
+  [[ "$stderr" == *'the shipped fnkc cannot use the staged server'* ]]
+  [ ! -e "$OUT/SHA256SUMS" ]
 }
 
 @test "verify: tampered, missing and extra files" {

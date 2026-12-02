@@ -477,7 +477,8 @@ environment would drop restic's settings). Changed from `ctl/server/`:
 | Behaviour | Status | Source | Task | Done |
 | --- | --- | --- | --- | --- |
 | One release per version: server bundle, `.vsix`, checksums, attestation, compatibility file, notes «Server bundle … changed: yes/no» | kept, changed (below) | `.github/workflows/extension.yml`, `.github/scripts/publish-release.sh` | R28 | done (#PR) |
-| Release on every change of `ctl/` in main | changed: started by hand (`release.yml`, `workflow_dispatch` on main) until the server declares every capability the extension requires; automatic release is a follow-up | `extension.yml` | R28 | changed (#PR) |
+| Release on every change of `ctl/` in main | changed: started by hand (`release.yml`, `workflow_dispatch` on main); automatic release is a follow-up | `extension.yml` | R28 | changed (#PR) |
+| Build checks that the staged server serves the bundled extension and `fnkc` | The build runs the staged gateway's `ping` before packaging and checks its reply against both clients' requirements | `.github/scripts/build-release.sh` | R107 | done |
 | Scheduled checks | changed: weekly `checks.yml` runs the whole CI on main and checks the latest release as users download it (assets, checksums, layout, `server/VERSION`, attestations); the provenance check of the template pin's image comes with R16 | `ctl-checks.yml` | R28 | done (#PR) |
 
 `release.yml` (R28), changed from positron-remote's `extension.yml`:
@@ -495,7 +496,7 @@ environment would drop restic's settings). Changed from `ctl/server/`:
   `SHA256SUMS`. Each of the four assets gets a build provenance attestation
   (`gh attestation verify <file> --repo fnkc-stats/positron-remote-sh`).
 - Notes: whether `server/` or `container/` changed since the previous release tag, the extension's requirements, and
-  whether this release's server declares them (it advertises a capability only once its task has merged).
+  confirmation that the staged server is compatible with both clients.
 - Publishing (`.github/scripts/publish-release.sh`): only if main is still at the built commit; a draft first, every
   file uploaded, downloaded back and compared with the build (`verify-release.sh`), retried; a draft left by a failed
   run is completed by the next run, a published release is never changed. It becomes the latest release only if its

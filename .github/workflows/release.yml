@@ -7,9 +7,8 @@
 # each asset with a build provenance attestation (gh attestation verify <file> --repo <this repository>).
 # Version: <major.minor of extension/package.json>.<run number>, so every release is newer than the one before.
 #
-# Started by hand from main (Actions -> Release -> Run workflow), after the same checks as CI (ci.yml). It does not
-# run on every push to main yet: until the server declares every capability the extension requires, a release would
-# offer users an extension that refuses their hosts. Publishing (.github/scripts/publish-release.sh) releases only the
+# Started by hand from main (Actions -> Release -> Run workflow), after the same checks as CI (ci.yml). The build
+# checks that both shipped clients can use the staged server before packaging. Publishing releases only the
 # newest commit of main, through a draft checked after upload, and makes it the latest release only if it is newer.
 name: Release
 
