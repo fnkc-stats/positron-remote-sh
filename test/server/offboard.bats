@@ -18,7 +18,8 @@ setup() {
   CONF="$BATS_TEST_TMPDIR/agent.json"
   mkdir -p -- "$HOME_DIR" "$FAKE_DIR"/obj/{container,volume,network}
   jq -n --arg k "$BATS_TEST_TMPDIR/keys" --arg l "$LOCKS" --arg s "$BATS_TEST_TMPDIR/staging" \
-    '{keysDir: $k, lockDir: $l, imageStagingDir: $s, allowedImages: ["ghcr.io/fnkc-stats/r-env"]}' >"$CONF"
+    '{keysDir: $k, lockDir: $l, imageStagingDir: $s, allowedImages: ["ghcr.io/fnkc-stats/r-env"],
+      requireProvenance: false}' >"$CONF"
   fake_reply -o "fnkcsh:x:$(id -u):$(id -g)::$HOME_DIR:/usr/sbin/nologin" -- getent passwd -- fnkcsh
   local d
   d="$(fake_dir logger)"
