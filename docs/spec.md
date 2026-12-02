@@ -294,7 +294,8 @@ arrays (list in the file's header). Changed from `agent-config.ts`, all stricter
 
 ## Admin commands
 
-`fnkc-ctl admin <sub> …` (`src/cli.ts` `admin`, `src/admin.ts`). Options everywhere: `--account <name>` (default
+`sudo /opt/fnkc-ctl-sh/fnkc-ctl admin <sub> …` on the installed host (R110, ported from
+`src/cli.ts` and `src/admin.ts`). Options everywhere: `--account <name>` (default
 `fnkcsh`), `--agent-config <file>`. Root required, except `check-config` and `resolve-image`. Each mutating
 command writes a journal line. Each is `server/admin/<sub>.sh`; the dispatcher (R18) answers a missing file with a
 clear error.

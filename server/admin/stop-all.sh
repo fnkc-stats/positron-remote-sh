@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# fnkc-ctl admin stop-all [--account <name>] [--agent-config <file>] <user> | --all-users [--yes]
+# sudo /opt/fnkc-ctl-sh/fnkc-ctl admin stop-all [--account <name>] [--agent-config <file>] <user> | --all-users [--yes]
 #
 # Stops the running projects of one user, or of every user (before a reboot or an upgrade). Lists them first
 # ("  <user>: <project> (since <start>)") and asks; --yes answers for scripts, and without a terminal it refuses
@@ -13,7 +13,7 @@ FNKC_LIB="${FNKC_LIB:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)}"
 # shellcheck source=server/lib/users.sh
 source "$FNKC_LIB/users.sh"
 
-usage='usage: fnkc-ctl admin stop-all [--account <name>] [--agent-config <file>] <user> | --all-users [--yes]'
+usage='usage: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin stop-all [--account <name>] [--agent-config <file>] <user> | --all-users [--yes]'
 users_setup "$usage" 'all-users yes' "$@"
 all=0 yes=0
 [[ "$USERS_FLAGS" != *" all-users "* ]] || all=1
