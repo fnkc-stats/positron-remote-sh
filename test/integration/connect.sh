@@ -102,8 +102,15 @@ arch="$(image_arch "$image_json")"
 [[ "$arch" == "$HOST_ARCH" ]] || fail "image architecture $arch"
 built="$(jq -r '.[0].Config.Labels // {} | [.["positron.version"], .["positron.commit"]] | map(strings) | join(" ")' \
   <<<"$image_json")"
-read -r positron_version positron_commit <<<"$built"
-check_positron "$image_json" "$IMAGE" "${positron_version-}" "${positron_commit-}"
+read -r positron_version positron_commit _ <<<"$built"
+# start refuses an image without a Positron server (check_positron). This pin carries no such labels, and connect
+# does not need them, so only the extensions volume's name falls back to a fixed build.
+if [[ -n "${positron_commit-}" ]]; then
+  check_positron "$image_json" "$IMAGE" "$positron_version" "$positron_commit"
+else
+  echo "note: $IMAGE has no positron.version/positron.commit labels; check_positron skipped"
+  positron_commit=$REVISION
+fi
 ext="$(extensions_volume "$USER_NAME" "$PROJECT" "$arch" "$positron_commit")"
 create_args "$USER_NAME" "$PROJECT" "$REPOSITORY" "$IMAGE" "$arch" "$(<"$work/id.pub")" "$ext" "$HOST_CPUS"
 setup="$(container_setup "$image_id")"
