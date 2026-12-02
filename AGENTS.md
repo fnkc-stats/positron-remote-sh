@@ -7,12 +7,14 @@ reviews, include the reviewed base, head and findings. Review the delta and affe
 findings when the base matches and the new head descends from the reviewed head.
 Review the full target if the scope or history changed or earlier assumptions no longer hold.
 
-Use `$audit-one` for plan-driven audit fixes alongside Claude. Both tools share the
-plan, branch names, review requirements and status cells.
+Use `$audit-one` for one audit fix, `$audit-fix` for a wave, and `$rewrite` for the
+rewrite queue, including folded audit fixes. All use Claude's plans, branch names,
+review requirements, locks and Status cells. Use `$audit-queue` or `$rewrite-queue` for
+read-only status, `$rewrite-add` to queue work, and `$tonight` for the existing night job.
 
 Apply the repository's standing rules to Codex jobs. For the usage gate use Codex's current
-five-hour and weekly limits, with the thresholds and stale-data policy in the audit-fix skill.
-Claude's usage file measures a separate account budget. If Codex usage is unavailable, ask before
+five-hour and weekly limits, with the thresholds and stale-data policy in the Usage gate section of
+`.claude/skills/audit-fix/SKILL.md`. Claude's usage file measures a separate account budget. If Codex usage is unavailable, ask before
 launching. At a hard limit release unlaunched claims and report the reset time. Schedule a
 one-shot resume only when the client supports it.
 
