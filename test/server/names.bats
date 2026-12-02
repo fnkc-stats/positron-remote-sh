@@ -174,3 +174,41 @@ labels() { # labels <user> <project> [extra-json]
   refute call is_owned container alice a ''
   refute call is_owned container 'Alice' a "$(obj container fnkcsh-Alice-a "$(labels Alice a)")"
 }
+
+@test "grammar.sh takes user, project and commit patterns and caps from names.sh, unchanged" {
+  run bash -c 'source "$FNKC_LIB/grammar.sh"
+    for k in user project commit; do
+      printf "%s %s %s\n" "$k" "${FNKC_RE[$k]}" "${FNKC_MAX[$k]}"
+    done
+    printf "names %s %s %s %s %s %s\n" "$FNKC_USER_RE" "$FNKC_USER_MAX" "$FNKC_PROJECT_RE" "$FNKC_PROJECT_MAX" \
+      "$FNKC_COMMIT_RE" "$FNKC_COMMIT_MAX"'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = 'user [a-z][a-z0-9]{0,31} 32' ]
+  [ "${lines[1]}" = 'project [A-Za-z0-9][A-Za-z0-9_.-]{0,62} 63' ]
+  [ "${lines[2]}" = 'commit [0-9a-f]{40} 40' ]
+  [ "${lines[3]}" = 'names [a-z][a-z0-9]{0,31} 32 [A-Za-z0-9][A-Za-z0-9_.-]{0,62} 63 [0-9a-f]{40} 40' ]
+  # Written once: grammar.sh holds no literal copy of them.
+  run grep -c -F -e '{0,31}' -e '{0,62}' -e '[0-9a-f]{40}' "$FNKC_LIB/grammar.sh"
+  [ "$output" = 0 ]
+}
+
+@test "grammar_value and is_user/is_project agree on edge values" {
+  run bash -c 'source "$FNKC_LIB/grammar.sh"
+    for v in a a1 A 1a "$(printf "a%.0s" {1..32})" "$(printf "a%.0s" {1..33})" -a "a-b" "a b"; do
+      g=0; grammar_value user "$v" || g=1; n=0; is_user "$v" || n=1; echo "user $g $n"
+    done
+    for v in a A.b_c-d 1 .a _a "$(printf "a%.0s" {1..63})" "$(printf "a%.0s" {1..64})" -a "a/b" "a b"; do
+      g=0; grammar_value project "$v" || g=1; n=0; is_project "$v" || n=1; echo "project $g $n"
+    done'
+  [ "$status" -eq 0 ]
+  for l in "${lines[@]}"; do
+    [[ "$l" == *" 0 0" || "$l" == *" 1 1" ]] || {
+      echo "disagree: $l"
+      return 1
+    }
+  done
+  [ "${lines[0]}" = 'user 0 0' ]
+  [ "${lines[5]}" = 'user 1 1' ]
+  [ "${lines[14]}" = 'project 0 0' ]
+  [ "${lines[15]}" = 'project 1 1' ]
+}

@@ -86,7 +86,8 @@ against the interface.
 ### Argument rules
 
 Anchored regexes, from `src/validate.ts` and `src/repository.ts`. In bash: `[[ $v =~ $re ]]` with the regex in a
-variable, after checking the value has no newline or NUL.
+variable, after checking the value has no newline or NUL. The project, user and commit patterns and their length caps
+are written once, in `server/lib/names.sh`; `server/lib/grammar.sh` takes them from there (R43).
 
 | Value | Regex | Extra rule |
 | --- | --- | --- |

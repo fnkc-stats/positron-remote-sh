@@ -15,6 +15,10 @@
 [[ -n "${FNKC_GRAMMAR_LOADED:-}" ]] && return 0
 FNKC_GRAMMAR_LOADED=1
 
+# User, project and commit patterns and caps come from names.sh, the one place they are written.
+# shellcheck source=server/lib/names.sh
+source "${FNKC_LIB:?FNKC_LIB is not set}/names.sh"
+
 # Requests, in the spec's order.
 FNKC_REQUESTS=(ping list images start stop busy keep checkout remove-check remove install-image connect)
 
@@ -46,17 +50,18 @@ FNKC_REQUEST_SECONDS=10
 # Value patterns (unanchored; ERE, so a bracket holds no escapes: is_match refuses every control character, which
 # covers the key comment's [^\r\n]) and length caps in bytes.
 declare -A FNKC_RE=(
-  [project]='[A-Za-z0-9][A-Za-z0-9_.-]{0,62}'
-  [user]='[a-z][a-z0-9]{0,31}'
+  [project]="$FNKC_PROJECT_RE"
+  [user]="$FNKC_USER_RE"
   [fingerprint]='[0-9a-f]{64}'
   [image]='[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}'
   [repository]='(ssh://([A-Za-z0-9._-]+@)?[A-Za-z0-9.-]+(:[0-9]+)?/|https://[A-Za-z0-9.-]+(:[0-9]+)?/|[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:)[A-Za-z0-9_./-]+'
   [version]='[0-9]{4}\.[0-9]{2}\.[0-9]+-[0-9]+'
-  [commit]='[0-9a-f]{40}'
+  [commit]="$FNKC_COMMIT_RE"
   [sshkey]='(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com) [A-Za-z0-9+/]+={0,3}( [^[:cntrl:]]*)?'
 )
 declare -A FNKC_MAX=(
-  [project]=63 [user]=32 [fingerprint]=64 [image]=1024 [repository]=1024 [version]=64 [commit]=40 [sshkey]=16384
+  [project]="$FNKC_PROJECT_MAX" [user]="$FNKC_USER_MAX" [fingerprint]=64 [image]=1024 [repository]=1024 [version]=64
+  [commit]="$FNKC_COMMIT_MAX" [sshkey]=16384
 )
 
 # Messages for a refused value (src/validate.ts, src/repository.ts); %s is the value.
