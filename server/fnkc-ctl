@@ -2,7 +2,7 @@
 # fnkc-ctl: the server program (docs/spec.md «Entry»).
 #
 #   fnkc-ctl serve --user <user> [--agent-config <file>] [--path <dirs>]
-#   fnkc-ctl admin <command> [args...]
+#   sudo /opt/fnkc-ctl-sh/fnkc-ctl admin <command> [args...]
 #
 # `serve` is the forced command of the gateway account's authorized_keys: it runs the request in
 # SSH_ORIGINAL_COMMAND (server/lib/serve.sh). --agent-config (default /etc/fnkc-ctl-sh/agent.json) and --path (the
@@ -63,12 +63,12 @@ case "${1:-}" in
     sub="${1-}"
     shift || true
     is_match '[a-z][a-z-]{0,31}' "$sub" 32 ||
-      die "usage: fnkc-ctl admin <command> [args...] (add-user, remove-user, list-users, status, projects, remove-project, stop-all, support-export, check-config, resolve-image, record-image)"
+      die "usage: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin <command> [args...] (add-user, remove-user, list-users, status, projects, remove-project, stop-all, support-export, check-config, resolve-image, record-image)"
     file="$FNKC_ROOT/admin/$sub.sh"
     [[ -f "$file" ]] || die "admin $sub: no such command in this release ($FNKC_ROOT/admin/$sub.sh is missing)"
     case "$sub" in
       check-config | resolve-image) ;;
-      *) ((EUID == 0)) || die "admin commands require root" ;;
+      *) ((EUID == 0)) || die "admin commands require root: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin $sub [args...]" ;;
     esac
     export FNKC_LIB FNKC_LOG_TAG
     FNKC_LOG=stderr
@@ -76,7 +76,7 @@ case "${1:-}" in
     exec /bin/bash -p -- "$file" "$@"
     ;;
   *)
-    printf 'Error: unknown command %s (fnkc-ctl serve --user <user> | admin <command>)\n' "'$(_fnkc_oneline "${1:-}")'" >&2
+    printf 'Error: unknown command %s (fnkc-ctl serve --user <user> | sudo /opt/fnkc-ctl-sh/fnkc-ctl admin <command>)\n' "'$(_fnkc_oneline "${1:-}")'" >&2
     exit 1
     ;;
 esac

@@ -122,7 +122,7 @@ alice
   b: no container
     volumes: fnkcsh-alice-b-project
 
-bob (removed: no key; their projects stay until you delete them: admin remove-project)
+bob (removed: no key; their projects stay until you delete them: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin remove-project)
   x: exited, last start 2026-11-30 10:00 ("
   assert_output_contains "
 Restore staging volumes (never connected to a project; inspect read-only, then sudo docker volume rm <name>):
@@ -255,12 +255,12 @@ release() {
   assert_status 0
   [ "$output" = "bob revoked; containers stopped, volumes kept for you to decide
   x: exited; volumes fnkcsh-bob-x-project
-See what deleting one would lose: fnkc-ctl admin remove-project bob <project>" ]
+See what deleting one would lose: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin remove-project bob <project>" ]
   # The listing fails after the revocation: still revoked, exit 0, the cause and a warning on stderr.
   : >"$FAKE_DIR/fail.volume-inspect"
   run --separate-stderr admin remove-user bob --lose-work
   assert_status 0
   [ "$output" = 'bob revoked; containers stopped, volumes kept for you to decide' ]
   [[ "$stderr" == *'cannot inspect volumes: Error: volume-inspect broke'* ]]
-  [[ "$stderr" == *'warning: could not list what is left of bob; see fnkc-ctl admin projects bob'* ]]
+  [[ "$stderr" == *'warning: could not list what is left of bob; see sudo /opt/fnkc-ctl-sh/fnkc-ctl admin projects bob'* ]]
 }

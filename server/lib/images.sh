@@ -251,7 +251,7 @@ images_resolve() {
       pinned="$(images_pin "$image")"
       die "no record of the upload of $image on this host (loaded by an older fnkc-ctl or by hand): its tag $IMAGE_TAG" \
         "cannot be trusted. Pull it by digest (docker pull $pinned), record it while a project container uses it" \
-        "(fnkc-ctl admin record-image $image), or use an image uploaded since the update"
+        "(sudo /opt/fnkc-ctl-sh/fnkc-ctl admin record-image $image), or use an image uploaded since the update"
       ;;
     invalid)
       record="$(images_loaded_record "$image")"
