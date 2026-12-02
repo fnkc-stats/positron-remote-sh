@@ -9,3 +9,6 @@
 [reference/](reference/) (замороженные документы positron-remote).
 
 Проверки перед коммитом: `./lint.sh --install-hook`.
+
+Администраторам: [что настроить](docs/admin-setup.md), [руководство оператора](docs/operations.md),
+[справочник](docs/reference.md).
