@@ -12,7 +12,7 @@
 | Команда | Что делает |
 | --- | --- |
 | `fnkc-ctl serve --user <user> [--agent-config <файл>] [--path <папки>]` | Принудительная команда в `authorized_keys` (пишет `admin add-user`): выполняет запрос из `SSH_ORIGINAL_COMMAND` (`fnkc-ctl agent <запрос> …`, см. [Запросы шлюза](#запросы-шлюза)). Вручную не запускается; `--path` (вместо постоянного `PATH`) — только для тестов. |
-| `fnkc-ctl admin <команда> …` | Команды администратора (ниже). Все, кроме `check-config` и `resolve-image`, требуют root. Команда, которой нет в этом выпуске: `admin <команда>: no such command in this release`. |
+| `sudo /opt/fnkc-ctl-sh/fnkc-ctl admin <команда> …` | Команды администратора (ниже). Все, кроме `check-config` и `resolve-image`, требуют root. Команда, которой нет в этом выпуске: `admin <команда>: no such command in this release`. |
 
 Команды администратора. У всех есть `--account <имя>` (служебная учётная запись, по умолчанию `fnkcsh`) и
 `--agent-config <файл>` (по умолчанию `/etc/fnkc-ctl-sh/agent.json`). Изменяющие команды (`remove-project` — только
@@ -72,7 +72,7 @@ SSH — `fnkc-ctl agent <запрос> [аргументы]`. Ответ — о�
 ## Настройки сервера `/etc/fnkc-ctl-sh/agent.json`
 
 Образец: [server/agent.example.json](../server/agent.example.json); установщик создаёт файл из него один раз.
-Проверка: `/opt/fnkc-ctl-sh/fnkc-ctl admin check-config`. Значения по умолчанию под `~` — домашний каталог служебной
+Проверка: `sudo /opt/fnkc-ctl-sh/fnkc-ctl admin check-config`. Значения по умолчанию под `~` — домашний каталог служебной
 учётной записи. Пути — абсолютные; размеры памяти — `^[0-9]+[bkmgBKMG]?$`, больше нуля. Неизвестные ключи шлюз
 пропускает, `check-config` о них предупреждает (в том числе о `docker`, `serverUrlTemplate` и других ключах
 positron-remote, которых здесь нет).

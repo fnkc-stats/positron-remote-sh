@@ -318,7 +318,7 @@ new="$(stage "$BUNDLE")" || die "could not stage the release in $PREFIX/releases
 old="$(release_of current)"
 
 if ! getent passwd -- "$ACCOUNT" >/dev/null; then
-  say "Creating the account '$ACCOUNT' (no password; only keys added with fnkc-ctl admin add-user)"
+  say "Creating the account '$ACCOUNT' (no password; only keys added with sudo $PROGRAM admin add-user)"
   useradd --system --create-home --shell /bin/sh -- "$ACCOUNT"
 fi
 IFS=: read -r a_name _ a_uid a_gid _ a_home _ < <(getent passwd -- "$ACCOUNT") || die "no account '$ACCOUNT'"
@@ -351,7 +351,7 @@ as_account docker info >/dev/null 2>&1 ||
   die "$ACCOUNT cannot use Docker (check the docker socket's group); nothing switched"
 # Read as the gateway reads it: a mistake here would otherwise first show in every user's next request
 as_account "$new/server/fnkc-ctl" admin check-config --account "$ACCOUNT" "$ETC/agent.json" >/dev/null ||
-  die "fnkc-ctl $(version_of "$new") refuses $ETC/agent.json; nothing switched. Fix it, check it with: $new/server/fnkc-ctl admin check-config, and run the installer again"
+  die "fnkc-ctl $(version_of "$new") refuses $ETC/agent.json; nothing switched. Fix it, check it with: sudo -u $ACCOUNT $new/server/fnkc-ctl admin check-config --account $ACCOUNT $ETC/agent.json, and run the installer again"
 
 # A failure after the switch leaves the new release active: say how to go back
 SWITCHED_FROM=''
@@ -512,7 +512,7 @@ fi
 say "Checking the program as $ACCOUNT"
 # Read as the gateway reads it, through the program file and current this time
 as_account "$PROGRAM" admin check-config --account "$ACCOUNT" "$ETC/agent.json" >/dev/null ||
-  die "fix $ETC/agent.json, then check it with: $PROGRAM admin check-config"
+  die "fix $ETC/agent.json, then check it with: sudo $PROGRAM admin check-config --account $ACCOUNT $ETC/agent.json"
 
 # The journal is the only record of who asked for what; the program writes it through logger(1) and does not fail a
 # request when that is lost: send a marker as the account and look for it.

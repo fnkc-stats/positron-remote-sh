@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# fnkc-ctl admin status [--account <name>] [--agent-config <file>] [--sizes] [--json]
+# sudo /opt/fnkc-ctl-sh/fnkc-ctl admin status [--account <name>] [--agent-config <file>] [--sizes] [--json]
 #
 # Every user's projects on this host, also those of users removed since (state, last start, memory, image, Positron,
 # volumes), the host's memory against the limits, the installed releases (each file checked against its MANIFEST,
@@ -12,7 +12,7 @@ FNKC_LIB="${FNKC_LIB:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)}"
 # shellcheck source=server/lib/users.sh
 source "$FNKC_LIB/users.sh"
 
-usage='usage: fnkc-ctl admin status [--account <name>] [--agent-config <file>] [--sizes] [--json]'
+usage='usage: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin status [--account <name>] [--agent-config <file>] [--sizes] [--json]'
 users_setup "$usage" 'sizes json' "$@"
 ((${#USERS_ARGS[@]} == 0)) || die "$usage"
 # shellcheck source=server/lib/status.sh

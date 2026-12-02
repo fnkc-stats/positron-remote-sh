@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# fnkc-ctl admin resolve-image [--account <name>] [--agent-config <file>] <repository@sha256:...>
+# sudo /opt/fnkc-ctl-sh/fnkc-ctl admin resolve-image [--account <name>] [--agent-config <file>] <repository@sha256:...>
 #
 # Prints the immutable local image ID of an allowed, verified image, for host tools that run it against private
 # files (volume-backup.sh, render-reviewed.py): they run only that ID, never a name, which can be moved during
@@ -14,5 +14,5 @@ FNKC_LIB="${FNKC_LIB:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)}"
 # shellcheck source=server/lib/image-admin.sh
 source "$FNKC_LIB/image-admin.sh"
 
-image_admin_setup "usage: fnkc-ctl admin resolve-image [--account <name>] [--agent-config <file>] <repository@sha256:...>" "$@"
+image_admin_setup "usage: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin resolve-image [--account <name>] [--agent-config <file>] <repository@sha256:...>" "$@"
 images_resolve "$IMAGE_ADMIN_IMAGE"

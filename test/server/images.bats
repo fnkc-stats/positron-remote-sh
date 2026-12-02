@@ -223,7 +223,7 @@ refute_docker_verb() {
   run admin resolve-image "$IMAGE"
   assert_status 1
   assert_output_contains "no record of the upload of $IMAGE on this host"
-  assert_output_contains "fnkc-ctl admin record-image $IMAGE"
+  assert_output_contains "sudo /opt/fnkc-ctl-sh/fnkc-ctl admin record-image $IMAGE"
   record garbage
   run admin resolve-image "$IMAGE"
   assert_status 1
@@ -247,11 +247,11 @@ refute_docker_verb() {
   assert_output_contains 'has not passed provenance verification on this host'
   run admin resolve-image
   assert_status 1
-  assert_output_contains 'usage: fnkc-ctl admin resolve-image'
+  assert_output_contains 'usage: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin resolve-image'
   run admin resolve-image "$IMAGE" "$IMAGE"
-  assert_output_contains 'usage: fnkc-ctl admin resolve-image'
+  assert_output_contains 'usage: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin resolve-image'
   run admin resolve-image --bogus "$IMAGE"
-  assert_output_contains 'usage: fnkc-ctl admin resolve-image'
+  assert_output_contains 'usage: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin resolve-image'
   refute_called docker
 }
 

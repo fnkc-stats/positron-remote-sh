@@ -254,7 +254,7 @@ no_removal() { refute grep -qE '^docker (rm|volume rm|network rm) ' "$FAKE_DIR/c
   assert_status 1
   run --separate-stderr admin remove-project alice a b
   assert_status 1
-  [[ "$stderr" == *'usage: fnkc-ctl admin remove-project'* ]]
+  [[ "$stderr" == *'usage: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin remove-project'* ]]
   [ ! -s "$FAKE_DIR/calls.log" ] || refute grep -q '^docker' "$FAKE_DIR/calls.log"
   project alice a
   printf '%s\n' @@fnkc:content "$(printf 'f%.0s' {1..64})  -" @@fnkc:branch main @@fnkc:remotes x @@fnkc:unpushed 0 \
@@ -333,7 +333,7 @@ no_removal() { refute grep -qE '^docker (rm|volume rm|network rm) ' "$FAKE_DIR/c
 @test "stop-all: usage: a user and --all-users together, neither, or an invalid user name" {
   run --separate-stderr admin stop-all alice --all-users --yes
   assert_status 1
-  [[ "$stderr" == *'usage: fnkc-ctl admin stop-all'* ]]
+  [[ "$stderr" == *'usage: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin stop-all'* ]]
   run --separate-stderr admin stop-all --yes
   assert_status 1
   run --separate-stderr admin stop-all 'a;b' --yes

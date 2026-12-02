@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# fnkc-ctl admin add-user [--account <name>] [--agent-config <file>] <name> <public key file | "ssh-ed25519 AAAA...">
+# sudo /opt/fnkc-ctl-sh/fnkc-ctl admin add-user [--account <name>] [--agent-config <file>] <name> <public key file | "ssh-ed25519 AAAA...">
 #
 # Lets <name> use the gateway: writes <keysDir>/<name>.pub (the key serve rechecks on every request) and the
 # account's authorized_keys line with the forced command (docs/spec.md «Entry»), replacing a line <name> already
@@ -10,7 +10,7 @@ FNKC_LIB="${FNKC_LIB:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)}"
 # shellcheck source=server/lib/users.sh
 source "$FNKC_LIB/users.sh"
 
-usage='usage: fnkc-ctl admin add-user [--account <name>] [--agent-config <file>] <name> <public key file | "ssh-ed25519 AAAA...">'
+usage='usage: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin add-user [--account <name>] [--agent-config <file>] <name> <public key file | "ssh-ed25519 AAAA...">'
 users_setup "$usage" '' "$@"
 ((${#USERS_ARGS[@]} == 2)) || die "$usage"
 user="${USERS_ARGS[0]}"

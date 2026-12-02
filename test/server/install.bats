@@ -360,6 +360,7 @@ missing() {
   run --separate-stderr install_sh
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"refuses $E/agent.json; nothing switched"* ]]
+  [[ "$stderr" == *"sudo -u fnkcsh $P/releases/"*"/server/fnkc-ctl admin check-config --account fnkcsh $E/agent.json"* ]]
   refute test -e "$P/current"
   # The staged release is checked by its own path, as the account
   grep -qE -- "^$P/releases/0\.1\.0-dev-[0-9a-f]{12}/server/fnkc-ctl admin check-config --account fnkcsh $E/agent.json\$" \
