@@ -300,6 +300,12 @@ command -v gh >/dev/null || die "GitHub CLI is required to verify offline image 
 command -v docker >/dev/null || die "Docker is not installed (https://docs.docker.com/engine/install/)"
 docker info >/dev/null 2>&1 || die "Docker is not running (systemctl enable --now docker)"
 getent group docker >/dev/null || die "there is no docker group"
+# Each project has its own bridge network, kept while the project is stopped, and positron-remote's projects use the
+# same pools: Docker's default address pools hold about 30 networks (docs/admin-setup.md, default-address-pools).
+DAEMON_JSON="$R/etc/docker/daemon.json"
+if ! jq -e '."default-address-pools" | type == "array" and length > 0' -- "$DAEMON_JSON" >/dev/null 2>&1; then
+  warn "default-address-pools is not set in $DAEMON_JSON: Docker's default pools hold about 30 networks, and every project keeps one (stopped ones too, positron-remote's as well); starts then fail with \"no free address range\". Set it (docs/admin-setup.md) and restart Docker, unless dockerd gets --default-address-pool"
+fi
 
 # A trust root given by the admin is checked before anything changes; it is installed with the rest of /etc below
 FROM_ROOT="${FNKC_TRUSTED_ROOT:-}"

@@ -242,13 +242,29 @@ ensure_volumes() {
   done
 }
 
+# Docker's words for used-up address pools: "all predefined address pools have been fully subnetted" (older), or
+# "could not find an available, non-overlapping IPv4 address pool among the defaults to assign to the network".
+readonly _CONTAINER_POOLS_FULL='address pools have been fully subnetted|available, non-overlapping IPv[46] address pool'
+
 ensure_network() {
   local user="${1-}" project="${2-}" name json id
   name="$(project_network "$user" "$project")"
   json="$(own_object network "$user" "$project" "$name")"
   if [[ -z "$json" ]]; then
-    docker_ok -- network create --label "$LABEL_MANAGED=1" --label "$LABEL_USER=$user" \
-      --label "$LABEL_PROJECT=$project" -- "$name" >/dev/null
+    docker_capture -- network create --label "$LABEL_MANAGED=1" --label "$LABEL_USER=$user" \
+      --label "$LABEL_PROJECT=$project" -- "$name"
+    if ((DOCKER_STATUS != 0)); then
+      # Each project keeps its own bridge network while it exists (stopped too; start reuses the stopped container,
+      # which refers to it), and positron-remote's projects draw on the same pools: Docker's default ones hold about
+      # 30 networks (docs/admin-setup.md, default-address-pools). docker's stderr is only matched here, never shown:
+      # _docker_why records it in the request's journal line.
+      if [[ "$DOCKER_ERR" =~ $_CONTAINER_POOLS_FULL ]]; then
+        _docker_why >/dev/null
+        refuse --code capacity "host capacity reserved or exhausted: Docker has no free address range for the" \
+          "project's network (its address pools are used up); ask the administrator to set default-address-pools"
+      fi
+      refuse "docker network create: $(_docker_why)"
+    fi
     json="$(own_object network "$user" "$project" "$name")"
     [[ -n "$json" ]] || die "network $name was not created"
   fi
