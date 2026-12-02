@@ -54,10 +54,7 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s inherit_errexit
-          base="$(jq -r .version extension/package.json)"
-          [[ "$base" =~ ^([0-9]+)\.([0-9]+)\.[0-9]+$ ]] || { echo "::error::bad version in extension/package.json: $base"; exit 1; }
-          [[ "$RUN_NUMBER" =~ ^[0-9]+$ ]]
-          version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$RUN_NUMBER"
+          version="$(.github/scripts/release-version.sh extension/package.json "$RUN_NUMBER")"
           echo "version=$version" >>"$GITHUB_OUTPUT"
           echo "Release $version"
       - name: Build the extension

@@ -483,7 +483,9 @@ environment would drop restic's settings). Changed from `ctl/server/`:
 `release.yml` (R28), changed from positron-remote's `extension.yml`:
 
 - Runs CI (`ci.yml` as a reusable workflow) first, then builds from the same commit. Version
-  `<major.minor of extension/package.json>.<run number>`; tag `fnkcsh-projects-v<version>` on this repository.
+  `<major.minor of extension/package.json>.<run number>` (`.github/scripts/release-version.sh`, tested in CI; a
+  package version or run number outside the release version format stops the release before anything is built); tag
+  `fnkcsh-projects-v<version>` on this repository.
 - Assets (`.github/scripts/build-release.sh`): `fnkc-ctl-sh-server.tar.gz` (`server/` and `container/` at the top
   level, as committed, exec bits kept, owner 0, sorted, mtime of the commit, so the same commit gives the same bytes;
   `server/VERSION` stamped to the version, which `ping` and the journal's `ctl` field report; only names
