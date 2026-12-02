@@ -151,9 +151,10 @@ info` от имени служебной учётной записи) и тол�
 **Проверка после отката.** Проверьте две вещи:
 
 1. Установленный выпуск: `sudo /opt/fnkc-ctl-sh/fnkc-ctl admin status`, строка `Installed release: <версия>-<сумма>
-   (<N> files, all match its manifest); previous: …`. Под ней не должно быть строк с `!` (`! active release: …`,
-   `! unfinished release switch …`: установщик работает прямо сейчас или его прервали; следующий запуск
-   `install.sh` доведёт или отменит переключение).
+   (<N> files, all match its manifest); previous: …`. Под ней не должно быть строк с `!`. Сообщение
+   `unexpected mode` указывает на неверные права доступа к файлу или каталогу выпуска. Сообщение
+   `! unfinished release switch …` означает, что установщик работает прямо сейчас или его прервали. Следующий
+   запуск `install.sh` доведёт или отменит переключение.
 2. Совместимость с клиентами: откройте **Check Setup** с той версией расширения, что у команды. Зелёная строка сервера
    (`fnkcsh@<сервер>: you are '<имя>', fnkc-ctl <версия>`) значит, что сервер её обслуживает; красная `host runs
    fnkc-ctl <версия> with incompatible protocol/capabilities; upgrade the server before using this client (<версия
