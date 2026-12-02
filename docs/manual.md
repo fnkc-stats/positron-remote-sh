@@ -21,7 +21,7 @@ Positron). Подробности — в [инструкции](workflow.md).
    расширение обновляется само: раз в день оно проверяет новый выпуск и предлагает **Update** (вручную: кнопка
    **Check for Updates** в заголовке панели Projects или **FNKC Projects SH: Check for Updates**).
 4. Выполните **FNKC Projects SH: Import Configuration…** (или нажмите эту кнопку на панели FNKC) и выберите
-   полученный `config.json`. Пока его нет, панель так и пишет: «FNKC Projects is not set up yet».
+   полученный `config.json`. Пока его нет, панель так и пишет: «FNKC Projects SH is not set up yet».
 5. Загрузите ключ: `ssh-add --apple-use-keychain ~/.ssh/id_ed25519` (macOS) или `ssh-add ~/.ssh/id_ed25519`.
 6. На панели FNKC нажмите на список с галочками (**Check Setup**). Удостоверьтесь, что всё готово к работе. Если
    что-то не так, выберите строку: появятся шаги и кнопки **Run It for Me** (выполнить в терминале Positron) и
