@@ -54,6 +54,8 @@ SWITCH="$PREFIX/.release-switch"
 # Files a release cannot work without; each must be listed in its MANIFEST.
 REQUIRED=(server/fnkc-ctl server/VERSION server/install.sh server/agent.example.json server/lib/core.sh server/lib/serve.sh
   container/entrypoint.sh)
+# Files run as programs: always mode 0755 in a release, whatever their mode in the bundle (complete() checks it).
+EXECUTABLES=(server/fnkc-ctl server/install.sh server/refresh-trust-root.sh)
 FILE_RE='^(server|container)(/[A-Za-z0-9_][A-Za-z0-9._-]*|/\.gitkeep)+$'
 ID_RE='^[A-Za-z0-9][A-Za-z0-9.+-]{0,63}-[0-9a-f]{12}$'
 
@@ -83,7 +85,9 @@ version_of() {
 }
 
 # complete <dir>: the release directory holds exactly the files its MANIFEST lists, with those checksums, every
-# required file among them, and nothing else (no links, no unlisted files)
+# required file among them, and nothing else (no links, no unlisted files); no directory is group or other writable
+# (a set-group-ID bit inherited from the parent is fine), files have mode 0644 or 0755 and EXECUTABLES 0755, as stage()
+# leaves them (a release with other modes is staged again)
 complete() {
   local dir="$1" listed actual f
   [[ -d "$dir" && ! -L "$dir" && -f "$dir/MANIFEST" && ! -L "$dir/MANIFEST" ]] || return 1
@@ -93,6 +97,11 @@ complete() {
   [[ -n "$listed" && "$listed" == "$actual" ]] || return 1
   [[ -z "$(cd -- "$dir" && find . -mindepth 1 ! -type d ! -type f -print -quit)" ]] || return 1
   for f in "${REQUIRED[@]}"; do grep -qxF -- "$f" <<<"$listed" || return 1; done
+  [[ -z "$(cd -- "$dir" && find . \( -type d -perm /0022 -o -type f ! -perm 0644 ! -perm 0755 \) -print -quit)" ]] ||
+    return 1
+  for f in "${EXECUTABLES[@]}"; do
+    if grep -qxF -- "$f" <<<"$listed"; then [[ -n "$(find "$dir/$f" -maxdepth 0 -perm 0755)" ]] || return 1; fi
+  done
 }
 
 # is_release <link target>: releases/<id> naming a release directory
@@ -171,7 +180,7 @@ stage() {
   tmp="$(mktemp -d -- "$PREFIX/releases/.staging.XXXXXX")" && [[ -d "$tmp" ]] || return 1
   for f in "${files[@]}"; do
     mode=0644
-    [[ ! -x "$src/$f" ]] || mode=0755
+    if [[ -x "$src/$f" || " ${EXECUTABLES[*]} " == *" $f "* ]]; then mode=0755; fi
     # -P and the check after it: a file swapped for a link since the check above is never followed (as root)
     if ! mkdir -p -- "$tmp/${f%/*}" || ! cp -P -- "$src/$f" "$tmp/$f" || [[ -L "$tmp/$f" || ! -f "$tmp/$f" ]] ||
       ! chmod -- "$mode" "$tmp/$f"; then
@@ -285,6 +294,8 @@ for c in setpriv getent sha256sum timeout jq; do
 done
 tar --version 2>/dev/null | head -n 1 | grep -q 'GNU tar' || die "GNU tar is required (image uploads are checked with it)"
 command -v sshd >/dev/null || die "the OpenSSH server (sshd) is required"
+grep -Eq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*' -- "$SSH_DIR/sshd_config" ||
+  die 'sshd_config must include /etc/ssh/sshd_config.d/*.conf before any Match block'
 command -v gh >/dev/null || die "GitHub CLI is required to verify offline image attestations (https://cli.github.com/)"
 command -v docker >/dev/null || die "Docker is not installed (https://docs.docker.com/engine/install/)"
 docker info >/dev/null 2>&1 || die "Docker is not running (systemctl enable --now docker)"
@@ -305,28 +316,20 @@ fi
 # The whole new release is staged and checked before anything switches to it
 new="$(stage "$BUNDLE")" || die "could not stage the release in $PREFIX/releases (disk full?); nothing changed"
 old="$(release_of current)"
-if [[ "$old" == "$new" ]]; then
-  say "fnkc-ctl $(version_of "$new") is installed already (release ${new##*/}); checking the rest of the setup"
-else
-  # The previous release is recorded with the new one, so --rollback always has a complete one
-  if [[ -n "$old" ]]; then
-    say "Keeping fnkc-ctl $(version_of "$old") as the previous release (sudo $PREFIX/install.sh --rollback)"
-  fi
-  say "Installing fnkc-ctl $(version_of "$new") (release ${new##*/})"
-  switch_to "releases/${new##*/}" "${old:+releases/${old##*/}}"
+
+if ! getent passwd -- "$ACCOUNT" >/dev/null; then
+  say "Creating the account '$ACCOUNT' (no password; only keys added with fnkc-ctl admin add-user)"
+  useradd --system --create-home --shell /bin/sh -- "$ACCOUNT"
 fi
-# The program: a fixed file that runs the active release's server/fnkc-ctl by its path through current, so that
-# program finds its lib/ and container/ in the same release (a link here would make it look next to the link)
-printf '#!/bin/bash -p\nexec %s/current/server/fnkc-ctl "$@"\n' "$PREFIX" | write_file "$PROGRAM" 0755
-cp -- "$PREFIX/current/server/install.sh" "$PREFIX/install.sh.new.$$"
-chmod 0755 -- "$PREFIX/install.sh.new.$$"
-mv -Tf -- "$PREFIX/install.sh.new.$$" "$PREFIX/install.sh"
-# Only the active and the previous release are kept
-keep_cur="$(release_of current)"
-keep_prev="$(release_of previous-release)"
-for d in "$PREFIX/releases/"* "$PREFIX/releases/".staging.*; do
-  if [[ -e "$d" || -L "$d" ]] && [[ "$d" != "$keep_cur" && "$d" != "$keep_prev" ]]; then rm -rf -- "$d"; fi
-done
+IFS=: read -r a_name _ a_uid a_gid _ a_home _ < <(getent passwd -- "$ACCOUNT") || die "no account '$ACCOUNT'"
+[[ "$a_name" == "$ACCOUNT" && "$a_uid" =~ ^[1-9][0-9]*$ && "$a_gid" =~ ^[0-9]+$ ]] ||
+  die "account $ACCOUNT: unexpected passwd entry (it must be an ordinary account, not root)"
+[[ "$a_home" =~ ^/[A-Za-z0-9._/-]*$ ]] || die "account $ACCOUNT has no plain absolute home directory"
+usermod -a -G docker -- "$ACCOUNT"
+# Runs as the account with its groups (docker included), so nothing under its home is touched as root
+as_account() { setpriv --reuid="$a_uid" --regid="$a_gid" --init-groups -- "$@"; }
+as_account mkdir -p -m 0700 -- "$a_home/.ssh" || die "could not create $a_home/.ssh as $ACCOUNT"
+as_account chmod 0700 -- "$a_home/.ssh"
 
 say "Setting up $ETC"
 root_dir "$ETC"
@@ -335,10 +338,50 @@ if [[ -L "$ETC/agent.json" ]]; then
   die "$ETC/agent.json is a symbolic link; replace it with the file itself"
 elif [[ ! -e "$ETC/agent.json" ]]; then
   say "Creating $ETC/agent.json (edit: allowed images, limits, idle time)"
-  write_file "$ETC/agent.json" 0644 <"$PREFIX/current/server/agent.example.json"
+  write_file "$ETC/agent.json" 0644 <"$new/server/agent.example.json"
 else
   say "Keeping the existing $ETC/agent.json"
 fi
+
+# The new release must work with this host's settings before current switches to it: until then the active release,
+# the previous one and both links stay as they are, so a candidate that rejects agent.json changes nothing.
+say "Checking fnkc-ctl $(version_of "$new") as $ACCOUNT before switching to it"
+[[ -x "$new/server/fnkc-ctl" ]] || die "$new/server/fnkc-ctl is not executable; nothing switched"
+as_account docker info >/dev/null 2>&1 ||
+  die "$ACCOUNT cannot use Docker (check the docker socket's group); nothing switched"
+# Read as the gateway reads it: a mistake here would otherwise first show in every user's next request
+as_account "$new/server/fnkc-ctl" admin check-config --account "$ACCOUNT" "$ETC/agent.json" >/dev/null ||
+  die "fnkc-ctl $(version_of "$new") refuses $ETC/agent.json; nothing switched. Fix it, check it with: $new/server/fnkc-ctl admin check-config, and run the installer again"
+
+# A failure after the switch leaves the new release active: say how to go back
+SWITCHED_FROM=''
+after_switch() {
+  local status=$?
+  ((status != 0)) || return 0
+  if [[ -n "$SWITCHED_FROM" ]]; then
+    printf 'The install stopped after switching to fnkc-ctl %s. Fix the error and run it again, or go back to fnkc-ctl %s: sudo %s/install.sh --rollback\n' \
+      "$(version_of "$new")" "$(version_of "$SWITCHED_FROM")" "$PREFIX" >&2
+  fi
+}
+trap after_switch EXIT
+
+if [[ "$old" == "$new" ]]; then
+  say "fnkc-ctl $(version_of "$new") is installed already (release ${new##*/}); checking the rest of the setup"
+else
+  # The previous release is recorded with the new one, so --rollback always has a complete one
+  if [[ -n "$old" ]]; then
+    say "Keeping fnkc-ctl $(version_of "$old") as the previous release (sudo $PREFIX/install.sh --rollback)"
+  fi
+  say "Installing fnkc-ctl $(version_of "$new") (release ${new##*/})"
+  SWITCHED_FROM="$old"
+  switch_to "releases/${new##*/}" "${old:+releases/${old##*/}}"
+fi
+# The program: a fixed file that runs the active release's server/fnkc-ctl by its path through current, so that
+# program finds its lib/ and container/ in the same release (a link here would make it look next to the link)
+printf '#!/bin/bash -p\nexec %s/current/server/fnkc-ctl "$@"\n' "$PREFIX" | write_file "$PROGRAM" 0755
+cp -- "$PREFIX/current/server/install.sh" "$PREFIX/install.sh.new.$$"
+chmod 0755 -- "$PREFIX/install.sh.new.$$"
+mv -Tf -- "$PREFIX/install.sh.new.$$" "$PREFIX/install.sh"
 
 # The Sigstore trust root for offline provenance checks (requireProvenance): from FNKC_TRUSTED_ROOT, or downloaded with
 # gh. A failed download keeps the installed file; with none, the install still succeeds (no image can be verified).
@@ -358,23 +401,7 @@ else
   fi
 fi
 
-if ! getent passwd -- "$ACCOUNT" >/dev/null; then
-  say "Creating the account '$ACCOUNT' (no password; only keys added with fnkc-ctl admin add-user)"
-  useradd --system --create-home --shell /bin/sh -- "$ACCOUNT"
-fi
-IFS=: read -r a_name _ a_uid a_gid _ a_home _ < <(getent passwd -- "$ACCOUNT") || die "no account '$ACCOUNT'"
-[[ "$a_name" == "$ACCOUNT" && "$a_uid" =~ ^[1-9][0-9]*$ && "$a_gid" =~ ^[0-9]+$ ]] ||
-  die "account $ACCOUNT: unexpected passwd entry (it must be an ordinary account, not root)"
-[[ "$a_home" =~ ^/[A-Za-z0-9._/-]*$ ]] || die "account $ACCOUNT has no plain absolute home directory"
-usermod -a -G docker -- "$ACCOUNT"
-# Runs as the account with its groups (docker included), so nothing under its home is touched as root
-as_account() { setpriv --reuid="$a_uid" --regid="$a_gid" --init-groups -- "$@"; }
-as_account mkdir -p -m 0700 -- "$a_home/.ssh" || die "could not create $a_home/.ssh as $ACCOUNT"
-as_account chmod 0700 -- "$a_home/.ssh"
-
 say "Configuring sshd for $ACCOUNT"
-grep -Eq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*' -- "$SSH_DIR/sshd_config" ||
-  die 'sshd_config must include /etc/ssh/sshd_config.d/*.conf before any Match block'
 install -d -m 0755 -- "$SSH_DIR/sshd_config.d"
 DROPIN="$SSH_DIR/sshd_config.d/00-fnkc-ctl-sh.conf"
 [[ ! -L "$DROPIN" ]] || die "$DROPIN is a symbolic link"
@@ -483,9 +510,7 @@ else
 fi
 
 say "Checking the program as $ACCOUNT"
-as_account docker info >/dev/null 2>&1 ||
-  die "$ACCOUNT cannot use Docker (check the docker socket's group)"
-# Read as the gateway reads it: a mistake here would otherwise first show in every user's next request
+# Read as the gateway reads it, through the program file and current this time
 as_account "$PROGRAM" admin check-config --account "$ACCOUNT" "$ETC/agent.json" >/dev/null ||
   die "fix $ETC/agent.json, then check it with: $PROGRAM admin check-config"
 
@@ -507,6 +532,13 @@ elif command -v journalctl >/dev/null; then
   done
   [[ -n "$found" ]] || warn "a test line from $ACCOUNT did not reach the journal (journalctl -t fnkc-ctl-sh)"
 fi
+
+# Only the active and the previous release are kept, once everything above has passed
+keep_cur="$(release_of current)"
+keep_prev="$(release_of previous-release)"
+for d in "$PREFIX/releases/"* "$PREFIX/releases/".staging.*; do
+  if [[ -e "$d" || -L "$d" ]] && [[ "$d" != "$keep_cur" && "$d" != "$keep_prev" ]]; then rm -rf -- "$d"; fi
+done
 
 cat <<EOF
 

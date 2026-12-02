@@ -416,10 +416,17 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
 
 - A release is the bundle's `server/` and `container/` trees, `releases/<version from server/VERSION>-<12 hex of the
   MANIFEST's sha256>`; complete means every MANIFEST checksum matches **and** the release holds no other file and no
-  link. `/opt/fnkc-ctl-sh/fnkc-ctl` is a fixed two-line wrapper that execs `current/server/fnkc-ctl`, so the program
+  link **and** its modes are as staged (R104: no group- or other-writable directory, files 644 or 755, and `server/fnkc-ctl`,
+  `server/install.sh`, `server/refresh-trust-root.sh` always 755 whatever the bundle says), so a reinstall repairs a
+  release whose program lost its execute bit. `/opt/fnkc-ctl-sh/fnkc-ctl` is a fixed two-line wrapper that execs `current/server/fnkc-ctl`, so the program
   finds `lib/` and `container/` in its own release (`FNKC_CONTAINER_DIR` default).
 - No command on `PATH`: positron-remote owns `/usr/local/bin/fnkc-ctl`; admins run `sudo /opt/fnkc-ctl-sh/fnkc-ctl
   admin …`.
+- Checked before the switch (R104): the sshd `Include` with the other dependencies, then, once the release is
+  staged, the account and `agent.json` set up, the staged `server/fnkc-ctl` executable, `docker info` as the account
+  and the staged release's `admin check-config --account <account>` as the account. A failure there leaves `current`,
+  `previous-release` and both releases as they were. Old releases are pruned only after every later step has passed;
+  a failure after the switch prints `sudo /opt/fnkc-ctl-sh/install.sh --rollback` (with the versions).
 - `/etc/fnkc-ctl-sh` and `keys/` root-owned, mode 755; `agent.json` created once from `server/agent.example.json`.
   No settings migration and no re-enrolment of keys (clean start, decision 4).
 - sshd drop-in `00-fnkc-ctl-sh.conf` (`Match User <account>`, no forwarding, no TTY); when `sshd -t` refuses it, the
