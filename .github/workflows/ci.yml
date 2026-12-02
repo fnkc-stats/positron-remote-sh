@@ -29,6 +29,7 @@ env:
 
 jobs:
   discover:
+    name: discover # static, so the check name is the same in every run
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
