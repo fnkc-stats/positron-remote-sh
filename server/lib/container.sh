@@ -164,7 +164,9 @@ create_args() {
   if [[ "$CFG_REQUIRE_PROVENANCE" == true ]]; then
     CREATE_ARGS+=(--label "$LABEL_PROVENANCE=$image|$CFG_PROVENANCE_REPOSITORY|$CFG_PROVENANCE_WORKFLOW")
   fi
-  CREATE_ARGS+=(--network "$(project_network "$user" "$project")" -p 127.0.0.1::22)
+  # No published port: connect reaches sshd through docker exec (sshd -i), never over the network (docs/spec.md
+  # «connect»).
+  CREATE_ARGS+=(--network "$(project_network "$user" "$project")")
   for i in "${!CFG_EXTRA_HOST_NAMES[@]}"; do
     CREATE_ARGS+=(--add-host "${CFG_EXTRA_HOST_NAMES[i]}:${CFG_EXTRA_HOST_IPS[i]}")
   done
