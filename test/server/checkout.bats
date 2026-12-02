@@ -16,7 +16,8 @@ setup() {
   export FNKC_LOG=stderr
   LOCKS="$BATS_TEST_TMPDIR/locks"
   set_config --arg d "$LOCKS" --arg s "$BATS_TEST_TMPDIR/staging" \
-    '.lockDir = $d | .imageStagingDir = $s | .allowedImages = ["ghcr.io/fnkc-stats/r-env"]'
+    '.lockDir = $d | .imageStagingDir = $s | .allowedImages = ["ghcr.io/fnkc-stats/r-env"]
+    | .requireProvenance = false'
   B=fnkcsh-alice-proj
   CID="$(printf 'c%.0s' {1..64})"
   IMG="sha256:$(printf 'a%.0s' {1..64})"
@@ -232,6 +233,57 @@ refute_read() {
   query
   [[ "$(reply_field '[.result.checkout, .result.image, (.result | has("container"))]')" == "[\"present\",\"$PIN\",false]" ]]
   grep -qF -- "--entrypoint sh -- $TID -c " "$FAKE_DIR/calls.log"
+}
+
+# provenance <pin>...: requireProvenance on, with only these pins verified on this host under the default policy.
+provenance() {
+  local pin
+  set_config --arg v "$BATS_TEST_TMPDIR/verified" '.requireProvenance = true | .verifiedDir = $v'
+  rm -rf -- "$BATS_TEST_TMPDIR/verified"
+  mkdir -p -- "$BATS_TEST_TMPDIR/verified"
+  for pin in "$@"; do
+    printf '%s' 'fnkc-stats/positron-remote|.github/workflows/positron.yml|refs/heads/main' \
+      >"$BATS_TEST_TMPDIR/verified/${pin##*@sha256:}"
+  done
+}
+# marked <mark>: the stopped project container, created from $PIN, with that fnkcsh.provenance label.
+marked() {
+  jq -cn --arg id "$CID" --arg img "$IMG" --arg n "/$B" --arg repo "$REPOSITORY" --arg pin "$PIN" --arg m "$1" '
+    {Id: $id, Name: $n, Image: $img, State: {Running: false},
+     Config: {Env: ["FNKC_IMAGE_DIGEST=" + $pin], Labels: {"fnkcsh.managed": "1", "fnkcsh.user": "alice",
+       "fnkcsh.project": "proj", "fnkcsh.repository": $repo, "fnkcsh.provenance": $m}}}' >"$FAKE_DIR/obj/container/$B"
+}
+
+@test "checkout: with requireProvenance only a marked container's image or a verified trusted image reads it" {
+  provenance
+  container false
+  volume
+  helper_out "$REPOSITORY" "$REV" "{\"image\": \"$NEWPIN\"}"
+  # no mark, no verified image: unknown, nothing mounts the volume
+  query
+  [[ "$(reply_field '[.result.checkout, .result.reason]')" == '["unknown","this host has no environment image to read the checkout with"]' ]]
+  refute_read
+  # a trusted image whose digest was never verified here is not used either
+  trusted "$TID" "$NEWPIN"
+  query
+  [[ "$(reply_field .result.checkout)" == '"unknown"' ]]
+  refute_read
+  # once verified it reads the checkout, and its pin is discovered
+  provenance "$NEWPIN"
+  query
+  [[ "$(reply_field '[.result.checkout, .result.image]')" == "[\"present\",\"$NEWPIN\"]" ]]
+  grep -qF -- "--entrypoint sh -- $TID -c " "$FAKE_DIR/calls.log"
+  # a mark of another policy is not current; the current one lets the container's own image read it
+  : >"$FAKE_DIR/calls.log"
+  provenance
+  marked "$PIN|other/repo|.github/workflows/positron.yml"
+  query
+  [[ "$(reply_field .result.checkout)" == '"unknown"' ]]
+  refute_read
+  marked "$PIN|fnkc-stats/positron-remote|.github/workflows/positron.yml"
+  query
+  [[ "$(reply_field '[.result.checkout, .result.image]')" == "[\"present\",\"$NEWPIN\"]" ]]
+  grep -qF -- "--entrypoint sh -- $IMG -c " "$FAKE_DIR/calls.log"
 }
 
 # --- refusals and failures: unknown with the reason -----------------------------------------------------------

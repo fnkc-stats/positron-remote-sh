@@ -24,7 +24,8 @@
 #   images_provenance_verified <image>   sets IMAGE_PROVENANCE_OK: the digest passed provenance verification here
 #   images_trusted_environment        the image ID to read a user's volumes with when the project has no container
 #                                     (trustedEnvironmentImage): the newest image with a pin in allowedImages that
-#                                     image_on_host finds ready, never one picked by its name alone; nothing if none
+#                                     image_on_host finds ready, never one picked by its name alone, and with
+#                                     requireProvenance one whose digest passed verification here; nothing if none
 #   images_environment <image> [running-id]
 #                                     the start's image (environment): sets ENV_ID and ENV_TRUSTED, see below
 #
@@ -514,8 +515,11 @@ images_trusted_environment() {
     # imageOnHost(...).catch(() => undefined): a pin that cannot be checked is skipped. In a plain subshell with
     # errexit on inside: as an `||` or `if` condition, errexit would be off in there.
     set +e
+    # Under requireProvenance only a pin verified here under the current policy (provenance_accepted).
     out="$(
       set -e
+      provenance_accepted "$pin"
+      [[ "$PROVENANCE_OK" == true ]] || exit 0
       image_on_host "$pin" >/dev/null
       printf '%s %s' "$IMAGE_STATE" "$IMAGE_ID"
     )"
