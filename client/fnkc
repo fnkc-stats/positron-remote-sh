@@ -4,7 +4,7 @@
 # config.json the extension reads: $FNKC_CTL_SH_CONFIG, or ~/.config/fnkc-ctl-sh/config.json (--config <file> wins).
 #
 #   fnkc list [--host <name>]            projects on every configured host (or one)
-#   fnkc stop <project> [--host <name>]  stop it on every host (or one); exit 1 if a host could not be checked
+#   fnkc stop <project> [--host <name>]  stop by project name on every configured host, or just the named host
 #   fnkc doctor                          check this computer's setup and each host
 #   fnkc --help | --version
 #
@@ -49,7 +49,8 @@ usage() {
 Usage: fnkc [--config <file>] <command>
 
   list [--host <name>]            projects on every configured host, or on one
-  stop <project> [--host <name>]  stop a project on every host, or on one
+  stop <project> [--host <name>]  stop by project name on every configured host
+                                  use --host to select one host
   doctor                          check this computer's setup and each host
 
 The hosts come from the extension's config.json: --config <file>, $FNKC_CTL_SH_CONFIG,

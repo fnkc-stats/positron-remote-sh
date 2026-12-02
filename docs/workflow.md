@@ -177,7 +177,7 @@ fnkc doctor
 | Команда | Что делает |
 | --- | --- |
 | `fnkc list [--host <сервер>]` | проекты на всех серверах из `config.json` или на одном |
-| `fnkc stop <проект> [--host <сервер>]` | останавливает проект на всех серверах или на одном; для каждого пишет: stopped, already stopped, no container, could not check или the container belongs to another repository, left running (контейнер с этим именем создан из другого репозитория, его `fnkc` не трогает) |
+| `fnkc stop <проект> [--host <сервер>]` | останавливает контейнеры с указанным именем проекта на всех серверах из `config.json` независимо от репозитория. `--host` ограничивает остановку одним сервером. Для каждого выбранного сервера команда выводит `stopped`, `already stopped`, `no container` или `could not check`. |
 | `fnkc doctor` | проверяет ssh, git, GnuPG, jq, `config.json`, SSH-ключ и каждый сервер (ответ, ключ хоста, принят ли ваш ключ, совместимость версий) |
 
 Файл настроек: `--config <файл>`, переменная `FNKC_CTL_SH_CONFIG` или `~/.config/fnkc-ctl-sh/config.json` (на Windows
