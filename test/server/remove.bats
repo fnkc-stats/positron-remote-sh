@@ -337,17 +337,21 @@ refute_removed() {
   [[ "$(field .error)" == 'cannot fingerprint all project volumes; deletion is unavailable' ]]
 }
 
-@test "remove-check: a failing docker cp or diff surfaces" {
+@test "remove-check: a failing docker cp or diff surfaces, its stderr in the journal only" {
   project
   : >"$FAKE_DIR/fail.cp"
   run --separate-stderr gateway 'agent remove-check proj'
   assert_status 1
-  assert_output_contains "cannot read the container's changes: Error: cp failed"
+  [[ "$(field .error)" == "cannot read the container's changes: docker failed with exit code 1 (details in the server journal)" ]]
+  [[ "$output$stderr" != *'cp failed'* ]]
+  journal_lines | tail -1 | grep -qF 'docker: Error: cp failed'
   rm -- "$FAKE_DIR/fail.cp"
   : >"$FAKE_DIR/fail.diff"
   run --separate-stderr gateway 'agent remove-check proj'
   assert_status 1
-  assert_output_contains "cannot read the container's changes: Error: diff failed"
+  [[ "$(field .error)" == "cannot read the container's changes: docker failed with exit code 1 (details in the server journal)" ]]
+  [[ "$output$stderr" != *'diff failed'* ]]
+  journal_lines | tail -1 | grep -qF 'docker: Error: diff failed'
 }
 
 @test "remove-check: volumes without a container are read with the newest trusted environment image" {
@@ -488,7 +492,9 @@ real_checkout() {
   : >"$FAKE_DIR/fail.volume"
   run --separate-stderr gateway "agent remove proj $FP"
   assert_status 1
-  [[ "$(field .error)" == "cannot delete $B-data: Error: volume is in use" ]]
+  [[ "$(field .error)" == "cannot delete $B-data: docker failed with exit code 1 (details in the server journal)" ]]
+  [[ "$output$stderr" != *'volume is in use'* ]]
+  journal_lines | tail -1 | grep -qF 'docker: Error: volume is in use'
   assert_called docker rm -- "$CID"
   refute grep -q '^docker network rm ' "$FAKE_DIR/calls.log"
 }
