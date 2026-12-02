@@ -103,6 +103,12 @@ docker cp -- "$(command -v docker)" "$SRV:/usr/bin/docker"
 sock_gid="$(stat -c %g /var/run/docker.sock)"
 [[ "$sock_gid" =~ ^[0-9]+$ ]] || fail "docker socket group: $sock_gid"
 sx groupadd --system -g "$sock_gid" docker
+# The server journal (logger) into a file the test prints on failure: the container has no syslog
+sx tee /usr/bin/logger >/dev/null <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >>/var/log/fnkc-journal.log
+EOF
+sx sh -c 'chmod 755 /usr/bin/logger && touch /var/log/fnkc-journal.log && chmod 666 /var/log/fnkc-journal.log'
 # gh only answers whether it runs: this host does not require provenance (agent.json below).
 sx sh -c 'printf "#!/bin/sh\nexit 0\n" >/usr/local/bin/gh && chmod 755 /usr/local/bin/gh'
 sx mkdir -p /bundle
@@ -149,6 +155,8 @@ if ! docker exec \
   echo '--- list over plain ssh, with the server stderr'
   docker exec -- "$CLI" ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -- "fnkcsh@$SRV" fnkc-ctl agent list || true
   docker ps -a --filter "label=fnkcsh.user=$USER_NAME" || true
+  echo '--- server journal'
+  sx tail -n 60 /var/log/fnkc-journal.log || true
   fail "the driver reported mismatches (above)"
 fi
 
