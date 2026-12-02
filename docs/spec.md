@@ -294,7 +294,8 @@ arrays (list in the file's header). Changed from `agent-config.ts`, all stricter
 
 ## Admin commands
 
-`fnkc-ctl admin <sub> …` (`src/cli.ts` `admin`, `src/admin.ts`). Options everywhere: `--account <name>` (default
+`sudo /opt/fnkc-ctl-sh/fnkc-ctl admin <sub> …` on the installed host (R110, ported from
+`src/cli.ts` and `src/admin.ts`). Options everywhere: `--account <name>` (default
 `fnkcsh`), `--agent-config <file>`. Root required, except `check-config` and `resolve-image`. Each mutating
 command writes a journal line. Each is `server/admin/<sub>.sh`; the dispatcher (R18) answers a missing file with a
 clear error.
@@ -494,7 +495,8 @@ environment would drop restic's settings). Changed from `ctl/server/`:
 | One release per version: server bundle, `.vsix`, checksums, attestation, compatibility file, notes «Server bundle … changed: yes/no» | kept, changed (below) | `.github/workflows/extension.yml`, `.github/scripts/publish-release.sh` | R28 | done (#PR) |
 | Release on every change of `ctl/` in main | changed: started by hand (`release.yml`, `workflow_dispatch` on main); automatic release is a follow-up | `extension.yml` | R28 | changed (#PR) |
 | Build checks that the staged server serves the bundled extension and `fnkc` | The build runs the staged gateway's `ping` before packaging and checks its reply against both clients' requirements | `.github/scripts/build-release.sh` | R107 | done |
-| Scheduled checks | changed: weekly `checks.yml` runs the whole CI on main and checks the latest release as users download it (assets, checksums, layout, `server/VERSION`, attestations); the provenance check of the template pin's image comes with R16 | `ctl-checks.yml` | R28 | done (#PR) |
+| The published `fnkc` reports the release version | The build stamps `client/fnkc` before hashing it. Verification checks `fnkc --version`. | `.github/scripts/build-release.sh`, `.github/scripts/verify-release.sh` | R116 | done |
+| Scheduled checks | changed: weekly `checks.yml` runs the whole CI on main and checks the latest release as users download it (assets, checksums, layout, `server/VERSION`, `fnkc --version`, attestations); the provenance check of the template pin's image comes with R16 | `ctl-checks.yml` | R28 | done (#PR) |
 
 `release.yml` (R28), changed from positron-remote's `extension.yml`:
 
@@ -505,7 +507,8 @@ environment would drop restic's settings). Changed from `ctl/server/`:
 - Assets (`.github/scripts/build-release.sh`): `fnkc-ctl-sh-server.tar.gz` (`server/` and `container/` at the top
   level, as committed, exec bits kept, owner 0, sorted, mtime of the commit, so the same commit gives the same bytes;
   `server/VERSION` stamped to the version, which `ping` and the journal's `ctl` field report; only names
-  `server/install.sh` accepts, no links), `fnkc` (`client/fnkc`), `fnkcsh-projects.vsix` (package version stamped),
+  `server/install.sh` accepts, no links), `fnkc` (executable `client/fnkc` with the release version stamped),
+  `fnkcsh-projects.vsix` (package version stamped),
   `fnkcsh-projects-compat.json` (`{"protocol": …, "capabilities": […]}`: the extension's `PROTOCOL_VERSION` and
   `CAPABILITIES` from `protocol.ts`, compared by the extension with each server's `ping`), `<asset>.sha256` and
   `SHA256SUMS`. Each of the four assets gets a build provenance attestation

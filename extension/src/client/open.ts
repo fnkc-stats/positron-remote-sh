@@ -18,7 +18,7 @@ import { localPositron, type PositronClient } from './positron.ts';
 import { type ProjectSource, projectSource, readProjectRevision } from './project.ts';
 import { type OpenStart, resolveStart, type StartDeps, TransferCancelled } from './start.ts';
 import { addSshInclude, type ContainerSsh, containerSshArgs, gitSshTarget, pruneSshConfig, SSH_ENTRY_DIR, sshIncludePresent, withSshEntries, writeSshConfig } from './ssh.ts';
-import { type Transport, transportFor } from './transport.ts';
+import { NoAnswer, type Transport, transportFor } from './transport.ts';
 
 export interface OpenOptions {
   /** A host name from the config, or "auto" (default): the first configured host. */
@@ -399,6 +399,8 @@ export async function keepProject(cfg: ClientConfig, project: string, host: stri
 export interface HostListing {
   host: string;
   error?: string;
+  /** The host gave no answer at all (the error is then about reaching it, not a reply from it). */
+  unreachable?: boolean;
   containers: ContainerInfo[];
 }
 
@@ -420,7 +422,7 @@ export async function listProjects(cfg: ClientConfig, log: Logger): Promise<Host
         }
         return { host: h.name, containers };
       } catch (e) {
-        return { host: h.name, error: (e as Error).message, containers: [] };
+        return { host: h.name, error: (e as Error).message, unreachable: e instanceof NoAnswer || undefined, containers: [] };
       }
     }),
   );
