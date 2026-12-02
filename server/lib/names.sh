@@ -36,10 +36,11 @@ source "${FNKC_LIB:?FNKC_LIB is not set}/core.sh"
 readonly FNKC_PREFIX=fnkcsh
 
 # Letters and digits only: the user is the part of fnkcsh-<user>-<project> up to the first "-", so objects of
-# different users never get the same name (validate.ts USER_RE).
-readonly FNKC_USER_RE='[a-z][a-z0-9]{0,31}'
-readonly FNKC_PROJECT_RE='[A-Za-z0-9][A-Za-z0-9_.-]{0,62}'
-readonly FNKC_COMMIT_RE='[0-9a-f]{40}'
+# different users never get the same name (validate.ts USER_RE). The only source of the user, project and commit
+# patterns and caps: grammar.sh's FNKC_RE/FNKC_MAX take them from here.
+readonly FNKC_USER_RE='[a-z][a-z0-9]{0,31}' FNKC_USER_MAX=32
+readonly FNKC_PROJECT_RE='[A-Za-z0-9][A-Za-z0-9_.-]{0,62}' FNKC_PROJECT_MAX=63
+readonly FNKC_COMMIT_RE='[0-9a-f]{40}' FNKC_COMMIT_MAX=40
 readonly FNKC_ARCH_RE='x64|arm64'
 readonly FNKC_HELPER_KIND_RE='read|ext'
 readonly FNKC_HELPER_ID_RE='[0-9a-f]{12}'
@@ -53,8 +54,8 @@ readonly LABEL_MANAGED=fnkcsh.managed LABEL_USER=fnkcsh.user LABEL_PROJECT=fnkcs
   LABEL_RESTORE=fnkcsh.restore \
   HELPER_LABEL_KIND=fnkcsh.helper HELPER_LABEL_USER=fnkcsh.helper.user HELPER_LABEL_PROJECT=fnkcsh.helper.project
 
-is_user() { is_match "$FNKC_USER_RE" "${1-}" 32; }
-is_project() { is_match "$FNKC_PROJECT_RE" "${1-}" 63; }
+is_user() { is_match "$FNKC_USER_RE" "${1-}" "$FNKC_USER_MAX"; }
+is_project() { is_match "$FNKC_PROJECT_RE" "${1-}" "$FNKC_PROJECT_MAX"; }
 
 check_user() {
   is_user "${1-}" || die "invalid user name: '${1:0:64}' (lowercase letters and digits, starting with a letter)"
@@ -90,7 +91,7 @@ project_network() {
 extensions_volume() {
   _names_check "${1-}" "${2-}"
   is_match "$FNKC_ARCH_RE" "${3-}" 5 || die "extensions_volume: invalid architecture"
-  is_match "$FNKC_COMMIT_RE" "${4-}" 40 || die "not a Positron commit: '${4:0:64}'"
+  is_match "$FNKC_COMMIT_RE" "${4-}" "$FNKC_COMMIT_MAX" || die "not a Positron commit: '${4:0:64}'"
   printf '%s\n' "$FNKC_PREFIX-ext-$1-$2-$3-${4:0:12}"
 }
 
