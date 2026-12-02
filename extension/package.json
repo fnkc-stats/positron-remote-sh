@@ -277,7 +277,7 @@
           "type": "boolean",
           "default": true,
           "scope": "machine",
-          "markdownDescription": "Once a day, look for a newer version of this extension (GitHub releases of **Env Repository**) and offer to install it. **FNKC Projects SH: Check for Updates** asks at any time."
+          "markdownDescription": "Once a day, look for a newer version of this extension (GitHub releases of fnkc-stats/positron-remote-sh) and offer to install it. **FNKC Projects SH: Check for Updates** asks at any time."
         }
       }
     },
