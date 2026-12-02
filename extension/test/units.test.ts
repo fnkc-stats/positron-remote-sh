@@ -211,7 +211,7 @@ test('tar archives unpack with system tar, modes kept', () => {
   ]));
   execFileSync('tar', ['-xf', 'a.tar'], { cwd: dir });
   assert.equal(readFileSync(join(dir, 'usr/bin/run'), 'utf8'), '#!/bin/sh\necho hi\n');
-  assert.equal(statSync(join(dir, 'usr/bin/run')).mode & 0o777, 0o755);
+  if (process.platform !== 'win32') assert.equal(statSync(join(dir, 'usr/bin/run')).mode & 0o777, 0o755);
   assert.equal(readFileSync(join(dir, 'data.txt'), 'utf8'), big);
 });
 
@@ -245,7 +245,7 @@ function colimaIdleRun(o: { containers?: string; lease?: boolean; stopped?: bool
   return { calls, timedOut: r.error !== undefined || r.signal !== null, pidLeft };
 }
 
-test('the Colima profile stops only when quiet', () => {
+test('the Colima profile stops only when quiet', { skip: process.platform === 'win32' && 'Colima runs on Unix' }, () => {
   const quiet = colimaIdleRun({});
   assert.equal(quiet.calls.filter((c) => c === 'status -p fnkc').length, 3);
   assert.equal(quiet.calls.at(-1), 'stop -p fnkc');
