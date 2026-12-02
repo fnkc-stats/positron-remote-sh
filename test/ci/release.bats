@@ -1,6 +1,7 @@
 #!/usr/bin/env bats
 # shellcheck disable=SC2154 # stderr is set by bats' run --separate-stderr
-# .github/scripts/build-release.sh, verify-release.sh and publish-release.sh (release.yml, checks.yml).
+# .github/scripts/release-version.sh, build-release.sh, verify-release.sh and publish-release.sh (release.yml,
+# checks.yml).
 #
 # Each test builds from its own git repository: the scripts and this repository's server/, container/ and
 # client/fnkc, committed. The extension and its compatibility file are stand-ins. gh is the fake (test/helpers).
@@ -30,6 +31,11 @@ setup() {
 
 build() { bash "$W/.github/scripts/build-release.sh" "${1-0.4.7}" "$IN/compat.json" "$IN/x.vsix" "${2-$OUT}"; }
 verify() { bash "$W/.github/scripts/verify-release.sh" "$@"; }
+# version_of <package version, as JSON> <run number>: release-version.sh on a package.json with that version
+version_of() {
+  printf '{"name":"x","version":%s}\n' "$1" >"$IN/package.json"
+  bash "$W/.github/scripts/release-version.sh" "$IN/package.json" "$2"
+}
 publish() { bash "$W/.github/scripts/publish-release.sh" "$@"; }
 # reanswer <fake_reply args> -- <name> [word...]: replace a scenario's whole answer (fake_reply keeps files it is
 # not given, such as an earlier status)
@@ -51,6 +57,54 @@ resum() {
     for a in fnkc-ctl-sh-server.tar.gz fnkc fnkcsh-projects.vsix fnkcsh-projects-compat.json; do sha256sum -- "$a" >"$a.sha256"; done
     sha256sum -- fnkc-ctl-sh-server.tar.gz fnkc fnkcsh-projects.vsix fnkcsh-projects-compat.json >SHA256SUMS
   )
+}
+
+@test "version: major.minor of package.json and the run number" {
+  run --separate-stderr version_of '"0.4.0"' 123
+  assert_status 0
+  [ "$output" = 0.4.123 ]
+  run --separate-stderr version_of '"1.12.7"' 1
+  assert_status 0
+  [ "$output" = 1.12.1 ]
+}
+
+@test "version: the extension's own package.json makes a release version" {
+  run --separate-stderr bash "$W/.github/scripts/release-version.sh" "$REPO_ROOT/extension/package.json" 5
+  assert_status 0
+  [[ "$output" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.5$ ]]
+}
+
+@test "version: a bad package version fails" {
+  local v
+  for v in '"0.4"' '"0.4.0-rc.1"' '"v0.4.0"' '"01.4.0"' '" 0.4.0"' '"0.4.0\n1.2.3"' '""' 'null' '4' '["0.4.0"]'; do
+    run --separate-stderr version_of "$v" 123
+    assert_status 1
+    [ -z "$output" ]
+    [[ "$stderr" == *"bad version"* ]]
+  done
+  run --separate-stderr bash "$W/.github/scripts/release-version.sh" "$IN/missing.json" 123
+  assert_status 1
+  [ -z "$output" ]
+}
+
+@test "version: a bad run number fails" {
+  local r
+  for r in '' 0 012 -1 1.5 ' 1' '1 ' $'1\n2' 1234567890 abc; do
+    run --separate-stderr version_of '"0.4.0"' "$r"
+    assert_status 1
+    [ -z "$output" ]
+    [[ "$stderr" == *"bad run number"* ]]
+  done
+  run --separate-stderr bash "$W/.github/scripts/release-version.sh" "$IN/compat.json"
+  assert_status 1
+  [[ "$stderr" == *usage* ]]
+}
+
+@test "version: release.yml computes the version with release-version.sh before building" {
+  local wf="$REPO_ROOT/.github/workflows/release.yml"
+  grep -q -- 'version="$(.github/scripts/release-version.sh extension/package.json "$RUN_NUMBER")"' "$wf"
+  # the version step comes before the extension is built
+  [ "$(grep -n -- 'release-version\.sh' "$wf" | cut -d: -f1)" -lt "$(grep -n -- 'name: Build the extension' "$wf" | cut -d: -f1)" ]
 }
 
 @test "build: the assets, checksums and a bundle with server/ and container/ at the top level" {
