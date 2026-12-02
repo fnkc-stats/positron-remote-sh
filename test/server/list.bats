@@ -107,7 +107,7 @@ iso_s() {
   assert_status 1
   [[ "$(reply_field '[.ok, has("result")]')" == '[false,false]' ]]
   [[ "$(reply_field .error)" == '"internal error: list failed (status 1)"' ]]
-  [[ "$stderr" == *'Cannot connect to the Docker daemon'* ]]
+  [[ "$stderr" == *'docker failed with exit code 1 (details in the server journal)'* && "$stderr" != *Cannot* ]]
 
   rm -rf -- "$FAKE_DIR/docker/ps"
   fake_reply -o 'id-a' -- docker ps
@@ -129,7 +129,7 @@ iso_s() {
   run --separate-stderr gateway 'agent list'
   assert_status 0
   [[ "$(reply_field '[.result[] | has("memory")]')" == '[false]' ]]
-  [[ "$stderr" == *'Warning: memory use not shown: Error response from daemon: stats failed'* ]]
+  [[ "$stderr" == *'Warning: memory use not shown: docker failed with exit code 1 (details in the server journal)'* ]]
 
   rm -rf -- "$FAKE_DIR/docker/stats"
   fake_reply -s 124 -- docker stats
