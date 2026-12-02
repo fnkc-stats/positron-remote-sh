@@ -50,6 +50,10 @@ SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o 
   run "$FNKC" --help
   assert_status 0
   assert_output_contains "stop <project>"
+  run "$FNKC" stop --help
+  assert_status 0
+  assert_output_contains "stop by project name on every configured host"
+  assert_output_contains "use --host to select one host"
   run "$FNKC" --version
   assert_status 0
   assert_output_contains "fnkc "
