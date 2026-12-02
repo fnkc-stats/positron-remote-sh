@@ -361,7 +361,7 @@ replacing() {
   fake_reply -o "$(rec 0000)" -- docker container inspect -- "$CTR_ID"
   start
   assert_status 0
-  [[ "$stderr" == *"could not remove the replaced container $RECOVERY (Error response from daemon: removal in progress); the next start removes it"* ]]
+  [[ "$stderr" == *"could not remove the replaced container $RECOVERY (docker failed with exit code 1 (details in the server journal)); the next start removes it"* ]]
   refute_docker_verb 'rename -- '"$CTR_ID $NAME"
   refute grep -qF "docker rm -f" "$FAKE_DIR/calls.log"
   # Gone after all (a lost acknowledgement): no warning.

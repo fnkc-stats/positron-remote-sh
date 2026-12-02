@@ -146,7 +146,8 @@ exec_runs() {
 @test "connect: a failing inspect surfaces and nothing is exec'd" {
   fake_reply -s 1 -e 'Cannot connect to the Docker daemon' -- docker container inspect -- fnkcsh-alice-p
   run --separate-stderr gateway 'agent connect p'
-  [[ "$status" -eq 1 && -z "$output" && "$stderr" == *'Cannot connect to the Docker daemon'* ]]
+  [[ "$status" -eq 1 && -z "$output" && "$stderr" == *'docker failed with exit code 1 (details in the server journal)'* ]]
+  journal_lines | tail -1 | grep -qF 'docker: Cannot connect to the Docker daemon'
   inspect_reply "$(container fnkcsh-alice-p "$(labels)" | jq -c '.[0].Id = "abc"')"
   run --separate-stderr gateway 'agent connect p'
   [[ "$status" -eq 1 && "$stderr" == *'unexpected ID from docker'* ]]

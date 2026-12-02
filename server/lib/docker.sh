@@ -64,7 +64,12 @@ docker_capture() {
   return 0
 }
 
-# _docker_why: DOCKER_ERR trimmed, or what happened when it is empty (exec.ts runOk; die and log make it one line).
+# _docker_why: why the last docker call failed, for a message (exec.ts runOk; die and log make it one line).
+# Outside a gateway request (admin commands): DOCKER_ERR trimmed, or the exit code when it is empty. Inside one
+# (request.sh loaded, FNKC_REQ_DIR set) docker's stderr never reaches the client, as it can name other users'
+# objects (a mixed inspect failure in find_owned): it goes to the request's journal line only (`warnings`,
+# "docker: …"), and the message is "docker failed with exit code <n> (details in the server journal)". A timeout is
+# "operation timed out" either way.
 _docker_why() {
   if ((DOCKER_STATUS == 124)); then
     printf 'operation timed out'
@@ -73,6 +78,11 @@ _docker_why() {
   local why="$DOCKER_ERR"
   why="${why#"${why%%[![:space:]]*}"}"
   why="${why%"${why##*[![:space:]]}"}"
+  if [[ -n "${FNKC_REQ_DIR-}" ]] && declare -F journal_warn >/dev/null; then
+    journal_warn "docker: $(_fnkc_oneline "${why:-exit code $DOCKER_STATUS}")" || true
+    printf 'docker failed with exit code %s (details in the server journal)' "$DOCKER_STATUS"
+    return
+  fi
   printf '%s' "${why:-exit code $DOCKER_STATUS}"
 }
 
