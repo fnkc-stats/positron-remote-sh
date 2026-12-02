@@ -133,6 +133,13 @@ set_autosave() {
     echo "fnkc-entrypoint: could not set autosave in $data/Machine/settings.json" >&2
 }
 
+# Files in the container's writable layer survive stop/start, but what they describe does not: the sshd pid, a keep
+# request, job leases (pids of the previous run) and the OOM marker (the cgroup's counter restarts at 0).
+clear_run_state() {
+  rm -rf -- "${RUN_DIR:-/run}/fnkc-sshd.pid" "${RUN_DIR:-/run}/fnkc-keep" "${TMP_DIR:-/tmp}/fnkc-jobs" \
+    "${TMP_DIR:-/tmp}/.fnkc-oom-seen"
+}
+
 stopping() {
   trap '' TERM INT
   kill -TERM -- "$SSHD" 2>/dev/null || true
@@ -143,6 +150,7 @@ stopping() {
 main() {
   if (($# > 0)); then exec "$@"; fi
   check_env
+  clear_run_state
   setup_key
   fix_mounts
   setup_r
