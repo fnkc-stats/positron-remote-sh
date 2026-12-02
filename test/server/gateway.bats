@@ -245,6 +245,31 @@ ISO='^"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z"$'
   [[ "$status" -eq 1 && "$(reply_field .error)" == '"internal error: keep failed (status 1)"' ]]
 }
 
+@test "a held lock: code busy with lock.sh's message, not an internal error" {
+  local locks="$BATS_TEST_TMPDIR/locks" fd
+  jq --arg l "$locks" '.lockDir = $l' "$GW_CONFIG" >"$GW_CONFIG.new" && mv -- "$GW_CONFIG.new" "$GW_CONFIG"
+  mkdir -m 700 -- "$locks"
+  : >"$locks/project-alice-p.kernel"
+  exec {fd}<"$locks/project-alice-p.kernel"
+  flock -n "$fd"
+  stub_request keep 'source "$FNKC_LIB/lock.sh"; FNKC_LOCK_DIR="$CFG_LOCK_DIR"
+    lock_acquire "$(project_lock "$FNKC_USER" "$1")" 0.2; echo "{}"'
+  run --separate-stderr gateway 'agent keep p'
+  exec {fd}<&-
+  assert_status 1
+  [[ "$output" == "$(jq -cn --arg e "operation is busy; timed out waiting for $locks/project-alice-p.kernel" \
+    '{ok: false, error: $e, code: "busy"}')" ]]
+  journal_lines | tail -1 | grep -q 'command=keep project=p .*result=error code=busy error="operation is busy; timed out'
+  # Free again: the same request goes through.
+  run --separate-stderr gateway 'agent keep p'
+  [[ "$status" -eq 0 && "$output" == '{"ok":true,"result":{}}' ]]
+
+  # A request that still ends with the busy status (75) without a recorded error is answered busy too.
+  stub_request keep 'exit 75'
+  run --separate-stderr gateway 'agent keep p'
+  [[ "$status" -eq 1 && "$output" == '{"ok":false,"error":"operation is busy; a lock was not free in time","code":"busy"}' ]]
+}
+
 @test "envelope shapes: imageMissing and checkoutPins only with their codes" {
   stub_request start 'fail_image_missing "image missing" "ghcr.io/x/env@sha256:ab" arm64'
   run --separate-stderr gateway 'agent start' <<<'{}'

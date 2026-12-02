@@ -202,5 +202,12 @@ serve_main() {
     code="$(jq -r '.code // "" | strings' <"$err")"
     _serve_answer_error "$message" "$code" "$err"
   fi
+  # A lock timeout (lock.sh: status 75, its message in the request directory) is a busy answer, not an internal error.
+  if ((rc == 75)); then
+    message=''
+    [[ ! -f "$_SERVE_DIR/busy" ]] || IFS= read -r -n 4096 message <"$_SERVE_DIR/busy" || true
+    [[ "$message" == 'operation is busy; '* ]] || message='operation is busy; a lock was not free in time'
+    _serve_answer_error "$message" busy
+  fi
   _serve_answer_error "internal error: $request failed (status $rc)"
 }
