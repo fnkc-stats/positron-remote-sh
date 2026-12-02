@@ -350,15 +350,112 @@ missing() {
   [[ "$stderr" == *"AcceptEnv may only allow"* ]]
 }
 
-@test "the account failing Docker or check-config fails the install" {
+@test "the account failing Docker or check-config fails the install before anything switches" {
   fake_reply -s 1 -n 2 -- docker info
   run --separate-stderr install_sh
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"fnkcsh cannot use Docker"* ]]
+  refute test -e "$P/current"
   export CHECK_STATUS=1
   run --separate-stderr install_sh
   [ "$status" -eq 1 ]
-  [[ "$stderr" == *"fix $E/agent.json"* ]]
+  [[ "$stderr" == *"refuses $E/agent.json; nothing switched"* ]]
+  refute test -e "$P/current"
+  # The staged release is checked by its own path, as the account
+  grep -qE -- "^$P/releases/0\.1\.0-dev-[0-9a-f]{12}/server/fnkc-ctl admin check-config --account fnkcsh $E/agent.json\$" \
+    "$FAKE_DIR/program.log"
+}
+
+# ping_active: the installed program answers `agent ping` as user alice; prints its version
+ping_active() {
+  load '../helpers/gateway'
+  setup_gateway
+  run --separate-stderr env -i SSH_ORIGINAL_COMMAND='agent ping' SSH_CONNECTION='203.0.113.5 50022 198.51.100.7 22' \
+    "$P/fnkc-ctl" serve --user alice --agent-config "$GW_CONFIG" --path "$GW_PATH"
+  [ "$status" -eq 0 ]
+  jq -er .result.version <<<"$output"
+}
+
+@test "an upgrade whose check fails leaves current, previous-release and both releases, and the old program answers" {
+  install_sh
+  first="$(link current)"
+  bump 0.2.0
+  install_sh
+  second="$(link current)"
+  bump 0.3.0
+  # The candidate refuses the settings
+  export CHECK_STATUS=1
+  run --separate-stderr install_sh
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"fnkc-ctl 0.3.0 refuses $E/agent.json; nothing switched"* ]]
+  [[ "$stderr" != *"--rollback"* ]]
+  [ "$(link current)" = "$second" ]
+  [ "$(link previous-release)" = "$first" ]
+  test -d "$P/$first"
+  test -d "$P/$second"
+  cmp -- "$P/$second/server/install.sh" "$P/install.sh"
+  # The account cannot use Docker: each run above called docker info twice (as root, then as the account)
+  unset CHECK_STATUS
+  fake_reply -s 1 -n 8 -- docker info
+  run --separate-stderr install_sh
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"cannot use Docker"*"nothing switched"* ]]
+  [ "$(link current)" = "$second" ]
+  [ "$(link previous-release)" = "$first" ]
+  [ "$(ping_active)" = 0.2.0 ]
+}
+
+@test "a failure after the switch prints the rollback command and prunes nothing" {
+  install_sh
+  first="$(link current)"
+  bump 0.2.0
+  install_sh
+  second="$(link current)"
+  bump 0.3.0
+  fake_reply -s 255 -e 'bad config' -- sshd -t
+  run --separate-stderr install_sh
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"stopped after switching to fnkc-ctl 0.3.0"*"go back to fnkc-ctl 0.2.0: sudo $P/install.sh --rollback"* ]]
+  [[ "$(link current)" == releases/0.3.0-* ]]
+  [ "$(link previous-release)" = "$second" ]
+  test -d "$P/$first"
+  run --separate-stderr installed --rollback --yes
+  [ "$status" -eq 0 ]
+  [ "$(link current)" = "$second" ]
+  [ "$(ping_active)" = 0.2.0 ]
+}
+
+@test "programs are installed with mode 755 whatever the bundle says; a reinstall repairs a release with other modes" {
+  chmod 0644 -- "$BUNDLE/server/fnkc-ctl" "$BUNDLE/server/refresh-trust-root.sh"
+  install_sh
+  cur="$(link current)"
+  [ "$(stat -c %a "$P/$cur/server/fnkc-ctl")" = 755 ]
+  [ "$(stat -c %a "$P/$cur/server/refresh-trust-root.sh")" = 755 ]
+  [ "$(stat -c %a "$P/$cur/server/install.sh")" = 755 ]
+  chmod 0644 -- "$P/$cur/server/fnkc-ctl"
+  run --separate-stderr install_sh
+  [ "$status" -eq 0 ]
+  [ "$(link current)" = "$cur" ]
+  [ "$(stat -c %a "$P/$cur/server/fnkc-ctl")" = 755 ]
+  chmod 0666 -- "$P/$cur/server/lib/core.sh"
+  install_sh
+  [ "$(stat -c %a "$P/$cur/server/lib/core.sh")" = 644 ]
+  # --rollback refuses a previous release whose program is not executable
+  bump 0.2.0
+  install_sh
+  chmod 0644 -- "$P/$cur/server/fnkc-ctl"
+  run --separate-stderr installed --rollback --yes
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"is incomplete or its files changed"* ]]
+}
+
+@test "an sshd_config without the Include stops the install before anything is staged" {
+  printf 'Port 22\n' >"$R/etc/ssh/sshd_config"
+  run --separate-stderr install_sh
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"must include /etc/ssh/sshd_config.d"* ]]
+  refute test -e "$P/current"
+  [ -z "$(ls -A "$P/releases")" ]
 }
 
 # A trust root as refresh-trust-root.sh accepts it
