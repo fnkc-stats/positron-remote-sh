@@ -267,7 +267,7 @@ check_config() {
   assert_output_contains 'fnkc-ctl: agent config: "idleMinutes" must be a whole number, 0 or more'
   run check_config a.json b.json
   assert_status 1
-  assert_output_contains 'usage: fnkc-ctl admin check-config'
+  assert_output_contains 'usage: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin check-config'
   run check_config --bogus
   assert_status 1
   assert_output_contains 'usage:'

@@ -216,7 +216,7 @@ export class ImagesTree implements vscode.TreeDataProvider<ImageItem> {
       t.description = 'update fnkc-ctl on the server to list its images';
       t.tooltip = h.error;
     } else if (h.error) {
-      const p = h.ssh ? { description: 'unreachable' } : localProblem(h.error, 'images');
+      const p = h.ssh ? { description: h.unreachable ? 'unreachable' : 'error' } : localProblem(h.error, 'images');
       t.description = p.description;
       t.tooltip = `${h.error}${p.hint ? `\n\n${p.hint}` : ''}`;
     } else {

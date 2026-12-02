@@ -291,7 +291,7 @@ readonly _STATUS_TEXT_JQ='
         ($r.problems[] | "  ! \(.)")),
     (.projects | map(select($who == "" or .user == $who)) as $ps
       | ($ps | group_by(.user)[] | ("",
-          "\(.[0].user)\(if .[0].removedUser then " (removed: no key; their projects stay until you delete them: admin remove-project)" else "" end)"),
+          "\(.[0].user)\(if .[0].removedUser then " (removed: no key; their projects stay until you delete them: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin remove-project)" else "" end)"),
         (.[] | "  \(.project): \(.state)"
           + (if .lastStart then ", last start \(.lastStart[0:16] | sub("T"; " ")) (\(.lastStart | ago))" else "" end)
           + (if .memory then ", memory \(.memory)" elif .memoryLimit then ", limit \(.memoryLimit | gib)" else "" end)

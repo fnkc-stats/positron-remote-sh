@@ -8,7 +8,7 @@ import type { PendingUpdates } from './pending-updates.ts';
 import { type ContainerInfo, shortMemory } from './protocol.ts';
 
 export type Item =
-  | { kind: 'host'; host: string; ssh?: string; error?: string; count: number }
+  | { kind: 'host'; host: string; ssh?: string; error?: string; unreachable?: boolean; count: number }
   | { kind: 'project'; host: string; container: ContainerInfo };
 
 /**
@@ -34,7 +34,7 @@ export function localProblem(error: string, what = 'projects'): { description: s
 export class ProjectsTree implements vscode.TreeDataProvider<Item> {
   private readonly changed = new vscode.EventEmitter<Item | undefined>();
   readonly onDidChangeTreeData = this.changed.event;
-  private listing?: Promise<Map<string, { error?: string; containers: ContainerInfo[] }>>;
+  private listing?: Promise<Map<string, { error?: string; unreachable?: boolean; containers: ContainerInfo[] }>>;
   private readonly config: () => ClientConfig;
   private readonly log: Logger;
   private readonly pending?: PendingUpdates;
@@ -62,7 +62,7 @@ export class ProjectsTree implements vscode.TreeDataProvider<Item> {
   private load() {
     this.listing ??= (async () => {
       this.listedAt = Date.now();
-      const result = new Map<string, { error?: string; containers: ContainerInfo[] }>();
+      const result = new Map<string, { error?: string; unreachable?: boolean; containers: ContainerInfo[] }>();
       try {
         for (const l of await this.list(this.config(), this.log)) {
           result.set(l.host, l);
@@ -90,7 +90,7 @@ export class ProjectsTree implements vscode.TreeDataProvider<Item> {
       const listing = await this.load();
       return cfg.hosts.map((h) => {
         const l = listing.get(h.name);
-        return { kind: 'host', host: h.name, ssh: h.ssh, error: l?.error, count: l?.containers.length ?? 0 };
+        return { kind: 'host', host: h.name, ssh: h.ssh, error: l?.error, unreachable: l?.unreachable, count: l?.containers.length ?? 0 };
       });
     }
     if (item.kind === 'host') {
@@ -108,7 +108,7 @@ export class ProjectsTree implements vscode.TreeDataProvider<Item> {
       t.contextValue = 'host';
       t.iconPath = new vscode.ThemeIcon(item.ssh ? 'server' : 'device-desktop');
       if (item.error) {
-        const p = item.ssh ? { description: 'unreachable' } : localProblem(item.error);
+        const p = item.ssh ? { description: item.unreachable ? 'unreachable' : 'error' } : localProblem(item.error);
         t.description = p.description;
         t.tooltip = `${item.error}${p.hint ? `\n\n${p.hint}` : ''}`;
         t.collapsibleState = vscode.TreeItemCollapsibleState.None;

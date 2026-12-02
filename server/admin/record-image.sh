@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# fnkc-ctl admin record-image [--account <name>] [--agent-config <file>] <repository@sha256:...>
+# sudo /opt/fnkc-ctl-sh/fnkc-ctl admin record-image [--account <name>] [--agent-config <file>] <repository@sha256:...>
 #
 # Records the image ID of an upload tag that has no record of its upload (<imageStagingDir>/loaded/<digest hex>), so
 # that projects and the host tools use it without a new upload (docs/spec.md «Admin commands»; src/image-store.ts
@@ -9,14 +9,14 @@
 # tag names now. Otherwise nothing is recorded and the command exits 1 with the reason; a damaged record or a moved
 # tag is never overwritten; a recorded or pulled image needs nothing.
 #
-# Root (the fnkc-ctl admin dispatcher checks it); the record is written as the gateway account (--account, default
+# Root (the admin dispatcher checks it); the record is written as the gateway account (--account, default
 # fnkcsh), never as root. Under the image-store lock, as uploads record. One journal line, command=admin-record-image.
 
 FNKC_LIB="${FNKC_LIB:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)}"
 # shellcheck source=server/lib/image-admin.sh
 source "$FNKC_LIB/image-admin.sh"
 
-image_admin_setup "usage: fnkc-ctl admin record-image [--account <name>] [--agent-config <file>] <repository@sha256:...>" "$@"
+image_admin_setup "usage: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin record-image [--account <name>] [--agent-config <file>] <repository@sha256:...>" "$@"
 image="$IMAGE_ADMIN_IMAGE"
 images_check "$image"
 # The lock directory belongs to the account: created by root, the gateway could not take its locks.

@@ -91,7 +91,7 @@ export class SshTransport implements Transport {
       reply = JSON.parse(last) as Reply<T>;
     } catch {
       const why = r.stderr.trim().split('\n').filter((l) => !/^(==>|Warning:)/.test(l)).pop();
-      throw new Error(`host '${this.host.name}' (${this.host.ssh}): ${why || `no answer from fnkc-ctl (exit code ${r.code})`}`);
+      throw new NoAnswer(`host '${this.host.name}' (${this.host.ssh}): ${why || `no answer from fnkc-ctl (exit code ${r.code})`}`);
     }
     if (!reply.ok && reply.imageMissing) throw new EnvironmentImageMissing(reply.imageMissing);
     if (!reply.ok && reply.checkoutPins) throw new CheckoutPinsOther(reply.checkoutPins);
@@ -158,6 +158,9 @@ export class QualifiedStopUnsupported extends Error {
       'stopped there. Stop it by the project name alone with --host, or after the server update');
   }
 }
+
+/** The host gave no reply from fnkc-ctl (ssh failed, timed out, or fnkc-ctl printed no JSON): only this is "unreachable". */
+export class NoAnswer extends Error {}
 
 /** The host runs an fnkc-ctl from before agent images: it still opens projects, but cannot list its images. */
 export class OlderHost extends Error {
