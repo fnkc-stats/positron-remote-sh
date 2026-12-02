@@ -24,8 +24,10 @@
 # nor chown anything. As root a missing lock directory is refused (callers create it as the account first).
 #
 # Busy: when the lock is not free within the timeout, the process ends with exit status FNKC_BUSY_STATUS (75) and
-# "fnkc-ctl: operation is busy; timed out waiting for <file>" on stderr; the reply layer answers code "busy" with that
-# message. Any other flock failure dies with status 1.
+# "fnkc-ctl: operation is busy; timed out waiting for <file>" on stderr. Inside a gateway request (request.sh loaded)
+# the message is also kept as $FNKC_REQ_DIR/busy, and serve answers a request that ends with status 75 with code
+# "busy" and that message. A caller that catches the busy status (checkout reads it from stderr) is not affected: the
+# file counts only when the request itself ends with 75. Any other flock failure dies with status 1.
 #
 # Release: the lock belongs to the open file description, so the kernel drops it when the last process holding the
 # descriptor ends, however it ends (exit, die, a signal, kill -9); no trap is needed and none could catch kill -9.
@@ -152,7 +154,14 @@ lock_acquire() {
   fi
   if ((rc != 0)); then
     exec {fd}>&-
-    ((rc == FNKC_BUSY_STATUS)) && die_status "$FNKC_BUSY_STATUS" "operation is busy; timed out waiting for $path"
+    if ((rc == FNKC_BUSY_STATUS)); then
+      local busy="operation is busy; timed out waiting for $path"
+      # For serve's busy reply (see «Busy» above); outside a request there is no FNKC_REQ_DIR.
+      if declare -F fail_code >/dev/null && [[ -n "${FNKC_REQ_DIR-}" ]]; then
+        printf '%s\n' "$(_fnkc_oneline "$busy")" >"$FNKC_REQ_DIR/busy" || true
+      fi
+      die_status "$FNKC_BUSY_STATUS" "$busy"
+    fi
     die "cannot lock $path (flock status $rc)"
   fi
   _FNKC_LOCK_FD["$name"]="$fd"
