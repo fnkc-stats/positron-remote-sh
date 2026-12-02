@@ -210,10 +210,10 @@ L='{"fnkcsh.managed":"1","fnkcsh.user":"alice","fnkcsh.project":"a.b"}'
   refute_called 'docker volume create'
 }
 
-@test "ensure_network: created with managed, user and project labels; the inspected ID is printed" {
+@test "ensure_network: missing (Docker 28 wording), created with managed, user and project labels; the inspected ID is printed" {
   local net
   net="$(jq -cn --arg id "$NET_ID" --argjson l "$L" '[{Id: $id, Name: "fnkcsh-alice-a.b-net", Labels: $l}]')"
-  fake_reply -e 'Error: No such network: fnkcsh-alice-a.b-net' -s 1 -n 1 -- docker network inspect
+  fake_reply -e 'Error response from daemon: network fnkcsh-alice-a.b-net not found' -s 1 -n 1 -- docker network inspect
   fake_reply -o "$net" -n 2 -- docker network inspect
   fake_reply -o "$NET_ID" -- docker network create
   run lib 'ensure_network alice a.b'
@@ -239,7 +239,7 @@ L='{"fnkcsh.managed":"1","fnkcsh.user":"alice","fnkcsh.project":"a.b"}'
   run lib 'ensure_network alice a.b'
   assert_status 1
   assert_output_contains 'cannot inspect network'
-  fake_reply -o '' -e 'Error: No such network: x' -s 1 -- docker network inspect
+  fake_reply -o '' -e 'Error response from daemon: network fnkcsh-alice-a.b-net not found' -s 1 -- docker network inspect
   fake_reply -o '' -e 'pool overlaps' -s 1 -- docker network create
   run lib 'ensure_network alice a.b'
   assert_status 1
