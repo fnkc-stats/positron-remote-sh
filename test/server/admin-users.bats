@@ -181,7 +181,7 @@ $(line_of alice ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOfakeKeyForTestsOnly)"
   fake_reply -s 1 -e 'Error response from daemon: cannot stop container' -- docker stop
   run admin remove-user alice --lose-work
   assert_status 1
-  assert_output_contains 'could not stop a: docker stop --time: Error response from daemon: cannot stop container'
+  assert_output_contains 'could not stop a: docker stop: Error response from daemon: cannot stop container'
   assert_output_contains 'alice is revoked, but 1 container(s) still run'
   [ ! -e "$KEYS/alice.pub" ] && [ ! -s "$AUTH" ]
   grep -q 'result=error' "$FAKE_DIR/journal"

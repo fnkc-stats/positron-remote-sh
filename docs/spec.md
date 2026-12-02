@@ -128,6 +128,14 @@ in the server journal)` in the reply, in `die` text on stderr and in warnings; a
 out`. Docker's stderr goes to the request's journal line, as a `docker: …` entry of `warnings`. Admin commands
 (trusted operators) keep docker's text (`_docker_why` in `server/lib/docker.sh`).
 
+Refusals carry their message (changed, R105): what the libraries refuse for the user (an object under the project's
+name that is not the user's, a restored-archive volume, an image the host does not allow or whose digest Docker's
+image does not carry, a failed docker call such as `docker create: docker failed with exit code 1 (details in the
+server journal)`) is the reply's `error`, through one seam, `refuse` in `server/lib/core.sh` (`server/lib/request.sh`
+in a request). Only a broken invariant answers `internal error: <request> failed (status <n>)`. The client offers
+"Copy for the Administrator" for an `internal error` and for a reply that points to the server journal: the host,
+the request, the UTC time and a `journalctl -t fnkc-ctl-sh --since … --until …` line around the request.
+
 ### Error codes
 
 From `src/errors.ts`; the complete list (a new one is its own task).

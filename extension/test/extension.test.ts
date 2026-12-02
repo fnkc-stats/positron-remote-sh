@@ -466,6 +466,26 @@ test('error messages offer the action that helps with them', async () => {
   assert.deepEqual(labels(new Error('a recovery container fnkc-x exists; reopen the project to recover it before removal')), ['Check Setup']);
 });
 
+test('a failure on the host itself offers Copy for the Administrator with the host, request, time and journal line', async () => {
+  const { errorActions } = await import('../src/extension.ts');
+  const { HostFault, isHostFault } = await import('../src/errors.ts');
+  assert.ok(isHostFault('internal error: start failed (status 1)'));
+  assert.ok(isHostFault('docker create: docker failed with exit code 1 (details in the server journal)'));
+  assert.ok(!isHostFault('refusing volume v: it holds a restored archive'));
+  const e = new HostFault("host 'srv': internal error: start failed (status 1)", 'srv', 'start',
+    new Date('2026-12-02T21:01:00.500Z'), new Date('2026-12-02T21:03:04.900Z'));
+  const actions = errorActions(e, async () => {});
+  assert.deepEqual(actions.map((a) => a.label), ['Copy for the Administrator']);
+  await actions[0].run();
+  assert.equal(vscode.ui.clipboard, [
+    "FNKC Projects SH: a request failed on the server 'srv'.",
+    'Request: start',
+    'Time: 2026-12-02 21:03:04 UTC',
+    "Error: host 'srv': internal error: start failed (status 1)",
+    "Server log: journalctl -t fnkc-ctl-sh --since '2026-12-02 21:00:00 UTC' --until '2026-12-02 21:04:04 UTC'",
+  ].join('\n'));
+});
+
 test('an Open with warnings sums them up in one line', () => {
   assert.equal(ext.warningSummary('thesis', []), undefined);
   assert.equal(ext.warningSummary('thesis', ['a', 'a']), 'thesis opened with a warning: a');

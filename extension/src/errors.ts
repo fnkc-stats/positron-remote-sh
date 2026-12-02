@@ -74,6 +74,49 @@ function legacyCode(message: string): ErrorCode | undefined {
   return undefined;
 }
 
+/** The tag fnkc-ctl writes its journal lines under on a host (server/fnkc-ctl FNKC_LOG_TAG). */
+export const HOST_LOG_TAG = 'fnkc-ctl-sh';
+
+/** Whether a failed reply is the host's own fault: an internal error, or a failure whose details only its journal has. */
+export function isHostFault(error: string): boolean {
+  return /^internal error\b|\(details in the server journal\)/.test(error);
+}
+
+/** journalctl's time format, in UTC: 2026-12-02 21:03:04 UTC. */
+function journalTime(d: Date): string {
+  return `${d.toISOString().slice(0, 19).replace('T', ' ')} UTC`;
+}
+
+/**
+ * A request that failed on the host for a reason the analyst cannot fix (isHostFault). It carries what the
+ * administrator needs to find the request in the host's journal; report() is what "Copy for the Administrator" copies.
+ */
+export class HostFault extends Error {
+  readonly host: string;
+  readonly request: string;
+  readonly started: Date;
+  readonly ended: Date;
+  constructor(message: string, host: string, request: string, started: Date, ended: Date) {
+    super(message);
+    this.host = host;
+    this.request = request;
+    this.started = started;
+    this.ended = ended;
+  }
+
+  report(): string {
+    const since = journalTime(new Date(this.started.getTime() - 60_000));
+    const until = journalTime(new Date(this.ended.getTime() + 60_000));
+    return [
+      `FNKC Projects SH: a request failed on the server '${this.host}'.`,
+      `Request: ${this.request}`,
+      `Time: ${journalTime(this.ended)}`,
+      `Error: ${this.message}`,
+      `Server log: journalctl -t ${HOST_LOG_TAG} --since '${since}' --until '${until}'`,
+    ].join('\n');
+  }
+}
+
 /** The error a host's failed reply stands for: its class by `code` (or, from an older host, by its wording). */
 export function hostError(message: string, code?: string, raw = message): Error {
   const known = code && code in CLASSES ? (code as ErrorCode) : code ? undefined : legacyCode(raw);

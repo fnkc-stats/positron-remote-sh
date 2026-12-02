@@ -33,13 +33,18 @@ source "$FNKC_LIB/checkout.sh"
 readonly CHECKOUT_LOCK_SECONDS=5
 
 # attempt <out file> <command...>: run the command in a background job, its stdout to the file. On failure
-# ATTEMPT_ERROR is its last stderr line without the log tag, else empty. Returns 0: call it as a plain command, never
-# as a condition (errexit would be off inside the job too).
+# ATTEMPT_ERROR is its last stderr line without the log tag, else empty: a refusal in there dies (FNKC_REFUSE_DIES)
+# instead of answering for the whole request. Returns 0: call it as a plain command, never as a condition (errexit
+# would be off inside the job too).
 attempt() {
   local out="$1" errf="$FNKC_REQ_DIR/checkout-attempt" rc=0
   shift
   ATTEMPT_ERROR=''
-  "$@" 2>"$errf" >"$out" &
+  (
+    # shellcheck disable=SC2034 # read by refuse (request.sh)
+    FNKC_REFUSE_DIES=1
+    "$@"
+  ) 2>"$errf" >"$out" &
   wait "$!" || rc=$?
   ((rc != 0)) || return 0
   ATTEMPT_ERROR="$(tail -n 1 -- "$errf")"

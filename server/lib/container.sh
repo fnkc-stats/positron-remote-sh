@@ -75,7 +75,7 @@ container_host() {
   case "$arch" in
     x86_64 | amd64) HOST_ARCH=x64 ;;
     aarch64 | arm64) HOST_ARCH=arm64 ;;
-    *) die "unsupported host architecture: $(is_match '[A-Za-z0-9_.-]+' "$arch" 32 && printf '%s' "$arch")" ;;
+    *) refuse "unsupported host architecture: $(is_match '[A-Za-z0-9_.-]+' "$arch" 32 && printf '%s' "$arch")" ;;
   esac
   is_uint "$ncpu" && is_uint "$mem" && ((ncpu > 0 && mem > 0)) || die 'cannot determine host capacity'
   HOST_CPUS="$ncpu" HOST_MEMORY="$mem"
@@ -87,7 +87,7 @@ image_arch() {
   case "$arch" in
     amd64) printf 'x64\n' ;;
     arm64) printf 'arm64\n' ;;
-    *) die "unsupported image architecture: $(is_match '[A-Za-z0-9_.-]+' "$arch" 32 && printf '%s' "$arch")" ;;
+    *) refuse "unsupported image architecture: $(is_match '[A-Za-z0-9_.-]+' "$arch" 32 && printf '%s' "$arch")" ;;
   esac
 }
 
@@ -103,12 +103,12 @@ check_positron() {
     | join(" ")' <<<"$json" 2>/dev/null)" || die "cannot inspect image: unexpected output from docker"
   read -r bv bc <<<"$built"
   if ! is_match "${FNKC_RE[version]}" "${bv-}" 64 || ! is_match "${FNKC_RE[commit]}" "${bc-}" 40; then
-    die "$image has no Positron server (no positron.commit label): pin an image built with one"
+    refuse "$image has no Positron server (no positron.commit label): pin an image built with one"
   fi
   [[ "$bc" != "$commit" ]] || return 0
   local have="$bv" want="$version"
   if [[ "$bv" == "$version" ]]; then have="$bv (${bc:0:12})" want="$version (${commit:0:12})"; fi
-  die "this project's image is built for Positron $have, but this computer has Positron $want." \
+  refuse "this project's image is built for Positron $have, but this computer has Positron $want." \
     "Install Positron $bv (and turn off its automatic updates), or pin an image built for $version in container.json"
 }
 
@@ -217,7 +217,7 @@ container_setup() {
 
 # The message of positron-remote's restoredVolume.
 _container_restored() {
-  die "refusing volume $1: it holds a restored archive (label $LABEL_RESTORE), not the project's own data;" \
+  refuse "refusing volume $1: it holds a restored archive (label $LABEL_RESTORE), not the project's own data;" \
     "ask an administrator to inspect and remove it (docs/operations.md, restore)"
 }
 
@@ -238,7 +238,7 @@ ensure_volumes() {
     if jq -e --arg r "$LABEL_RESTORE" '.[0].Labels // {} | has($r)' <<<"$json" >/dev/null; then
       _container_restored "$v"
     fi
-    is_owned volume "$user" "$project" "$json" || die "refusing volume not owned by this user/project: $v"
+    is_owned volume "$user" "$project" "$json" || refuse "refusing volume not owned by this user/project: $v"
   done
 }
 

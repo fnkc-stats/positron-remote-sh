@@ -119,15 +119,15 @@ readonly IMAGES_CONTAINER_JQ='
 
 images_check() {
   local image="${1-}" repository a list=''
-  [[ -n "$image" ]] || die "no environment image given"
+  [[ -n "$image" ]] || refuse "no environment image given"
   is_match '[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}' "$image" 1024 ||
-    die "image must be pinned as repository@sha256:<64 lowercase hex digits>: ${image:0:200}"
+    refuse "image must be pinned as repository@sha256:<64 lowercase hex digits>: ${image:0:200}"
   repository="$(images_repository "$image")"
   for a in "${CFG_ALLOWED_IMAGES[@]}"; do
     [[ "$repository" != "$a" ]] || return 0
     list+="${list:+, }$a"
   done
-  die "image not allowed on this host: $image (allowed: $list)"
+  refuse "image not allowed on this host: $image (allowed: $list)"
 }
 
 images_repository() {
@@ -158,7 +158,7 @@ image_inspect() {
   docker_capture -- image inspect -- "$ref"
   if ((DOCKER_STATUS != 0)); then
     _docker_only_missing && return 0
-    die "cannot inspect image: $(_docker_why)"
+    refuse "cannot inspect image: $(_docker_why)"
   fi
   jq -ce 'if type == "array" and length == 1 and (.[0] | type) == "object" then .[0] else error("") end' \
     <<<"$DOCKER_OUT" 2>/dev/null || die "cannot inspect image: unexpected output from docker"
@@ -200,7 +200,7 @@ image_on_host() {
   pulled="$(image_inspect "$pinned")"
   if [[ -n "$pulled" ]] &&
     [[ "$(jq -r --arg p "$pinned" 'any((.RepoDigests // [])[]; . == $p)' <<<"$pulled")" != true ]]; then
-    die "Docker's image for $pinned does not carry that digest; refusing it"
+    refuse "Docker's image for $pinned does not carry that digest; refusing it"
   fi
   uploaded="$(image_inspect "$IMAGE_TAG")"
   tag_id=''
@@ -285,7 +285,7 @@ _images_inspect_all() {
   local -a ids=("$@")
   for ((i = 0; i < ${#ids[@]}; i += IMAGES_INSPECT_CHUNK)); do
     docker_capture -- "$kind" inspect -- "${ids[@]:i:IMAGES_INSPECT_CHUNK}"
-    if ((DOCKER_STATUS != 0)) && ! _docker_only_missing; then die "cannot inspect ${kind}s: $(_docker_why)"; fi
+    if ((DOCKER_STATUS != 0)) && ! _docker_only_missing; then refuse "cannot inspect ${kind}s: $(_docker_why)"; fi
     all+="${DOCKER_OUT:-[]}"$'\n'
   done
   jq -cs 'if all(.[]; type == "array") then add // [] else error("") end' <<<"$all" 2>/dev/null ||
@@ -518,6 +518,7 @@ images_trusted_environment() {
     # Under requireProvenance only a pin verified here under the current policy (provenance_accepted).
     out="$(
       set -e
+      FNKC_REFUSE_DIES=1
       provenance_accepted "$pin"
       [[ "$PROVENANCE_OK" == true ]] || exit 0
       image_on_host "$pin" >/dev/null

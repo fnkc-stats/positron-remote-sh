@@ -320,7 +320,7 @@ no_removal() { refute grep -qE '^docker (rm|volume rm|network rm) ' "$FAKE_DIR/c
   run --separate-stderr admin stop-all alice --yes
   assert_status 1
   [[ "$output" == *'alice: stopped b'* ]]
-  [[ "$stderr" == *'could not stop alice: a: docker stop --time: Error response from daemon: cannot stop container'* ]] ||
+  [[ "$stderr" == *'could not stop alice: a: docker stop: Error response from daemon: cannot stop container'* ]] ||
     [[ "$stderr" == *'could not stop alice: a: '*'cannot stop container'* ]]
   [[ "$stderr" == *'1 project(s) could not be stopped'* ]]
   grep -q 'command=admin-stop-all stopped=alice/b failed=.*result=error' "$FAKE_DIR/journal"

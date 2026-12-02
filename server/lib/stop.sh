@@ -78,7 +78,7 @@ stop_users() {
   ((${#idlist[@]})) || return 0
   # A container gone since the listing is simply not there; anything else fails.
   docker_capture -- container inspect -- "${idlist[@]}"
-  if ((DOCKER_STATUS != 0)) && ! _docker_only_missing; then die "cannot inspect containers: $(_docker_why)"; fi
+  if ((DOCKER_STATUS != 0)) && ! _docker_only_missing; then refuse "cannot inspect containers: $(_docker_why)"; fi
   all="${DOCKER_OUT:-[]}"
   all="$(jq -r --arg u "$LABEL_USER" 'if type == "array" then .[] | .Config.Labels[$u] // "" | strings
     else error("not an array") end' <<<"$all" 2>/dev/null)" ||

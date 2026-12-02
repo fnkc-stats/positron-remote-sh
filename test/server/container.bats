@@ -154,7 +154,7 @@ L='{"fnkcsh.managed":"1","fnkcsh.user":"alice","fnkcsh.project":"a.b"}'
   fake_reply -o '' -e 'Cannot connect to the Docker daemon' -s 1 -- docker info
   run lib container_host
   assert_status 1
-  assert_output_contains 'docker info --format: Cannot connect to the Docker daemon'
+  assert_output_contains 'docker info: Cannot connect to the Docker daemon'
 }
 
 @test "image_arch and check_positron" {
@@ -314,7 +314,7 @@ L='{"fnkcsh.managed":"1","fnkcsh.user":"alice","fnkcsh.project":"a.b"}'
   fake_reply -e 'Error: No such container: x' -s 1 -- docker cp
   run lib 'copy_scripts "$1"' "$CTR_ID"
   assert_status 1
-  assert_output_contains 'docker cp -: Error: No such container'
+  assert_output_contains 'docker cp: Error: No such container'
   [ -z "$(ls -A -- "$TMPDIR")" ]
   mkdir "$BATS_TEST_TMPDIR/c"
   cp -- "$REPO_ROOT/container/entrypoint.sh" "$BATS_TEST_TMPDIR/c/"

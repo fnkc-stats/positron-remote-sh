@@ -42,7 +42,7 @@ sleeper() {
   fake_reply -s 1 -e 'Cannot connect to the Docker daemon' -- docker ps
   run call docker_ok -- ps -aq
   assert_status 1
-  [ "$output" = "fnkc-ctl: docker ps -aq: Cannot connect to the Docker daemon" ]
+  [ "$output" = "fnkc-ctl: docker ps: Cannot connect to the Docker daemon" ]
   run script 'x="$(docker_ok -- ps -aq)"; echo "not reached $x"'
   assert_status 1
   [[ "$output" != *"not reached"* ]]

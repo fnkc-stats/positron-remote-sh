@@ -7,6 +7,8 @@
 #   log <priority> <message...>   one line to journald via logger, or to stderr (see FNKC_LOG)
 #   die <message...>              log at err, print "fnkc-ctl: <message>" to stderr, exit 1
 #   die_status <status> <msg...>  the same with an explicit exit status (1-125)
+#   refuse [--code <code>] <message...>   a refusal written for the user: here it dies like die; in a gateway
+#                                 request, request.sh makes it the request's error reply (message and code)
 #   is_match <regex> <value> [max]       anchored ERE match in the C locale, with a length cap
 #   require_match <what> <regex> <value> [max]   is_match or die "invalid <what>"
 #   is_uint <value>               decimal integer without sign or leading zeros
@@ -79,6 +81,16 @@ die_status() {
 
 die() {
   die_status 1 "$@"
+}
+
+# refuse: the one seam for refusals written for the user (a project object that is not theirs, an image the host does
+# not allow, a docker call that failed, said in our own words). Library code calls refuse, never fail or a
+# `declare -F fail` probe; die stays for broken invariants, which a request answers as "internal error". Outside a
+# request (admin commands, tests) a refusal is a die; request.sh replaces this function. Never pass docker's stderr:
+# _docker_why gives the message for a docker failure (docs/conventions.md, R42).
+refuse() {
+  if [[ "${1-}" == --code ]]; then shift 2 || shift; fi
+  die "$@"
 }
 
 is_match() {
