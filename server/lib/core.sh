@@ -28,7 +28,7 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 # Name in log lines and messages; scripts may set it before sourcing core.sh.
-: "${FNKC_LOG_TAG:=fnkc-ctl}"
+: "${FNKC_LOG_TAG:=fnkc-ctl-sh}"
 # auto: journald via logger when /dev/log is a socket, else stderr; journal: always logger; stderr: never logger.
 : "${FNKC_LOG:=auto}"
 
