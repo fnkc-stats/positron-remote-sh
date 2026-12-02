@@ -28,7 +28,10 @@
 #
 # Volumes are found by name (`docker volume ls -q`, the names names.sh computes) and each must be the project's by
 # labels too (is_owned): a volume under a project's name without them is refused, as R10's ensure_volumes does. A
-# volume with the fnkcsh.restore label is refused before any helper mounts it.
+# volume with the fnkcsh.restore label is refused before any helper mounts it. The helper runs only an image accepted
+# under the active policy (provenance.sh): the container's own image when it carries the current verified-image mark
+# (always, without requireProvenance), else the newest trusted environment image; with neither, volumes cannot be
+# fingerprinted and deletion is refused.
 
 [[ -n "${FNKC_REMOVAL_LOADED:-}" ]] && return 0
 FNKC_REMOVAL_LOADED=1
@@ -254,7 +257,7 @@ _removal_cleanup() {
 
 removal_inspect() {
   local user="${1-}" project="${2-}" sizes="${3-}" parent="${4-}" name net container='' volumes image='' dir
-  local content root='' network='' fingerprint v pvol recovery
+  local content root='' network='' fingerprint v pvol recovery helper
   local -a mounts=()
   check_user "$user"
   check_project "$project"
@@ -289,7 +292,12 @@ removal_inspect() {
   fi
   [[ -n "$container" || "$volumes" != '[]' ]] || _removal_refuse "there is no project $project on this host"
 
-  [[ -n "$image" ]] || image="$(images_trusted_environment)"
+  helper=''
+  if [[ -n "$container" ]]; then
+    provenance_container_marked "$container"
+    [[ "$PROVENANCE_OK" != true ]] || helper="$image"
+  fi
+  [[ -n "$helper" ]] || helper="$(images_trusted_environment)"
   if [[ -n "$parent" ]]; then
     [[ -d "$parent" ]] || die "removal_inspect: no folder $parent"
     dir="$(mktemp -d -- "$parent/removal.XXXXXX")"
@@ -298,14 +306,14 @@ removal_inspect() {
     dir="$REMOVAL_DIR"
     trap _removal_cleanup EXIT
   fi
-  if [[ -n "$image" ]]; then
+  if [[ -n "$helper" ]]; then
     while IFS= read -r v; do
       if [[ "$v" == "$pvol" ]]; then mounts+=(-v "$v:/work:ro"); else mounts+=(-v "$v:/v/$v:ro"); fi
     done < <(jq -r '.[].name' <<<"$volumes")
     # git's output stays in /tmp: a small tmpfs, counted in the helper's memory limit.
     run_helper -o "$dir/out" -e "$dir/err" read "$user" "$project" "$REMOVAL_READ_SECONDS" 0 -- \
       "${REMOVAL_READ_HELPER[@]}" --memory 512m --tmpfs /tmp:rw,nosuid,nodev,size=64m,mode=1777 \
-      -e "SIZES=$sizes" "${mounts[@]}" --entrypoint bash -- "$image" -c "$REMOVAL_SCRIPT"
+      -e "SIZES=$sizes" "${mounts[@]}" --entrypoint bash -- "$helper" -c "$REMOVAL_SCRIPT"
     if ((HELPER_STATUS == 124)); then
       _removal_refuse "could not read the project's volumes: operation timed out"
     elif ((HELPER_STATUS != 0)); then

@@ -15,6 +15,15 @@
 #   provenance_verify <image> <request>  verifyImageProvenance: <request> is a file with the StartRequest object;
 #                                        sets PROVENANCE_OK, PROVENANCE_CODE and PROVENANCE_ERROR, see below
 #   provenance_root_refreshed            the trust root's mtime, ISO (UTC), or nothing when there is none
+#   provenance_accepted <image>          sets PROVENANCE_OK=true when requireProvenance is off, else as
+#                                        provenance_verified: <image> may run here under the active policy
+#   provenance_container_marked <json>   sets PROVENANCE_OK=true when requireProvenance is off, or when the container
+#                                        (a `docker inspect` array) carries the current verified-image mark: its
+#                                        fnkcsh.provenance label is "<FNKC_IMAGE_DIGEST>|<repository>|<workflow>"
+#                                        (container.sh create_args sets both; connect.sh checks the same)
+#
+# A helper that mounts a user's volumes (checkout.sh, removal.sh) runs only an image accepted under the active policy:
+# provenance_accepted for a pin, provenance_container_marked for a container's own image ID.
 #
 # provenance_verify sets PROVENANCE_OK=true when requireProvenance is off, the digest was verified before, or the
 # proof verifies now (then the digest is remembered; a failure to remember only means the next start verifies
@@ -70,6 +79,32 @@ provenance_verified() {
   [[ -f "$file" && ! -L "$file" ]] || return 0
   mark="$(head -c "$PROVENANCE_MAX_MARK" -- "$file" 2>/dev/null)" || return 0
   [[ "$mark" != "$(provenance_policy)" ]] || PROVENANCE_OK=true
+}
+
+provenance_accepted() {
+  if [[ "$CFG_REQUIRE_PROVENANCE" != true ]]; then
+    _provenance_hex "${1-}" >/dev/null
+    PROVENANCE_OK=true
+    return 0
+  fi
+  provenance_verified "${1-}"
+}
+
+provenance_container_marked() {
+  PROVENANCE_OK=false
+  if [[ "$CFG_REQUIRE_PROVENANCE" != true ]]; then
+    PROVENANCE_OK=true
+    return 0
+  fi
+  if jq -e --arg label "$LABEL_PROVENANCE" --arg repo "$CFG_PROVENANCE_REPOSITORY" \
+    --arg workflow "$CFG_PROVENANCE_WORKFLOW" '
+      .[0] as $c
+      | ([($c.Config.Env // [])[] | strings | select(startswith("FNKC_IMAGE_DIGEST="))
+          | ltrimstr("FNKC_IMAGE_DIGEST=")][0] // "") as $image
+      | $image != "" and (($c.Config.Labels // {})[$label] == "\($image)|\($repo)|\($workflow)")' \
+    <<<"${1-}" >/dev/null 2>&1; then
+    PROVENANCE_OK=true
+  fi
 }
 
 provenance_root_refreshed() {

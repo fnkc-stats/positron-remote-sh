@@ -122,14 +122,17 @@ image_on_host() {
 }
 
 # ctr <running> [setup] [image id] [repository] [user] [container id] [name]: docker container inspect output for
-# $NAME (by default the container $CTR_ID), created from the pin $IMAGE.
+# $NAME (by default the container $CTR_ID), created from the pin $IMAGE (or $CTR_PIN); with $CTR_MARK, its
+# fnkcsh.provenance label.
 ctr() {
   jq -cn --arg name "${7:-/$NAME}" --arg id "${6:-$CTR_ID}" --argjson running "$1" --arg setup "${2-}" \
-    --arg image "${3:-$ID}" --arg repo "${4:-$REPOSITORY}" --arg user "${5:-alice}" --arg pin "${CTR_PIN:-$IMAGE}" '
+    --arg image "${3:-$ID}" --arg repo "${4:-$REPOSITORY}" --arg user "${5:-alice}" --arg pin "${CTR_PIN:-$IMAGE}" \
+    --arg mark "${CTR_MARK-}" '
     [{Name: $name, Id: $id, Image: $image, State: {Running: $running},
       Config: {Image: "ghcr.io/other/untrusted:latest", Env: ["PATH=/usr/bin", ("FNKC_IMAGE_DIGEST=" + $pin)],
-        Labels: {"fnkcsh.managed": "1", "fnkcsh.user": $user, "fnkcsh.project": "proj",
-        "fnkcsh.repository": $repo, "fnkcsh.setup": $setup}}}]'
+        Labels: ({"fnkcsh.managed": "1", "fnkcsh.user": $user, "fnkcsh.project": "proj",
+        "fnkcsh.repository": $repo, "fnkcsh.setup": $setup}
+        + (if $mark == "" then {} else {"fnkcsh.provenance": $mark} end))}}]'
 }
 
 # inspect_as <json>: every docker container inspect -- $NAME answers it.
@@ -331,7 +334,8 @@ replacing() {
   start_proof
   assert_status 1
   [[ "$(reply_field .code)" == '"provenance-refused"' ]]
-  refute_docker_verb 'rename|create|cp|start|rm'
+  # the stopped container has no mark: its volume is not read with an unverified image either
+  refute_docker_verb 'run|rename|create|cp|start|rm'
 }
 
 @test "start: with requireProvenance a replacement is verified first, then set aside and created" {
@@ -340,8 +344,11 @@ replacing() {
   start_proof
   assert_status 0
   local order
-  order="$(sed -nE 's/^(gh attestation|docker rename|docker create) .*/\1/p' "$FAKE_DIR/calls.log" | tr '\n' '|')"
-  [[ "$order" == 'gh attestation|docker rename|docker create|' ]]
+  # the checkout helper too runs only after the proof verified the image (the old container has no mark)
+  order="$(sed -nE 's/^(gh attestation|docker run|docker rename|docker create) .*/\1/p' "$FAKE_DIR/calls.log" |
+    tr '\n' '|')"
+  [[ "$order" == 'gh attestation|docker run|docker rename|docker create|' ]]
+  [[ "$(grep -E '^docker run ' "$FAKE_DIR/calls.log")" == *" --entrypoint sh -- $ID -c "* ]]
   [[ -f "$MARK" ]]
 }
 
@@ -583,7 +590,8 @@ start_proof() {
   [[ "$(reply_field .code)" == '"provenance-refused"' ]]
   [[ "$(reply_field .error)" == "\"image provenance verification failed for $IMAGE: Error: ?[31msigner mismatch?[0m (the server's trust root was last refreshed "* ]]
   [[ ! -e "$MARK" ]]
-  refute_docker_verb 'create|cp|start|volume create|network'
+  # the project volume exists: its checkout is never read with the unverified image
+  refute_docker_verb 'run|create|cp|start|volume create|network'
   # a manifest that is not the pinned digest is refused before gh
   fresh
   start '.provenanceBundle = $ENV.P_BUNDLE | .provenanceSubject = "bm90IHRoZSBtYW5pZmVzdA=="'
@@ -606,7 +614,7 @@ start_proof() {
     [[ "$(reply_field .code)" == null ]]
     [[ "$(reply_field .error)" == *"for $IMAGE; refusing to start (update FNKC Projects on your computer)\"" ]]
     refute_called gh
-    refute_docker_verb 'create|cp|start|volume create|network'
+    refute_docker_verb 'run|create|cp|start|volume create|network'
   done
 }
 
@@ -614,7 +622,7 @@ start_proof() {
   proven
   start_proof
   assert_status 0
-  local setup
+  local setup CTR_MARK="$IMAGE|fnkc-stats/positron-remote|.github/workflows/positron.yml"
   setup="$(setup_of_create)"
   [[ -n "$setup" ]]
   # the mark is gone (e.g. verifiedDir cleared): the container was verified when it was created
@@ -633,6 +641,53 @@ start_proof() {
   [[ "$(reply_field .result.created)" == false ]]
   refute_called gh
   refute_docker_verb 'create|rename'
+}
+
+@test "start: with requireProvenance a marked container's own image reads the checkout; its pin is still found" {
+  proven
+  image_on_host "$OLD_PIN" "$OLD_ID"
+  image_on_host "$VARIANT" "$VID" amd64 "$(jq -cn --arg i "$IMAGE" '{"r-env.base": $i}')"
+  local CTR_MARK="$OLD_PIN|fnkc-stats/positron-remote|.github/workflows/positron.yml"
+  inspect_as "$(CTR_PIN="$OLD_PIN" ctr false 0000 "$OLD_ID")"
+  checkout_as "$REPOSITORY" "$REV" "$OLD_PIN"
+  # the requested image has not been verified here: the stopped container's verified image reads the checkout
+  start_proof "$(printf '.positronImage = {image: "%s"}' "$VARIANT")"
+  assert_status 1
+  [[ "$(reply_field '[.code, .checkoutPins]')" == "[\"checkout-pins\",\"$OLD_PIN\"]" ]]
+  [[ "$(grep -E '^docker run ' "$FAKE_DIR/calls.log")" == *" --entrypoint sh -- $OLD_ID -c "* ]]
+  refute_called gh
+  refute_docker_verb 'create|cp|start|rename'
+  # a mark of another policy is not current: the request's proof decides, before the helper
+  fresh
+  CTR_MARK="$OLD_PIN|other/repo|.github/workflows/positron.yml"
+  inspect_as "$(CTR_PIN="$OLD_PIN" ctr false 0000 "$OLD_ID")"
+  fake_reply -e 'Error: signer mismatch' -s 1 -- gh attestation verify
+  start_proof "$(printf '.positronImage = {image: "%s"}' "$VARIANT")"
+  assert_status 1
+  [[ "$(reply_field .code)" == '"provenance-refused"' ]]
+  refute_docker_verb 'run|create|cp|start|rename'
+}
+
+@test "start: with requireProvenance a running container without a mark and without the image is refused, unread" {
+  proven
+  rm -f -- "$FAKE_DIR/objects/"*
+  image_on_host "$OLD_PIN" "$OLD_ID"
+  inspect_as "$(CTR_PIN="$OLD_PIN" ctr true 0000 "$OLD_ID")"
+  checkout_as "$REPOSITORY" "$REV" "$IMAGE"
+  start_proof
+  assert_status 1
+  [[ "$(reply_field .error)" == '"project has no current verified-image mark; stop and reopen it to verify provenance"' ]]
+  refute_called gh
+  refute_docker_verb 'run|create|cp|start|stop|rm|rename'
+  # with its mark it is read with its own image and reconnected to with the update pending
+  fresh
+  local CTR_MARK="$OLD_PIN|fnkc-stats/positron-remote|.github/workflows/positron.yml"
+  inspect_as "$(CTR_PIN="$OLD_PIN" ctr true 0000 "$OLD_ID")"
+  start_proof
+  assert_status 0
+  [[ "$(reply_field '[.result.image, .result.updatePending]')" == "[\"$OLD_PIN\",true]" ]]
+  [[ "$(grep -E '^docker run ' "$FAKE_DIR/calls.log")" == *" --entrypoint sh -- $OLD_ID -c "* ]]
+  refute_called gh
 }
 
 @test "start: admission refuses with its code and the container just created is removed, never its volumes" {

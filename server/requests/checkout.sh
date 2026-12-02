@@ -9,11 +9,12 @@
 # the image its container.json pins; unknown: it could not be read, `reason` says why (the start then decides).
 #
 # Read-only: nothing is pulled, created or started. The checkout is read (server/lib/checkout.sh) with an image this
-# host already has, never the proposed one: the image ID of the project's container (or of its recovery container),
-# else the newest environment image whose pin this host trusts (images.sh images_trusted_environment); with none, a
-# project without a volume has no checkout and one with a volume is unknown. The read waits at most 5 s for the
-# project lock (a removal must not run between the volume check and the mount; a long start is not waited for); a
-# busy lock is unknown too. A container under the project's names that is not the user's is refused (an error).
+# host already has, never the proposed one, and only one accepted under the active policy (provenance.sh): the image
+# ID of the project's container (or of its recovery container) when it carries the current verified-image mark (always
+# without requireProvenance), else the newest environment image whose pin this host trusts and, with
+# requireProvenance, has verified (images.sh images_trusted_environment); with none, a project without a volume has no
+# checkout and one with a volume is unknown. The read waits at most 5 s for the project lock (a removal must not run
+# between the volume check and the mount; a long start is not waited for); a busy lock is unknown too. A container under the project's names that is not the user's is refused (an error).
 # fnkc-capabilities: checkout-query-v1
 source "$FNKC_LIB/request.sh"
 # shellcheck source=server/lib/config.sh
@@ -81,7 +82,11 @@ if [[ -s "$FNKC_REQ_DIR/container" ]]; then
     <"$FNKC_REQ_DIR/container")"
   ref="$(jq -r '.[0].Image // "" | strings' <"$FNKC_REQ_DIR/container")"
   is_match 'sha256:[0-9a-f]{64}' "$ref" 71 || fail 'cannot inspect container: unexpected image ID from docker'
-else
+  # Its image reads the checkout only when accepted under the active policy (provenance.sh).
+  provenance_container_marked "$(<"$FNKC_REQ_DIR/container")"
+  [[ "$PROVENANCE_OK" == true ]] || ref=''
+fi
+if [[ -z "$ref" ]]; then
   attempt "$FNKC_REQ_DIR/trusted" images_trusted_environment
   [[ -z "$ATTEMPT_ERROR" ]] || fail "$ATTEMPT_ERROR"
   ref="$(<"$FNKC_REQ_DIR/trusted")"
