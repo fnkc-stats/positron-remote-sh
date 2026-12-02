@@ -334,7 +334,7 @@ EOF
   fake_reply -e 'Error: write /var/lib/docker: no space left on device' -s 1 -- docker load
   upload "$W/s"
   assert_status 1
-  [[ "$stderr" == *'docker load: Error: write /var/lib/docker: no space left on device'* ]]
+  [[ "$stderr" == *'docker load: docker failed with exit code 1 (details in the server journal)'* && "$stderr" != *'no space'* ]]
   [[ ! -e "$RECORD" ]]
 
   rm -f -- "$FAKE_DIR/docker/load/stderr" "$FAKE_DIR/docker/load/status"
