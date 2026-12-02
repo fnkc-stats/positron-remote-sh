@@ -106,12 +106,15 @@ _docker_kind() {
 }
 
 # _docker_only_missing: DOCKER_ERR is not empty and every line says an object does not exist (docker.ts onlyMissing).
+# Docker 28 words a missing network "Error response from daemon: network <name> not found" (no "no such"); only
+# that whole line counts, so a not-found deeper in another error (endpoint setup) is still a failure.
 _docker_only_missing() {
   local line seen=0
+  local net_missing='^(error( response from daemon)?: )?network [^[:space:]]+ not found[[:space:]]*$'
   while IFS= read -r line; do
     [[ -n "${line//[[:space:]]/}" ]] || continue
     shopt -s nocasematch
-    if ! [[ "$line" =~ no\ such\ (object|container|image|volume|network) ]]; then
+    if ! [[ "$line" =~ no\ such\ (object|container|image|volume|network) || "$line" =~ $net_missing ]]; then
       shopt -u nocasematch
       return 1
     fi

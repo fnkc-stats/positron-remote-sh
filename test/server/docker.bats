@@ -91,6 +91,29 @@ sleeper() {
   refute_called docker
 }
 
+@test "docker_inspect: Docker 28 wording for a missing network or volume is missing too; other errors are not" {
+  fake_reply -s 1 -e 'Error response from daemon: network fnkcsh-alice-a-net not found' \
+    -- docker network inspect -- fnkcsh-alice-a-net
+  run call docker_inspect network fnkcsh-alice-a-net
+  assert_status 0
+  [ -z "$output" ]
+  fake_reply -s 1 -e 'Error response from daemon: get fnkcsh-alice-a-data: no such volume' \
+    -- docker volume inspect -- fnkcsh-alice-a-data
+  run call docker_inspect volume fnkcsh-alice-a-data
+  assert_status 0
+  [ -z "$output" ]
+  fake_reply -s 1 -e 'Error response from daemon: failed to set up: network fnkcsh-alice-b-net not found' \
+    -- docker network inspect -- fnkcsh-alice-b-net
+  run call docker_inspect network fnkcsh-alice-b-net
+  assert_status 1
+  assert_output_contains "cannot inspect network"
+  fake_reply -s 1 -e $'Error response from daemon: network fnkcsh-alice-c-net not found\nerror during connect' \
+    -- docker network inspect -- fnkcsh-alice-c-net
+  run call docker_inspect network fnkcsh-alice-c-net
+  assert_status 1
+  assert_output_contains "cannot inspect network"
+}
+
 @test "own_object: owned, absent, and anything else under the name refused" {
   fake_reply -o "[$(cobj fnkcsh-alice-a "$L")]" -- docker container inspect -- fnkcsh-alice-a
   run call own_object container alice a fnkcsh-alice-a
