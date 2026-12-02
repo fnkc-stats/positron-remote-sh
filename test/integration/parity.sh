@@ -144,6 +144,7 @@ docker cp -- "$work/known_hosts" "$CLI:/root/.ssh/known_hosts"
 docker exec -- "$CLI" sh -c 'chown -R root:root /root/.ssh && chmod 700 /root/.ssh && chmod 600 /root/.ssh/*'
 
 step "parity: the extension's SshTransport against the bash server"
+t0="$(date +%s)"
 if ! docker exec \
   -e "PARITY_SSH=fnkcsh@$SRV" -e PARITY_SSH_KEY=/root/.ssh/id_ed25519 -e "PARITY_USER=$USER_NAME" \
   -e "PARITY_PROJECT=$PROJECT" -e "PARITY_REPOSITORY=ssh://git@git.example.invalid/$USER_NAME/$PROJECT.git" \
@@ -155,6 +156,10 @@ if ! docker exec \
   echo '--- list over plain ssh, with the server stderr'
   docker exec -- "$CLI" ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -- "fnkcsh@$SRV" fnkc-ctl agent list || true
   docker ps -a --filter "label=fnkcsh.user=$USER_NAME" || true
+  echo '--- docker, the networks of the user and network events since the driver started'
+  docker version --format 'client {{.Client.Version}} server {{.Server.Version}}' || true
+  docker network ls --filter "label=fnkcsh.user=$USER_NAME" || true
+  docker events --since "$t0" --until "$(date +%s)" --filter type=network || true
   echo '--- server journal'
   sx tail -n 60 /var/log/fnkc-journal.log || true
   fail "the driver reported mismatches (above)"
