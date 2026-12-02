@@ -29,6 +29,8 @@ is_match '[1-9][0-9]{0,2}' "$FNKC_CONNECT_RECHECK_SECONDS" 3 || die "connect: in
 project="${1-}"
 check_project "$project"
 config_require "$FNKC_AGENT_CONFIG"
+# shellcheck source=server/lib/provenance.sh
+source "$FNKC_LIB/provenance.sh"
 
 # current_key: the user's enrolled key as serve.sh reads it (trimmed), or nothing when the file is gone or unreadable.
 current_key() {
@@ -50,18 +52,10 @@ is_owned container "$FNKC_USER" "$project" "$json" || fail "refusing container n
 running="$(jq -r '.[0].State.Running == true' <<<"$json")"
 [[ "$running" == true ]] || fail 'project is not running'
 
-if [[ "$CFG_REQUIRE_PROVENANCE" == true ]]; then
-  # The image the container was created from (FNKC_IMAGE_DIGEST in its environment) and this host's policy must be
-  # the ones its fnkcsh.provenance mark records (agent.ts createArgs sets both).
-  marked="$(jq -r --arg label "$LABEL_PROVENANCE" --arg repo "$CFG_PROVENANCE_REPOSITORY" \
-    --arg workflow "$CFG_PROVENANCE_WORKFLOW" '
-      .[0] as $c
-      | ([($c.Config.Env // [])[] | strings | select(startswith("FNKC_IMAGE_DIGEST="))
-          | ltrimstr("FNKC_IMAGE_DIGEST=")][0] // "") as $image
-      | $image != "" and (($c.Config.Labels // {})[$label] == "\($image)|\($repo)|\($workflow)")' <<<"$json")"
-  [[ "$marked" == true ]] ||
-    fail 'project has no current verified-image mark; stop and reopen it to verify provenance'
-fi
+# With requireProvenance, the image the container was created from (FNKC_IMAGE_DIGEST in its environment) and this
+# host's policy must be the ones its fnkcsh.provenance mark records (agent.ts createArgs sets both).
+provenance_container_marked "$json"
+[[ "$PROVENANCE_OK" == true ]] || fail 'project has no current verified-image mark; stop and reopen it to verify provenance'
 
 id="$(jq -r '.[0].Id | strings' <<<"$json")"
 is_match '[0-9a-f]{64}' "$id" 64 || die "cannot inspect container: unexpected ID from docker"
