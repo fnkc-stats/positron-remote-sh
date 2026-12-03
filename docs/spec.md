@@ -306,9 +306,9 @@ clear error.
 | Command | What | Source | Task |
 | --- | --- | --- | --- |
 | `check-config [file]` | prints the settings in force with defaults (JSON, pretty); warns about unknown keys | `cli.ts` | R4 |
-| `resolve-image <image>` | prints the verified local image ID of an allowed image (provenance if required, moved-tag check) | `host-image.ts` | R14 (done) |
+| `resolve-image <image>` | prints the verified local image ID of an allowed image (provenance if required, moved-tag check). Prompts for sudo if a non-root caller cannot read the upload record | `host-image.ts` | R14 (done) |
 | `record-image <image>` | records the image ID of an image loaded before upload records, under lock `image-store`, only when a project container runs exactly that image; written as the account (`setpriv`), never as root | `image-store.ts` `recordExistingImage` | R14 (done) |
-| `add-user <name> <key file \| "key">` | writes `<keysDir>/<name>.pub` and the `authorized_keys` line, atomically (temp file, owner `fnkcsh`, mode 600), under lock `host`; replaces an existing line of that user | `admin.ts` `addUser` | R18 |
+| `add-user <name> <key file \| "key">` | writes `<keysDir>/<name>.pub` and the `authorized_keys` line, atomically (temp file, owner `fnkcsh`, mode 600), under lock `host`; replaces an existing line of that user and prints a notice to stderr when replacing the public key | `admin.ts` `addUser` | R18 |
 | `remove-user <name> [--lose-work]` | unpushed-work check of every project (refuses and exits 1 if any), then removes the key under lock `host`, then stops the user's running projects; volumes kept; `--lose-work` skips the check | `cli.ts`, `offboard.ts` | R18 (revoke), R19 (check) |
 | `list-users` | users with a marked line in `authorized_keys` | `admin.ts` `listUsers` | R18 |
 | `status [--sizes] [--json]` | every user's projects, host memory against limits, installed releases, restore volumes | `admin-status.ts` | R21 (done) |
