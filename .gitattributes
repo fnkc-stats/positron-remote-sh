@@ -1,0 +1,2 @@
+# The upload stream fixture is a byte-for-byte contract between the client and the host tests: no EOL conversion.
+test/fixtures/upload/** -text
