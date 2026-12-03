@@ -254,7 +254,7 @@ Kept unchanged, because they live inside a container or an image: container user
 | `limits.memory` | `4g` | `^[0-9]+[bkmgBKMG]?$`, > 0 | kept |
 | `limits.cpus` | `2` | number or string `^[0-9]+(\.[0-9]+)?$`, > 0 | kept |
 | `limits.pids` | `512` | positive integer | kept |
-| `idleMinutes` | `0` (never) | integer ≥ 0 | kept |
+| `idleMinutes` | `0` (idle stop disabled) | integer ≥ 0 | R129 sets `120` in the pilot install template |
 | `skipExtensions` | `["ms-toolsai.","ms-python.debugpy","meta.pyrefly","charliermarsh.ruff","github.vscode-pull-request-github"]` | list of `^[A-Za-z0-9._-]+$` | kept |
 | `idleCheckSeconds` | unset (60) | integer ≥ 0; 0 = unset; tests only | kept |
 | `pullImages` | `false` | boolean | kept |

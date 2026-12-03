@@ -82,6 +82,7 @@ bump() { printf '%s\n' "$1" >"$BUNDLE/server/VERSION"; }
   assert_called chown root:root -- "$E/keys"
   assert_called chown root:root -- "$E"
   cmp -- "$BUNDLE/server/agent.example.json" "$E/agent.json"
+  [ "$(jq -e .idleMinutes "$E/agent.json")" = 120 ]
   [ "$(stat -c %a "$E/agent.json")" = 644 ]
   [[ "$stderr" == *"trusted-root.jsonl is missing"* ]]
   refute_called useradd
