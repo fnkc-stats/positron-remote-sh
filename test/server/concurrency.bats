@@ -11,6 +11,8 @@
 #   killed gateway       a request killed with SIGKILL (its whole process group, as a dropped session may be) while
 #                        it holds the project and host locks leaves them free; a helper container it left behind is
 #                        removed by the next request of that project before its own helper runs
+#   image uploads        concurrent installs of one image load it once; a load waits for a pull in progress;
+#                        the next upload cleans up after an interrupted one
 #
 # The fake docker keeps its objects in $FAKE_DIR/obj/<kind>/<name> (one JSON object each) and can hold one call of a
 # verb: with $FAKE_DIR/pause.<verb> present, the first such call takes it, writes its process group to
@@ -26,9 +28,10 @@ setup() {
   setup_gateway getent
   cp -R -- "$REPO_ROOT/container" "$BATS_TEST_TMPDIR/container"
   LOCKS="$BATS_TEST_TMPDIR/locks"
+  STAGING="$BATS_TEST_TMPDIR/staging"
   REPO=ghcr.io/fnkc-stats/r-env
-  set_config --arg d "$LOCKS" --arg s "$BATS_TEST_TMPDIR/staging" --arg r "$REPO" \
-    '.lockDir = $d | .imageStagingDir = $s | .requireProvenance = false | .allowedImages = [$r]'
+  set_config --arg d "$LOCKS" --arg s "$STAGING" --arg r "$REPO" \
+    '.lockDir = $d | .imageStagingDir = $s | .requireProvenance = false | .allowedImages = [$r] | .imageReserve = "1k"'
   NAME=fnkcsh-alice-proj
   IMAGE="$REPO@sha256:$(printf 'd%.0s' {1..64})"
   ID="sha256:$(printf 'a%.0s' {1..64})"
@@ -45,7 +48,7 @@ setup() {
 
 teardown() {
   local p
-  touch -- "$FAKE_DIR"/go.{create,cp,start,run,volume-rm}
+  touch -- "$FAKE_DIR"/go.{create,cp,start,run,volume-rm,load,pull}
   for p in "${JOBS[@]}"; do
     kill -9 -- "$p" 2>/dev/null || true
     wait -- "$p" 2>/dev/null || true
@@ -141,7 +144,26 @@ create() { # create (container or helper) from docker's argv; sets cname, cid
 }
 case "$1 ${2-}" in
   'info --format') echo 'x86_64 8 33554432000' ;;
-  'image inspect') f="$o/image/${4//\//_}"; [[ -f "$f" ]] && jq -cs . "$f" || { echo "Error: No such image: $4" >&2; exit 1; } ;;
+  'image inspect') shift 3; inspect image "${@//\//_}" ;;
+  'image ls') for f in "$o/image"/sha256:*; do [[ ! -f "$f" ]] || printf '%s\n' "${f##*/}"; done ;;
+  'pull -q')
+    gate pull
+    pin="${4//\//_}"
+    put image "$pin" "$(<"$FAKE_DIR/pull-image")"
+    put image "$(jq -r .Id "$FAKE_DIR/pull-image")" "$(<"$FAKE_DIR/pull-image")"
+    ;;
+  'load -q')
+    cat >"$FAKE_DIR/load.tar" || exit 1
+    gate load
+    manifest="$(tar -xOf "$FAKE_DIR/load.tar" manifest.json)" || exit 1
+    tag="$(jq -er '.[0].RepoTags[0]' <<<"$manifest")" || exit 1
+    config="$(jq -er '.[0].Config' <<<"$manifest")" || exit 1
+    image_id="sha256:${config##*/}"
+    obj="$(jq -cn --arg id "$image_id" --arg t "$tag" \
+      '{Id: $id, RepoTags: [$t], RepoDigests: [], Architecture: "amd64", Size: 100}')"
+    put image "${tag//\//_}" "$obj"
+    put image "$image_id" "$obj"
+    ;;
   'container inspect' | 'volume inspect' | 'network inspect') inspect "$1" "${@:4}" ;;
   'volume create' | 'network create')
     kind="$1" n="${*: -1}"
@@ -206,7 +228,8 @@ in_bg() {
   {
     local rc=0
     "$@" >"$BATS_TEST_TMPDIR/$tag.out" 2>"$BATS_TEST_TMPDIR/$tag.err" || rc=$?
-    printf '%s\n' "$rc" >"$BATS_TEST_TMPDIR/$tag.status"
+    printf '%s\n' "$rc" >"$BATS_TEST_TMPDIR/$tag.status.new"
+    mv -- "$BATS_TEST_TMPDIR/$tag.status.new" "$BATS_TEST_TMPDIR/$tag.status"
   } 3>&- &
   JOBS+=("$!")
 }
@@ -246,10 +269,11 @@ admin_setup() {
   [[ -f "$GW_KEYS/alice.pub" ]]
 }
 
+# wait_for <file> [text]: wait until the file exists and, if given, contains the text.
 wait_for() {
   local i
   for ((i = 0; i < 400; i++)); do
-    [[ -e "$1" ]] && return 0
+    [[ -e "$1" ]] && { [[ $# == 1 ]] || grep -qF -- "$2" "$1"; } && return 0
     sleep 0.05
   done
   printf 'timed out waiting for %s\ncalls:\n' "$1" >&2
@@ -262,6 +286,7 @@ hold() { : >"$FAKE_DIR/pause.$1"; }
 go() { : >"$FAKE_DIR/go.$1"; }
 
 lock_free() { flock -n "$LOCKS/$1.kernel" true; }
+wait_for_lock() { flock -w 5 "$LOCKS/$1.kernel" true; }
 
 # still_waiting <n>: for a second, no docker call is made beyond the first <n>.
 still_waiting() {
@@ -279,6 +304,34 @@ calls_now() { grep -cE '^docker ' "$FAKE_DIR/calls.log" || true; }
 
 # in_session_start: a start in a session of its own (a background job's stdin would be /dev/null).
 in_session_start() { in_session 'agent start' <<<"$(req)"; }
+
+# upload_fixture: a second pin with the client's real upload stream, distinct from the start's image.
+upload_fixture() {
+  local fixture="$BATS_TEST_DIRNAME/../fixtures/upload" index_sum config_sum
+  index_sum="$(sha256sum -- "$fixture/index.json")"
+  config_sum="$(sha256sum -- "$fixture/config.json")"
+  UPLOAD_PIN="$REPO@sha256:${index_sum%% *}"
+  UPLOAD_RECORD="$STAGING/loaded/${index_sum%% *}"
+  UPLOAD_ID="sha256:${config_sum%% *}"
+  UPLOAD_STREAM="$fixture/upload.stream"
+}
+
+in_session_upload() { in_session "agent install-image $UPLOAD_PIN" < <(cat -- "$UPLOAD_STREAM"); }
+
+# Mark the blocking image-store flock call while preserving the kernel lock and its real timeout.
+watch_image_store_wait() {
+  local wrapper="${GW_PATH%%:*}/flock"
+  {
+    printf '#!/usr/bin/env bash\nwait_file=%q\n' "$BATS_TEST_TMPDIR/waiting-image-store"
+    cat <<'EOF'
+if [[ "$1" == -E && "$(readlink -- "/proc/$$/fd/${*: -1}")" == */image-store.kernel ]]; then
+  : >"$wait_file"
+fi
+exec /usr/bin/flock "$@"
+EOF
+  } >"$wrapper"
+  chmod +x -- "$wrapper"
+}
 
 # wait_for_call <regex>: until a docker call matching it is in the log.
 wait_for_call() {
@@ -494,8 +547,8 @@ session_pids() {
   refute lock_free host
   kill_held start
   finished killed
-  lock_free project-alice-proj
-  lock_free host
+  wait_for_lock project-alice-proj
+  wait_for_lock host
   run --separate-stderr gateway 'agent start' <<<"$(req)"
   assert_status 0
   # The container the killed start created is the one started now: same setup, nothing created twice.
@@ -517,7 +570,7 @@ session_pids() {
   refute lock_free project-alice-proj
   kill_held run
   finished killed
-  lock_free project-alice-proj
+  wait_for_lock project-alice-proj
   # The killed docker CLI left its helper container behind.
   [[ -f "$FAKE_DIR/obj/container/$helper" ]]
   : >"$FAKE_DIR/calls.log"
@@ -526,4 +579,77 @@ session_pids() {
   assert_called docker rm -f -- "$helper"
   (($(line_of "rm -f -- $helper") < $(line_of 'run ')))
   [[ -z "$(helpers)" ]]
+}
+
+# --- image uploads --------------------------------------------------------------------------------------------
+
+@test "concurrency: two uploads of the same image wait and load it once" {
+  upload_fixture
+  hold load
+  in_bg first in_session_upload
+  wait_for "$FAKE_DIR/paused.load"
+  refute lock_free image-upload
+
+  in_bg second in_session_upload
+  wait_for "$BATS_TEST_TMPDIR/second.err" 'Waiting for another image upload to this host to finish'
+  [[ ! -e "$BATS_TEST_TMPDIR/second.status" ]]
+  go load
+
+  finished first
+  assert_status 0
+  [[ "$(reply_field .result.installed)" == true ]]
+  finished second
+  assert_status 0
+  [[ "$(reply_field .result.installed)" == true ]]
+  [[ "$(count load)" == 1 && "$(<"$UPLOAD_RECORD")" == "$UPLOAD_ID" ]]
+  refute compgen -G "$STAGING/upload-*"
+}
+
+@test "concurrency: an upload waits for a start pulling another image under the image-store lock" {
+  upload_fixture
+  set_config '.pullImages = true'
+  mv -- "$FAKE_DIR/obj/image/${IMAGE//\//_}" "$FAKE_DIR/pull-image"
+  rm -- "$FAKE_DIR/obj/image/$ID"
+  watch_image_store_wait
+  hold pull
+  in_bg opening in_session_start
+  wait_for "$FAKE_DIR/paused.pull"
+  refute lock_free image-store
+
+  in_bg uploading in_session_upload
+  wait_for "$BATS_TEST_TMPDIR/waiting-image-store"
+  refute lock_free image-upload
+  [[ "$(count load)" == 0 ]]
+  go pull
+
+  finished opening
+  assert_status 0
+  [[ "$(reply_field .result.created)" == true ]]
+  finished uploading
+  assert_status 0
+  [[ "$(reply_field .result.installed)" == true ]]
+  [[ "$(count pull)" == 1 && "$(count load)" == 1 && "$(<"$UPLOAD_RECORD")" == "$UPLOAD_ID" ]]
+  wait_for_lock image-store
+}
+
+@test "concurrency: killing an upload releases both image locks and the next upload removes its staging directory" {
+  upload_fixture
+  hold load
+  in_bg killed in_session_upload
+  wait_for "$FAKE_DIR/paused.load"
+  refute lock_free image-upload
+  refute lock_free image-store
+  kill_held load
+  finished killed
+  assert_status 137
+  wait_for_lock image-upload
+  wait_for_lock image-store
+  compgen -G "$STAGING/upload-*"
+  [[ ! -e "$UPLOAD_RECORD" ]]
+
+  run --separate-stderr in_session_upload
+  assert_status 0
+  [[ "$(reply_field .result.installed)" == true ]]
+  [[ "$(count load)" == 2 && "$(<"$UPLOAD_RECORD")" == "$UPLOAD_ID" ]]
+  refute compgen -G "$STAGING/upload-*"
 }
