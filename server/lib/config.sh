@@ -33,9 +33,10 @@
 # Validation is one fixed jq program (no input ever becomes part of it). Its regexes are anchored with \A and \z,
 # because jq's ^ and $ also match at a newline. Beyond agent-config.ts (docs/spec.md lists these as changed): JSON
 # null is a wrong type like any other, "limits" must be an object, whole numbers stay below 2^53, path settings
-# must be absolute, free-text settings may not be empty or start with "-", strings have length caps, sizes are at most 1048576g (limits.memory at least 6m, Docker's minimum), idleMinutes at
-# most 525600, and no value
-# may contain a control character, so every value is safe on one line and as a command argument. The "docker" key of positron-remote is no longer a setting.
+# must be absolute, free-text settings may not be empty or start with "-", and strings have length caps. Sizes are
+# at most 1048576g (limits.memory at least 6m, Docker's minimum). The caps are 525600 for idleMinutes, 86400 for
+# idleCheckSeconds, and 10000 for maxProjectsPerUser. No value may contain a control character, so every value
+# is safe on one line and as a command argument. The "docker" key of positron-remote is no longer a setting.
 
 # shellcheck shell=bash
 [[ -n "${FNKC_CONFIG_LOADED:-}" ]] && return 0
@@ -114,14 +115,20 @@ def settings($home):
       if type == "array" and all(.[]; type == "string" and length <= 128 and test("\\A[A-Za-z0-9._-]+\\z")) then .
       else fail("skipExtensions"; "be a list of extension ids or prefixes") end;
       ["ms-toolsai.", "ms-python.debugpy", "meta.pyrefly", "charliermarsh.ruff", "github.vscode-pull-request-github"]),
-    idleCheckSeconds: (opt("idleCheckSeconds"; uint("idleCheckSeconds"); 0) | if . == 0 then null else . end),
+    idleCheckSeconds: (opt("idleCheckSeconds";
+      uint("idleCheckSeconds")
+      | if . <= 86400 then . else fail("idleCheckSeconds"; "be a whole number, 0 to 86400 (one day)") end;
+      0) | if . == 0 then null else . end),
     pullImages: opt("pullImages"; bool("pullImages"); false),
     imageStagingDir: opt("imageStagingDir"; path("imageStagingDir"); $home + "/.cache/fnkc-ctl/images"),
     lockDir: opt("lockDir"; path("lockDir"); $home + "/.cache/fnkc-ctl/locks"),
     imageReserve: opt("imageReserve"; size("imageReserve"); "2g"),
     maxUnpackedImage: opt("maxUnpackedImage"; size("maxUnpackedImage"); "64g"),
     maxImageStorage: opt("maxImageStorage"; size("maxImageStorage"); "128g"),
-    maxProjectsPerUser: opt("maxProjectsPerUser"; uint("maxProjectsPerUser"); 2),
+    maxProjectsPerUser: opt("maxProjectsPerUser";
+      uint("maxProjectsPerUser")
+      | if . <= 10000 then . else fail("maxProjectsPerUser"; "be a whole number, 0 to 10000") end;
+      2),
     maxMemoryPerUser: opt("maxMemoryPerUser"; size("maxMemoryPerUser"); "16g"),
     reserveMemory: opt("reserveMemory"; size("reserveMemory"); "2g"),
     extraHosts: opt("extraHosts";

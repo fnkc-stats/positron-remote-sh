@@ -259,12 +259,12 @@ Kept unchanged, because they live inside a container or an image: container user
 | `limits.pids` | `512` | positive integer | kept |
 | `idleMinutes` | `0` (idle stop disabled) | integer 0 to 525600 | changed (R118): cap. R129 sets `120` in the pilot install template |
 | `skipExtensions` | `["ms-toolsai.","ms-python.debugpy","meta.pyrefly","charliermarsh.ruff","github.vscode-pull-request-github"]` | list of `^[A-Za-z0-9._-]+$` | kept |
-| `idleCheckSeconds` | unset (60) | integer ≥ 0; 0 = unset; tests only | kept |
+| `idleCheckSeconds` | unset (60) | integer 0 to 86400; 0 = unset; tests only | changed (R143): cap |
 | `pullImages` | `false` | boolean | kept |
 | `imageStagingDir` | `~/.cache/fnkc-ctl/images` of the account | absolute path | changed: no per-`docker` namespace; absolute path |
 | `docker` | — | — | dropped: a command prefix for local Docker (WSL); the server runs `docker` |
 | `lockDir` | `~/.cache/fnkc-ctl/locks` | absolute path | changed: no namespace; absolute path |
-| `maxProjectsPerUser` | `2` | integer ≥ 0; 0 admits no starts | kept |
+| `maxProjectsPerUser` | `2` | integer 0 to 10000; 0 admits no starts | changed (R143): cap |
 | `imageReserve` | `2g` | memory size | kept |
 | `maxUnpackedImage` | `64g` | memory size | kept |
 | `maxImageStorage` | `128g` | memory size | kept |
