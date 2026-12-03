@@ -45,6 +45,9 @@ source "${FNKC_LIB:?FNKC_LIB is not set}/core.sh"
 
 readonly CONFIG_DEFAULT_FILE=/etc/fnkc-ctl-sh/agent.json
 readonly FNKC_ACCOUNT_RE='[a-z_][a-z0-9_-]{0,31}'
+# idle-watch counts this many checks after the last window or keep request.
+# shellcheck disable=SC2034 # container.sh and keep.sh use this value
+readonly CONTAINER_BUSY_STOP_MINUTES=$((3 * 24 * 60))
 
 # The settings agent.json may have, in agent-config.ts order (CONFIG_KEYS without "docker"), and those of "limits".
 readonly -a CONFIG_KEYS=(allowedImages keysDir limits idleMinutes skipExtensions idleCheckSeconds pullImages
