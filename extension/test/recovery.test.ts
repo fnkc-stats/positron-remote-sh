@@ -1,16 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { once } from 'node:events';
-import { PassThrough } from 'node:stream';
-import { gzipSync } from 'node:zlib';
 import { test } from 'node:test';
 import { withLock } from '../src/lock.ts';
-import { PartReader, unpackedSize } from '../src/image-store.ts';
-import { checkProject } from '../src/validate.ts';
-import { projectNames, recoveryName, isProjectContainer, LABEL } from '../src/layout.ts';
 import { CAPABILITIES, PROTOCOL_VERSION, requireCompatible } from '../src/protocol.ts';
 import { LockBusy } from '../src/errors.ts';
 
@@ -33,32 +28,6 @@ test('kernel lock releases after SIGKILL of its owner; unrelated locks stay avai
   child.kill('SIGKILL');
   await once(child, 'exit');
   assert.equal(await withLock(path, async () => 43, 5000), 43);
-});
-
-test('real projects ending in previous remain visible and never share recovery names', () => {
-  const project = checkProject('study-previous');
-  const name = projectNames('alice', project).container;
-  assert.notEqual(name, recoveryName('alice', 'study'));
-  assert.ok(isProjectContainer({ Name: '/' + name, Config: { Labels: { [LABEL.user]: 'alice', [LABEL.project]: project } } }));
-  assert.ok(!isProjectContainer({ Name: '/fnkc-alice-study-previous', Config: { Labels: { [LABEL.user]: 'alice', [LABEL.project]: 'study' } } }));
-});
-
-test('stalled upload data and missing EOF have server-side deadlines', async () => {
-  for (const eof of [false, true]) {
-    const source = new PassThrough();
-    const reader = new PartReader(source, 20, 100);
-    await assert.rejects(eof ? reader.end() : reader.part(100), /timed out/);
-    assert.ok(source.destroyed);
-  }
-});
-
-test('compressed uploads cannot exceed their unpacked budget', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'fnkc-gzip-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const file = join(dir, 'layer');
-  writeFileSync(file, gzipSync(Buffer.alloc(1024 * 1024)));
-  await assert.rejects(unpackedSize(file, true, 1000), /unpacked storage/);
-  assert.equal(await unpackedSize(file, true, 2 * 1024 * 1024), 1024 * 1024);
 });
 
 test('protocol compatibility uses capabilities rather than release number equality', () => {

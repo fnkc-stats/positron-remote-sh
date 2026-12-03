@@ -166,6 +166,24 @@ ID_X="sha256:$(printf 'e%.0s' {1..64})"
   refute compgen -G "$STAGING/upload-*"
 }
 
+@test "install-image: the client's own stream (uploadStream, test/fixtures/upload) installs" {
+  # extension/test/upload-stream.test.ts checks that uploadStream writes exactly this file.
+  local f="$BATS_TEST_DIRNAME/../fixtures/upload" layer_tar
+  CONFIG="$(sha "$f/config.json")" LAYER="$(sha "$f/layer.tgz")"
+  layer_tar="$BATS_TEST_TMPDIR/fixture-layer.tar"
+  gzip -dc -- "$f/layer.tgz" >"$layer_tar"
+  DIFF="$(sha "$layer_tar")"
+  pin "$(sha "$f/index.json")"
+  loads_as "$CONFIG"
+  upload "$f/upload.stream"
+  assert_status 0
+  [[ "$(reply_field .result)" == '{"installed":true}' ]]
+  [[ "$(<"$RECORD")" == "$CONFIG" ]]
+  [[ "$(tar -xOf "$FAKE_DIR/load.tar" manifest.json)" == "[{\"Config\":\"blobs/sha256/${CONFIG#sha256:}\",\"RepoTags\":[\"$TAG\"],\"Layers\":[\"blobs/sha256/${LAYER#sha256:}\"]}]" ]]
+  cmp -- <(tar -xOf "$FAKE_DIR/load.tar" "blobs/sha256/${LAYER#sha256:}") "$f/layer.tgz"
+  refute compgen -G "$STAGING/upload-*"
+}
+
 @test "install-image: from an index, the host's architecture is chosen" {
   write_index arm64 amd64
   stream "$W/index.json" "$W/manifest.json" "$W/config.json" "$W/layer.tgz" >"$W/s"
