@@ -335,6 +335,20 @@ fi
 new="$(stage "$BUNDLE")" || die "could not stage the release in $PREFIX/releases (disk full?); nothing changed"
 old="$(release_of current)"
 
+# A candidate that fails before the switch is removed, so it does not wait in releases/ for the next successful run;
+# not when a link names it (the same bundle again, or the previous release installed again). $new is the directory
+# stage() made under the root-owned releases/ (its name checked by ID_RE); a link there is never followed.
+CANDIDATE="$new"
+drop_candidate() {
+  local status=$?
+  ((status != 0)) && [[ -n "$CANDIDATE" ]] || return 0
+  [[ "$CANDIDATE" != "$(release_of current)" && "$CANDIDATE" != "$(release_of previous-release)" ]] || return 0
+  if [[ -d "$CANDIDATE" && ! -L "$CANDIDATE" ]]; then
+    rm -rf -- "$CANDIDATE" && warn "removed the release ${CANDIDATE##*/}, which failed before the switch"
+  fi
+}
+trap drop_candidate EXIT
+
 if ! getent passwd -- "$ACCOUNT" >/dev/null; then
   say "Creating the account '$ACCOUNT' (no password; only keys added with sudo $PROGRAM admin add-user)"
   useradd --system --create-home --shell /bin/sh -- "$ACCOUNT"
@@ -369,9 +383,10 @@ as_account docker info >/dev/null 2>&1 ||
   die "$ACCOUNT cannot use Docker (check the docker socket's group); nothing switched"
 # Read as the gateway reads it: a mistake here would otherwise first show in every user's next request
 as_account "$new/server/fnkc-ctl" admin check-config --account "$ACCOUNT" "$ETC/agent.json" >/dev/null ||
-  die "fnkc-ctl $(version_of "$new") refuses $ETC/agent.json; nothing switched. Fix it, check it with: sudo -u $ACCOUNT $new/server/fnkc-ctl admin check-config --account $ACCOUNT $ETC/agent.json, and run the installer again"
+  die "fnkc-ctl $(version_of "$new") refuses $ETC/agent.json; nothing switched. Fix what it reports above and run the installer again (it checks the file with the new release before switching)"
 
-# A failure after the switch leaves the new release active: say how to go back
+# A failure after the switch leaves the new release active: say how to go back (the candidate is no longer dropped)
+CANDIDATE=''
 SWITCHED_FROM=''
 after_switch() {
   local status=$?

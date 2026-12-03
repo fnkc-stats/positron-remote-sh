@@ -172,6 +172,9 @@ config_load() {
     [[ -f "$file" && -r "$file" ]] || _config_fail "cannot read $file" || return 1
   fi
   if [[ -n "$file" ]]; then
+    local size
+    size="$(wc -c <"$file")" && [[ "$size" =~ ^[[:space:]]*([0-9]+)$ ]] || _config_fail "cannot read $file" || return 1
+    ((BASH_REMATCH[1] <= 65536)) || _config_fail "agent config: $file is larger than 64 KiB" || return 1
     out="$(jq -c --slurp --arg home "$home" --arg file "$file" "$_CONFIG_JQ" <"$file" 2>/dev/null)" ||
       _config_fail "$file: not valid JSON" || return 1
   else
