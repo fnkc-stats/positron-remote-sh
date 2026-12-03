@@ -4,13 +4,6 @@
 # 3 days of idle checks (4320 × idleCheckSeconds, default 60 s). A project that does not run is an error.
 # Capability long-running-v1 is declared by busy.sh.
 source "$FNKC_LIB/request.sh"
-source "$FNKC_LIB/config.sh"
-config_file=''
-[[ ! -e "$FNKC_AGENT_CONFIG" ]] || config_file="$FNKC_AGENT_CONFIG"
-config_require "$config_file"
-# agent.json lockDir; read by lock.sh when it is sourced below (until R45 sets it for every request).
-# shellcheck disable=SC2034
-FNKC_LOCK_DIR="$CFG_LOCK_DIR"
 source "$FNKC_LIB/docker.sh"
 source "$FNKC_LIB/lock.sh"
 

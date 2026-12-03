@@ -8,10 +8,6 @@
 # under it, since the upload just finished may have been this one. The stream is read without the host lock, so
 # other projects keep starting meanwhile; only docker load takes the image-store lock (image-store.sh).
 source "$FNKC_LIB/request.sh"
-source "$FNKC_LIB/config.sh"
-config_file=''
-[[ ! -e "$FNKC_AGENT_CONFIG" ]] || config_file="$FNKC_AGENT_CONFIG"
-config_require "$config_file"
 source "$FNKC_LIB/images.sh"
 source "$FNKC_LIB/image-store.sh"
 

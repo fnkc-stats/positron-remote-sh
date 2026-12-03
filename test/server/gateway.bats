@@ -194,6 +194,12 @@ ISO='^"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z"$'
   run --separate-stderr gateway 'agent list'
   assert_status 0
   [[ "$(reply_field .result)" == '["true","/etc/fnkc-ctl-sh/trusted-root.jsonl"]' ]]
+  # FNKC_LOCK_DIR is lockDir (default under the account's home) and readonly: a request file cannot move its locks.
+  jq -n --arg k "$GW_KEYS" --arg l "$BATS_TEST_TMPDIR/locks" '{keysDir: $k, lockDir: $l}' >"$GW_CONFIG"
+  stub_request list '(FNKC_LOCK_DIR=/tmp/x) 2>/dev/null && exit 9; jq -cn --arg l "$FNKC_LOCK_DIR" "[\$l]"'
+  run --separate-stderr gateway 'agent list'
+  assert_status 0
+  [[ "$(reply_field .result)" == "$(jq -cn --arg l "$BATS_TEST_TMPDIR/locks" '[$l]')" ]]
 }
 
 @test "environment: nothing from the caller reaches serve or its requests" {
@@ -276,7 +282,8 @@ ISO='^"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z"$'
   : >"$locks/project-alice-p.kernel"
   exec {fd}<"$locks/project-alice-p.kernel"
   flock -n "$fd"
-  stub_request keep 'source "$FNKC_LIB/lock.sh"; FNKC_LOCK_DIR="$CFG_LOCK_DIR"
+  # No FNKC_LOCK_DIR in the request file: request.sh sets it from lockDir.
+  stub_request keep 'source "$FNKC_LIB/lock.sh"
     lock_acquire "$(project_lock "$FNKC_USER" "$1")" 0.2; echo "{}"'
   run --separate-stderr gateway 'agent keep p'
   exec {fd}<&-

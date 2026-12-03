@@ -9,10 +9,6 @@
 # that the user did not see. Deletion is without force: Docker refuses a running container and a volume any container
 # still uses. The container and network are removed by their inspected IDs, volumes by name (a volume's ID).
 source "$FNKC_LIB/request.sh"
-source "$FNKC_LIB/config.sh"
-config_file=''
-[[ ! -e "$FNKC_AGENT_CONFIG" ]] || config_file="$FNKC_AGENT_CONFIG"
-config_require "$config_file"
 source "$FNKC_LIB/removal.sh"
 
 project="$1"

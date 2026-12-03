@@ -13,13 +13,6 @@
 # user's (labels and name, own_object) is refused before any docker stop.
 # fnkc-capabilities: qualified-stop-v1
 source "$FNKC_LIB/request.sh"
-source "$FNKC_LIB/config.sh"
-config_file=''
-[[ ! -e "$FNKC_AGENT_CONFIG" ]] || config_file="$FNKC_AGENT_CONFIG"
-config_require "$config_file"
-# agent.json lockDir; read by lock.sh when it is sourced below (until R45 sets it for every request).
-# shellcheck disable=SC2034
-FNKC_LOCK_DIR="$CFG_LOCK_DIR"
 source "$FNKC_LIB/docker.sh"
 source "$FNKC_LIB/lock.sh"
 source "$FNKC_LIB/stop.sh"

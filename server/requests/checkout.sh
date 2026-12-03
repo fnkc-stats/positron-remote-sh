@@ -19,14 +19,6 @@
 # wait. A container under the project's names that is not the user's is refused (an error).
 # fnkc-capabilities: checkout-query-v1
 source "$FNKC_LIB/request.sh"
-# shellcheck source=server/lib/config.sh
-source "$FNKC_LIB/config.sh"
-config_file=''
-[[ ! -e "$FNKC_AGENT_CONFIG" ]] || config_file="$FNKC_AGENT_CONFIG"
-config_require "$config_file"
-# agent.json lockDir; read by lock.sh when it is sourced below.
-# shellcheck disable=SC2034
-FNKC_LOCK_DIR="$CFG_LOCK_DIR"
 # shellcheck source=server/lib/lock.sh
 source "$FNKC_LIB/lock.sh"
 # shellcheck source=server/lib/checkout.sh

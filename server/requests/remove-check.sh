@@ -11,10 +11,6 @@
 # not the user's is refused. `remove <project> <fingerprint>` deletes only what this answer described.
 # fnkc-capabilities: content-removal-v1
 source "$FNKC_LIB/request.sh"
-source "$FNKC_LIB/config.sh"
-config_file=''
-[[ ! -e "$FNKC_AGENT_CONFIG" ]] || config_file="$FNKC_AGENT_CONFIG"
-config_require "$config_file"
 source "$FNKC_LIB/removal.sh"
 
 project="$1"
