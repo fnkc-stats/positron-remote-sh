@@ -3,7 +3,7 @@
 # object per project container, optional fields left out:
 #
 #   {"memory": "1.4GiB / 8GiB", "project": "...", "repository": "...", "container": "fnkcsh-<user>-<project>",
-#    "running": true, "state": "running", "image": "<pinned image>", "sshPort": n,
+#    "running": true, "state": "running", "image": "<pinned image>", "sshPort": 22,
 #    "busy": false, "noWindowSince": "<ISO>", "stopsAt": "<ISO>", "notice": true}
 #
 # Only containers that pass the ownership check (find_owned: labels and name) and are named as a project container
@@ -11,6 +11,7 @@
 #
 # memory: `docker stats` of the listed running containers, at most 15 s; a failure only leaves the field out (a
 # warning). image: the pin the container was created from (FNKC_IMAGE_DIGEST), else its Config.Image.
+# sshPort: 22 for running containers, matching start and the sshd stream used by connect.
 # Idle fields: only where the idle watch runs (idleMinutes > 0), from /run/fnkc-idle of each running container
 # (container/idle-watch.sh), at most 10 s each; a failed read leaves them out.
 #
@@ -88,7 +89,6 @@ jq -c --argjson idle "$idle" --arg stats "$stats" --argjson now "$now_ms" \
         container: $n, running: (.State.Running == true), state: ((.State.Status | strings) // ""),
         image: (((.Config.Env // []) | map(strings | select(startswith("FNKC_IMAGE_DIGEST="))) | first
             | ltrimstr("FNKC_IMAGE_DIGEST=")) // (.Config.Image | strings) // ""),
-        sshPort: (((.NetworkSettings.Ports // {})["22/tcp"] // [] | .[0].HostPort // null | strings
-            | select(test("\\A[0-9]{1,5}\\z")) | tonumber) // null)}
+        sshPort: (if .State.Running == true then 22 else null end)}
       + (if $idle | has($n) then idle_state($idle[$n]) else {} end)
     | with_entries(select(.value != null)))' <<<"$projects"
