@@ -38,7 +38,7 @@ _serve_answer_error() {
 }
 
 _serve_exit() {
-  local status=$?
+  local status="$ON_EXIT_STATUS"
   # serve itself failed (set -e): still answer and journal, as positron-remote's catch-all does.
   if [[ "$_SERVE_REPLY" == json ]]; then
     _SERVE_REPLY=sent
@@ -138,7 +138,7 @@ serve_main() {
 
   FNKC_VERSION="$(_serve_version)"
   _SERVE_DIR="$(mktemp -d)"
-  trap _serve_exit EXIT
+  on_exit _serve_exit
   # A dropped connection (HUP) or a kill still journals the request and removes the temporary directory.
   trap 'exit 129' HUP
   trap 'exit 130' INT

@@ -41,6 +41,13 @@ source "$FNKC_LIB/core.sh" # strict mode: set -euo pipefail, inherit_errexit
   is anchored for you (`^(pattern)$`) and matched with `LC_ALL=C`. Whatever the pattern, a value is refused if it is
   empty, starts with `-`, contains a control character or is longer than `max` bytes (default 256).
   `require_match` dies with `invalid <what>` and never echoes the value.
+- `on_exit <function>`: run a cleanup when the process exits (exit, `die`, a HUP/TERM trap that calls `exit`).
+  core.sh owns the one EXIT trap; scripts and libraries register handlers with `on_exit` and never write
+  `trap … EXIT` themselves (a second one would silently replace the first). Handlers run once each, last registered
+  first, each in its own subshell under strict mode: one that fails or dies does not skip the others, and the
+  process keeps its exit status (handlers read it in `ON_EXIT_STATUS`, not `$?`). A subshell starts with no handlers;
+  its own `on_exit` calls run at its exit, never the parent's. Standalone host scripts that do not source core.sh
+  (`install.sh`, `refresh-trust-root.sh`) keep their own traps.
 
 Untrusted input (gateway arguments, file names, Docker output) passes a validator before any use, stays in quoted
 variables and arrays, and goes after `--` (or as an explicit option value) to every command: `docker … -- "$name"`,

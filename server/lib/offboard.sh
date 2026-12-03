@@ -19,7 +19,7 @@
 # All work must be on Gitea before the key goes: a revoked user can no longer push it, and nobody else can. Each
 # inspection is removal_inspect (as remove-check and admin remove-project) in its own subshell: a refusal (running,
 # recovery container, restored archive, a lock that stays busy, docker failing) ends only that subshell and becomes
-# "not checked: <why>", and its EXIT trap (the temporary folder) never replaces the caller's.
+# "not checked: <why>", and its exit handler (the temporary folder, on_exit) runs at that subshell's exit only.
 
 # shellcheck source=server/lib/removal.sh
 source "$FNKC_LIB/removal.sh"

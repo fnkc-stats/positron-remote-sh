@@ -20,7 +20,7 @@ readonly UPLOAD_QUEUE_SECONDS=3600
 
 umask 077
 export LC_ALL=C
-# A dropped connection or a kill still runs the EXIT trap that removes the staging folder.
+# A dropped connection or a kill still runs the exit handler (on_exit) that removes the staging folder.
 trap 'exit 129' HUP
 trap 'exit 143' TERM
 

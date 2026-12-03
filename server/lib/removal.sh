@@ -7,8 +7,8 @@
 #
 #   removal_inspect <user> <project> <sizes 0|1> [<dir>]
 #       the caller holds the project lock. Its temporary files go to a new folder in <dir> (a private folder the
-#       caller removes, for a caller with an EXIT trap of its own); without <dir>, to a temporary folder that an EXIT
-#       trap removes. Sets REMOVAL_JSON (the RemovalCheck of src/protocol.ts, fingerprint
+#       caller removes, for a caller with a cleanup of its own); without <dir>, to a temporary folder that an
+#       on_exit handler removes. Sets REMOVAL_JSON (the RemovalCheck of src/protocol.ts, fingerprint
 #       included; volume sizes only with <sizes> 1), REMOVAL_CONTAINER_ID and REMOVAL_NETWORK_ID (the inspected IDs
 #       of the owned container and network, or empty). Returns 0; any refusal ends the process (see below).
 #   removal_delete              the caller still holds the lock of the inspection: delete what REMOVAL_JSON lists,
@@ -244,7 +244,7 @@ _removal_writable() {
   printf '%s\n' "${sum%% *}"
 }
 
-# _removal_cleanup: the EXIT trap of a process that ran removal_inspect (a refusal ends it early).
+# _removal_cleanup: the exit handler (on_exit) of a process that ran removal_inspect (a refusal ends it early).
 _removal_cleanup() {
   [[ -z "$REMOVAL_DIR" ]] || rm -rf -- "$REMOVAL_DIR"
 }
@@ -298,7 +298,7 @@ removal_inspect() {
   else
     REMOVAL_DIR="$(mktemp -d)"
     dir="$REMOVAL_DIR"
-    trap _removal_cleanup EXIT
+    on_exit _removal_cleanup
   fi
   if [[ -n "$helper" ]]; then
     while IFS= read -r v; do
