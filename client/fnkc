@@ -4,7 +4,7 @@
 # config.json the extension reads: $FNKC_CTL_SH_CONFIG, or ~/.config/fnkc-ctl-sh/config.json (--config <file> wins).
 #
 #   fnkc list [--host <name>]            projects on every configured host (or one)
-#   fnkc stop <project> [--host <name>]  stop by project name on every configured host, or just the named host
+#   fnkc stop <project> [--host <name>]  stop by name, owner/name, or repository URL
 #   fnkc doctor                          check this computer's setup and each host
 #   fnkc --help | --version
 #
@@ -25,6 +25,9 @@ HOST_NAME_RE='^[A-Za-z0-9][A-Za-z0-9_-]*$'
 # with "-", ".", or "_" so that it can never be read as an ssh option
 SSH_TARGET_RE='^(ssh://)?(([A-Za-z0-9][A-Za-z0-9._-]*)@)?([A-Za-z0-9][A-Za-z0-9.-]*)(:([0-9]{1,5}))?/?$'
 PROJECT_RE='^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$'
+REPOSITORY_RE='^((ssh://([A-Za-z0-9._-]+@)?|https://)[A-Za-z0-9.-]+(:[0-9]+)?/|[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:)([A-Za-z0-9_./-]*)$'
+REPOSITORY_WEB_RE='^https?://([A-Za-z0-9.-]+)(:[0-9]+)?/([^/?#]+)/([^/?#]+)([/?#].*)?$'
+REPOSITORY_OWNER_RE='^[A-Za-z0-9_-][A-Za-z0-9._-]*$'
 GET_CONFIG='Get config.json from your administrator and choose FNKC Projects SH: Import Configuration… in Positron'
 
 die() {
@@ -49,7 +52,8 @@ usage() {
 Usage: fnkc [--config <file>] <command>
 
   list [--host <name>]            projects on every configured host, or on one
-  stop <project> [--host <name>]  stop by project name on every configured host
+  stop <project> [--host <name>]   stop by project name on every configured host
+                                  use owner/name or a repository URL to stop only that repository
                                   use --host to select one host
   doctor                          check this computer's setup and each host
 
@@ -284,13 +288,88 @@ cmd_list() {
   return "$failed"
 }
 
+# git_remote_prefix [host]: the server part of the first matching git remote, or the first remote if host is empty.
+# Gitea web links use the same host's configured SSH endpoint, even if its port or original owner differs.
+git_remote_prefix() {
+  local host="$1" remotes remote prefix remote_host
+  remotes="$(jqr -r '
+    (if .gitRemotes == null then [] else .gitRemotes end)
+    | if type == "array" and all(.[]; type == "string" and length > 0 and (explode | all(.[]; . >= 32 and . != 127)))
+      then .[] else error("expected an array of Git remotes") end' <"$CONFIG_PATH")" ||
+    die "config: invalid gitRemotes in $(clean "$CONFIG_PATH")"
+  [ -n "$remotes" ] || return 0
+  host="$(printf '%s' "$host" | LC_ALL=C tr 'A-Z' 'a-z')"
+  while IFS= read -r remote; do
+    # Allow a bare scheme URL as a base, too.
+    case "$remote" in *://*) remote="$remote/" ;; esac
+    [[ "$remote" =~ $REPOSITORY_RE ]] || die "config: invalid Git remote in gitRemotes"
+    prefix="${BASH_REMATCH[1]}"
+    remote_host="${prefix#*://}"
+    remote_host="${remote_host##*@}"
+    remote_host="${remote_host%%[:/]*}"
+    if [ -z "$host" ] || [ "$host" = "$(printf '%s' "$remote_host" | LC_ALL=C tr 'A-Z' 'a-z')" ]; then
+      printf '%s' "$prefix"
+      return 0
+    fi
+  done <<<"$remotes"
+}
+
+# stop_repository <owner/name or URL>: resolve the URL locally and validate it against the gateway's grammar.
+stop_repository() {
+  local LC_ALL=C arg="$1" prefix="" owner="" name="" path
+  [[ "$arg" != *[[:cntrl:]]* ]] || usage_error "invalid repository argument"
+  arg="${arg#"${arg%%[! ]*}"}"
+  arg="${arg%"${arg##*[! ]}"}"
+  path="${arg%%[?#]*}"
+  # For scp-style URLs, treat the colon before the repository path as a separator too.
+  case "/${path//:/\/}/" in */../*) usage_error "repository path cannot contain .." ;; esac
+  if [[ "$arg" =~ $REPOSITORY_WEB_RE ]]; then
+    owner="${BASH_REMATCH[3]}" name="${BASH_REMATCH[4]}"
+    prefix="$(git_remote_prefix "${BASH_REMATCH[1]}")" || return "$?"
+  elif [[ "$arg" != *:* ]]; then
+    owner="${arg%%/*}" name="${arg#*/}"
+    prefix="$(git_remote_prefix "")" || return "$?"
+    [ -n "$prefix" ] || usage_error "set gitRemotes in config.json to use owner/name, or give a full Git URL"
+  fi
+  if [ -n "$prefix" ]; then
+    name="${name%.git}"
+    [[ "$owner" =~ $REPOSITORY_OWNER_RE && "$name" =~ $PROJECT_RE ]] || usage_error "invalid repository owner or project name"
+    arg="$prefix$owner/$name.git"
+  fi
+  [[ ${#arg} -le 1024 && "$arg" =~ $REPOSITORY_RE ]] || usage_error "repository must be a Git SSH or HTTPS URL without embedded credentials or shell syntax"
+  prefix="${BASH_REMATCH[1]}" path="${BASH_REMATCH[5]}"
+  while [[ "$path" == */ ]]; do path="${path%/}"; done
+  [ -n "$path" ] || usage_error "repository URL needs a project path"
+  printf '%s%s' "$prefix" "$path"
+}
+
+stop_on_host() {
+  local i="$1"
+  shift
+  ping_host "$i" || return 1
+  if [ "$#" -eq 2 ] && ! jq -e '(.capabilities // []) | any(. == "qualified-stop-v1")' >/dev/null 2>&1 <<<"$G_RESULT"; then
+    G_ERROR="host does not support qualified stop; upgrade the server before stopping by repository"
+    return 1
+  fi
+  gateway "$i" stop "$@"
+}
+
 cmd_stop() {
-  local project="$1" failed=0 i host outcome
-  case "$project" in *$'\n'* | *$'\r'*) usage_error "invalid project name" ;; esac
+  local project="$1" repository="" failed=0 i host outcome args=()
+  case "$project" in
+    *[/:]*)
+      repository="$(stop_repository "$project")" || return "$?"
+      project="${repository##*[/:]}"
+      project="${project%.git}"
+      ;;
+    *$'\n'* | *$'\r'*) usage_error "invalid project name" ;;
+  esac
   [[ "$project" =~ $PROJECT_RE ]] || usage_error "invalid project name: $(clean "$project")"
+  args=("$project")
+  [ -z "$repository" ] || args+=("$repository")
   for i in "${SELECTED[@]}"; do
     host="${HOST_NAMES[i]}"
-    if ! ping_host "$i" || ! gateway "$i" stop "$project"; then
+    if ! stop_on_host "$i" "${args[@]}"; then
       printf '%s: could not check: %s\n' "$host" "$G_ERROR"
       failed=1
       continue
