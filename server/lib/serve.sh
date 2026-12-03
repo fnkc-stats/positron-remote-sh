@@ -13,7 +13,6 @@ source "$FNKC_LIB/config.sh"
 
 # Longer than any valid command line (the longest word is 1024 bytes).
 FNKC_MAX_COMMAND=4096
-FNKC_UNKNOWN_HELP='ping, list, images, stop <project> [<repository>], busy <project>, keep <project>, checkout <project>, remove-check <project>, remove <project> <fingerprint>, start, install-image <image>'
 
 _SERVE_DIR=''
 _SERVE_REPLY=none # none: nothing to send yet; json: an envelope is owed; sent
@@ -65,17 +64,36 @@ _serve_config() {
   FNKC_AGENT_CONFIG="$CFG_FILE"
 }
 
+# _serve_request_help: describe only request files present on this host, using the dispatcher grammar.
+_serve_request_help() {
+  local request kind separator=''
+  local -a kinds
+  for request in "${FNKC_REQUESTS[@]}"; do
+    [[ -f "$FNKC_ROOT/requests/$request.sh" ]] || continue
+    printf '%s%s' "$separator" "$request"
+    read -r -a kinds <<<"${FNKC_REQUEST_ARGS[$request]}"
+    for kind in "${kinds[@]}"; do
+      if [[ "$kind" == *'?' ]]; then
+        printf ' [<%s>]' "${kind%?}"
+      else
+        printf ' <%s>' "$kind"
+      fi
+    done
+    separator=', '
+  done
+}
+
 # _serve_words <line>: SSH_ORIGINAL_COMMAND as parseCommand reads it, into SERVE_WORDS (the words after "agent").
 _serve_words() {
   local line="$1" trimmed
   trimmed="${line#"${line%%[![:space:]]*}"}"
   trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
-  local bad="unsupported command: '$trimmed' (expected: agent ping|list|images|stop|busy|keep|checkout|remove-check|remove|start|install-image)"
   ((${#line} <= FNKC_MAX_COMMAND)) || _serve_fatal "unsupported command: '${trimmed:0:64}...' (too long)"
   local -a w=()
   read -r -d '' -a w <<<"${line//[$'\r\v\f']/ }" || true
   [[ "${w[0]-}" != fnkc-ctl ]] || w=("${w[@]:1}")
-  [[ "${w[0]-}" == agent ]] || _serve_fatal "$bad"
+  [[ "${w[0]-}" == agent ]] ||
+    _serve_fatal "unsupported command: '$trimmed' (expected: agent <request>; available: $(_serve_request_help))"
   SERVE_WORDS=("${w[@]:1}")
 }
 
@@ -161,11 +179,21 @@ serve_main() {
   fi
   [[ "$request" == connect ]] || _SERVE_REPLY=json
 
+  if [[ "$request" == --help ]]; then
+    ((${#SERVE_WORDS[@]} == 1)) || _serve_answer_error 'too many arguments'
+    _serve_key "$user"
+    jq -cn --arg usage "Usage: agent <request>; available: $(_serve_request_help)" '{usage: $usage}' >"$_SERVE_DIR/result"
+    reply_ok "$_SERVE_DIR/result"
+    _SERVE_REPLY=sent
+    journal_end ok
+    exit 0
+  fi
+
   local is_known=0 r file=''
   for r in "${FNKC_REQUESTS[@]}"; do [[ "$request" != "$r" ]] || is_known=1; done
   ((is_known)) && file="$FNKC_ROOT/requests/$request.sh"
   [[ -n "$file" && -f "$file" ]] ||
-    _serve_answer_error "unknown agent command: '$request' ($FNKC_UNKNOWN_HELP)" unknown-command
+    _serve_answer_error "unknown agent command: '$request' ($(_serve_request_help))" unknown-command
 
   grammar_check "${SERVE_WORDS[@]}" || _serve_answer_error "$GRAMMAR_ERROR"
   local -a args=("${GRAMMAR_ARGS[@]}")

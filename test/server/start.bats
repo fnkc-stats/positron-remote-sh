@@ -505,7 +505,7 @@ if grep -q '^docker rm -f -- $NEW_ID\$' \"\$FAKE_DIR/calls.log\"; then cat \"\$F
   image_on_host "$IMAGE" "$ID" arm64
   start
   assert_status 1
-  [[ "$(reply_field .error)" == '"image architecture differs from host; use a native image or the remote server"' ]]
+  [[ "$(reply_field .error)" == '"project image architecture arm64 does not match server architecture x64; use an image built for x64"' ]]
   image_on_host "$IMAGE" "$ID" amd64 '{"positron.commit": "3333333333333333333333333333333333333333"}'
   start
   assert_status 1

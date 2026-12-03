@@ -405,7 +405,7 @@ img="$DOCKER_OUT"
 jq -e 'type == "array" and length == 1 and (.[0] | type) == "object"' <<<"$img" >/dev/null 2>&1 ||
   die "cannot inspect image: unexpected output from docker"
 arch="$(image_arch "$img")"
-[[ "$arch" == "$HOST_ARCH" ]] || fail 'image architecture differs from host; use a native image or the remote server'
+[[ "$arch" == "$HOST_ARCH" ]] || fail "project image architecture $arch does not match server architecture $HOST_ARCH; use an image built for $HOST_ARCH"
 if [[ -n "$variant" ]]; then
   base="$(jq -r --arg k "$IMAGE_LABEL_BASE" '.[0].Config.Labels // {} | .[$k] // "" | strings' <<<"$img")"
   if [[ "$base" != "$image" ]]; then

@@ -61,7 +61,9 @@ Errors outside a request (bad `serve` arguments, unreadable config) print `Error
 
 Words after `agent`; arguments are validated by the regexes in [arguments](#argument-rules) before any Docker call.
 A word count other than the one listed → error `too many arguments` or `<request>: …` (wording from
-`src/serve.ts`), without a code. An unknown first word → code `unknown-command`.
+`src/serve.ts`), without a code. An unknown first word → code `unknown-command`. The error lists requests installed on
+the gateway. An enrolled user can run `agent --help` to get the same list in the successful reply's `result.usage`
+field. Help ignores stdin.
 
 | Request | argv | stdin | Result (`result` field) | Codes | Source | Task |
 | --- | --- | --- | --- | --- | --- | --- |
