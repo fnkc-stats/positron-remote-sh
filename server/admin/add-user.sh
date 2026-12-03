@@ -22,9 +22,13 @@ users_journal add-user "$user"
 journal_set key "$(users_fingerprint "$USERS_KEY")"
 
 write_key() {
-  local tmp replacing=false
-  # Readable by the account, which rechecks the key on every request (fnkc-ctl runs admin commands with umask 077).
-  [[ -d "$USERS_KEYS_DIR" ]] || (umask 022 && mkdir -p -- "$USERS_KEYS_DIR") || users_fail "cannot create $USERS_KEYS_DIR"
+  local tmp problem replacing=false
+  if ((EUID == 0)); then
+    problem="$(config_check_keys_dir "$USERS_KEYS_DIR" create)" || users_fail "$problem"
+  else
+    # The dispatcher requires root. Direct calls as the gateway account are used by the unprivileged tests.
+    [[ -d "$USERS_KEYS_DIR" ]] || (umask 022 && mkdir -p -- "$USERS_KEYS_DIR") || users_fail "cannot create $USERS_KEYS_DIR"
+  fi
   if [[ -e "$USERS_KEYS_DIR/$user.pub" || -L "$USERS_KEYS_DIR/$user.pub" ]]; then
     replacing=true
   fi
