@@ -2,7 +2,7 @@
 # sudo /opt/fnkc-ctl-sh/fnkc-ctl admin check-config [--account <name>] [--agent-config <file>] [file]
 #
 # Prints the settings in force, defaults filled in, as pretty JSON; warns on stderr about keys that are not settings
-# (with the setting a key is probably a typo of). Exit 1 with the reason when the file is invalid. Root is not
+# (with the setting a key is probably a typo of). Exit 1 with the reason when the file is invalid or has no keysDir. Root is not
 # required. The file is [file], else --agent-config, else /etc/fnkc-ctl-sh/agent.json if it exists (else all
 # defaults). Defaults under "~" are the home of the gateway account, --account (default fnkcsh).
 # Ported from positron-remote src/cli.ts (admin check-config).
@@ -45,6 +45,8 @@ fi
 
 home="$(config_account_home "$account")"
 config_require "$file" "$home"
+# Without keysDir, serve refuses every request ("server mode requires keysDir"), so the file is not usable.
+[[ -n "$CFG_KEYS_DIR" ]] || die 'agent config: "keysDir" is required: serve refuses every request without it'
 
 while IFS= read -r warning; do
   printf '%s: warning: %s\n' "$FNKC_LOG_TAG" "$warning" >&2

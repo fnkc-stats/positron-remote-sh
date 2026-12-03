@@ -253,11 +253,11 @@ Kept unchanged, because they live inside a container or an image: container user
 | Key | Default | Validation | Status |
 | --- | --- | --- | --- |
 | `allowedImages` | `["ghcr.io/fnkc-stats/r-env"]` | non-empty list of exact repositories, each `^[a-z0-9][a-z0-9._/:-]*[a-z0-9]$` | kept |
-| `keysDir` | none (required by `serve`) | absolute path | changed (R4): absolute path; recommended `/etc/fnkc-ctl-sh/keys` |
-| `limits.memory` | `4g` | `^[0-9]+[bkmgBKMG]?$`, > 0 | kept |
+| `keysDir` | none (required by `serve`) | absolute path | changed (R4, R118): absolute path; `admin check-config` refuses a file without it; recommended `/etc/fnkc-ctl-sh/keys` |
+| `limits.memory` | `4g` | `^[0-9]+[bkmgBKMG]?$`, > 0, at most 15 characters and 1048576g | changed (R118): at least 6m (Docker minimum), upper cap; the other sizes have the same cap | |
 | `limits.cpus` | `2` | number or string `^[0-9]+(\.[0-9]+)?$`, > 0 | kept |
 | `limits.pids` | `512` | positive integer | kept |
-| `idleMinutes` | `0` (idle stop disabled) | integer ≥ 0 | R129 sets `120` in the pilot install template |
+| `idleMinutes` | `0` (idle stop disabled) | integer 0 to 525600 | changed (R118): cap. R129 sets `120` in the pilot install template |
 | `skipExtensions` | `["ms-toolsai.","ms-python.debugpy","meta.pyrefly","charliermarsh.ruff","github.vscode-pull-request-github"]` | list of `^[A-Za-z0-9._-]+$` | kept |
 | `idleCheckSeconds` | unset (60) | integer ≥ 0; 0 = unset; tests only | kept |
 | `pullImages` | `false` | boolean | kept |

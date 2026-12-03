@@ -165,9 +165,16 @@ check_config() {
 @test "limits: sizes, cpus, pids" {
   refused '{"limits":5}' 'agent config: "limits" must be an object'
   refused '{"limits":null}' 'agent config: "limits" must be an object'
-  local mem='agent config: "limits.memory" must be a size such as 4g, greater than 0'
+  local mem='agent config: "limits.memory" must be a size such as 4g, at least 6m and at most 1048576g'
   refused '{"limits":{"memory":4}}' "$mem"
   refused '{"limits":{"memory":"0g"}}' "$mem"
+  refused '{"limits":{"memory":"5m"}}' "$mem"
+  refused '{"limits":{"memory":"6291455"}}' "$mem"
+  refused '{"limits":{"memory":"1048577g"}}' "$mem"
+  refused '{"limits":{"memory":"1234567890123456"}}' "$mem"
+  run load_conf '{"limits":{"memory":"6m"}}' /h CFG_LIMIT_MEMORY
+  assert_status 0
+  assert_output_contains 'CFG_LIMIT_MEMORY="6m"'
   refused '{"limits":{"memory":"4gb"}}' "$mem"
   refused '{"limits":{"memory":"4g\n"}}' "$mem"
   refused '{"limits":{"memory":"4g --privileged"}}' "$mem"
@@ -196,9 +203,13 @@ check_config() {
     refused "{\"$k\":\"true\"}" "agent config: \"$k\" must be true or false"
     refused "{\"$k\":1}" "agent config: \"$k\" must be true or false"
   done
+  refused '{"idleMinutes":525601}' 'agent config: "idleMinutes" must be a whole number, 0 to 525600 (one year)'
+  refused '{"idleMinutes":1234567890123}' 'agent config: "idleMinutes" must be a whole number, 0 to 525600 (one year)'
+  run load_conf '{"idleMinutes":525600}' /h CFG_IDLE_MINUTES
+  assert_status 0
   for k in imageReserve maxUnpackedImage maxImageStorage maxMemoryPerUser reserveMemory; do
-    refused "{\"$k\":\"0\"}" "agent config: \"$k\" must be a size such as 4g, greater than 0"
-    refused "{\"$k\":2}" "agent config: \"$k\" must be a size such as 4g, greater than 0"
+    refused "{\"$k\":\"0\"}" "agent config: \"$k\" must be a size such as 4g, greater than 0 and at most 1048576g"
+    refused "{\"$k\":2}" "agent config: \"$k\" must be a size such as 4g, greater than 0 and at most 1048576g"
   done
 }
 
@@ -239,14 +250,14 @@ check_config() {
 }
 
 @test "unknown keys are ignored by config_load" {
-  run load_conf '{"idleMinute":5,"docker":["wsl","docker"],"limits":{"memroy":"1g"}}' /h CFG_IDLE_MINUTES CFG_LIMIT_MEMORY
+  run load_conf '{"keysDir":"/k","idleMinute":5,"docker":["wsl","docker"],"limits":{"memroy":"1g"}}' /h CFG_IDLE_MINUTES CFG_LIMIT_MEMORY
   assert_status 0
   assert_output_contains 'CFG_IDLE_MINUTES="0"'
   assert_output_contains 'CFG_LIMIT_MEMORY="4g"'
 }
 
 @test "check-config prints the settings in force and warns about unknown keys" {
-  printf '%s\n' '{"idleMinute":5,"docker":"docker","limits":{"memroy":"1g","pids":9},"maxProjectsPerUser":1,
+  printf '%s\n' '{"keysDir":"/k","idleMinute":5,"docker":"docker","limits":{"memroy":"1g","pids":9},"maxProjectsPerUser":1,
     "x\u001b[2Jy":1,"c1\u009b\u007f":1}' >"$CONF"
   run --separate-stderr check_config "$CONF"
   assert_status 0
@@ -268,8 +279,8 @@ check_config() {
 }
 
 @test "check-config: file from --agent-config, positional wins, home from --account" {
-  printf '%s\n' '{"idleMinutes":7}' >"$CONF"
-  printf '%s\n' '{"idleMinutes":8}' >"$BATS_TEST_TMPDIR/other.json"
+  printf '%s\n' '{"keysDir":"/k","idleMinutes":7}' >"$CONF"
+  printf '%s\n' '{"keysDir":"/k","idleMinutes":8}' >"$BATS_TEST_TMPDIR/other.json"
   fake_reply -o 'svc:x:5:5::/srv/svc:/bin/false' -- getent passwd -- svc
   run --separate-stderr check_config --account svc --agent-config "$CONF"
   assert_status 0
@@ -302,7 +313,7 @@ check_config() {
   assert_output_contains 'invalid account name'
   refute_called getent
   fake_reply -s 2 -- getent passwd -- nobody2
-  printf '%s\n' '{}' >"$CONF"
+  printf '%s\n' '{"keysDir":"/k"}' >"$CONF"
   run check_config --account nobody2 "$CONF"
   assert_status 1
   assert_output_contains 'no such account: nobody2'
@@ -325,4 +336,19 @@ check_config() {
   run bash -c 'source "$FNKC_LIB/config.sh"; config_require "$1" relative' x "$CONF"
   assert_status 1
   assert_output_contains 'not an absolute path'
+}
+
+@test "check-config refuses a config without keysDir, since serve would refuse every request" {
+  local msg='fnkc-ctl: agent config: "keysDir" is required: serve refuses every request without it'
+  printf '%s\n' '{}' >"$CONF"
+  run check_config "$CONF"
+  assert_status 1
+  assert_output_contains "$msg"
+  printf '%s\n' '{"idleMinutes":5}' >"$CONF"
+  run check_config "$CONF"
+  assert_status 1
+  assert_output_contains "$msg"
+  printf '%s\n' '{"keysDir":"/k"}' >"$CONF"
+  run check_config "$CONF"
+  assert_status 0
 }

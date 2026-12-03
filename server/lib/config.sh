@@ -33,7 +33,8 @@
 # Validation is one fixed jq program (no input ever becomes part of it). Its regexes are anchored with \A and \z,
 # because jq's ^ and $ also match at a newline. Beyond agent-config.ts (docs/spec.md lists these as changed): JSON
 # null is a wrong type like any other, "limits" must be an object, whole numbers stay below 2^53, path settings
-# must be absolute, free-text settings may not be empty or start with "-", strings have length caps, and no value
+# must be absolute, free-text settings may not be empty or start with "-", strings have length caps, sizes are at most 1048576g (limits.memory at least 6m, Docker's minimum), idleMinutes at
+# most 525600, and no value
 # may contain a control character, so every value is safe on one line and as a command argument. The "docker" key of positron-remote is no longer a setting.
 
 # shellcheck shell=bash
@@ -71,9 +72,15 @@ def uint($k):
   if type == "number" and . == floor and . >= 0 and . < 9007199254740992 then floor
   else fail($k; "be a whole number, 0 or more") end;
 def bool($k): if type == "boolean" then . else fail($k; "be true or false") end;
-def size($k):
-  if type == "string" and length <= 32 and test("\\A[0-9]+[bkmgBKMG]?\\z") and test("[1-9]") then .
-  else fail($k; "be a size such as 4g, greater than 0") end;
+def bytes:
+  (if test("[0-9]\\z") then . + "b" else . end)
+  | (.[:-1] | tonumber) * {b: 1, k: 1024, m: 1048576, g: 1073741824}[.[-1:] | ascii_downcase];
+def size($k; $min):
+  (if type == "string" and length <= 15 and test("\\A[0-9]+[bkmgBKMG]?\\z") then bytes else null end) as $n
+  | if $n != null and $n >= $min and $n <= 1125899906842624 then .
+    else fail($k; if $min > 1 then "be a size such as 4g, at least 6m and at most 1048576g"
+      else "be a size such as 4g, greater than 0 and at most 1048576g" end) end;
+def size($k): size($k; 1);
 
 def settings($home):
   . as $f
@@ -89,7 +96,7 @@ def settings($home):
       ["ghcr.io/fnkc-stats/r-env"]),
     keysDir: opt("keysDir"; path("keysDir"); null),
     limits: {
-      memory: lim("memory"; size("limits.memory"); "4g"),
+      memory: lim("memory"; size("limits.memory"; 6291456); "4g"),
       cpus: lim("cpus";
         (if type == "number" then tostring else . end)
         | if type == "string" and length <= 32 and test("\\A[0-9]+(\\.[0-9]+)?\\z") and test("[1-9]") then .
@@ -100,7 +107,9 @@ def settings($home):
         else fail("limits.pids"; "be a positive integer") end;
         512)
     },
-    idleMinutes: opt("idleMinutes"; uint("idleMinutes"); 0),
+    idleMinutes: opt("idleMinutes";
+      uint("idleMinutes") | if . <= 525600 then . else fail("idleMinutes"; "be a whole number, 0 to 525600 (one year)") end;
+      0),
     skipExtensions: opt("skipExtensions";
       if type == "array" and all(.[]; type == "string" and length <= 128 and test("\\A[A-Za-z0-9._-]+\\z")) then .
       else fail("skipExtensions"; "be a list of extension ids or prefixes") end;
