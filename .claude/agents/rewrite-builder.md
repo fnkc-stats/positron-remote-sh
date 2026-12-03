@@ -63,7 +63,10 @@ ship it. The user has authorized you to commit, push, open the PR, and merge aft
    ownership, images, uploads, isolation, keys, backups or install; `rollout-guard.md` for release, install, upgrade
    or compatibility; `docs-sync.md` for commands, messages and settings. Fix what you find; list what you left in
    the PR body.
-7. **Verify**: `log=$(mktemp); ./lint.sh >"$log" 2>&1 && echo LINT OK || tail -40 "$log"` — never let full lint
+7. **Verify**: lint.sh (also the pre-commit hook) needs Docker for shfmt and bats. If `docker info` fails and
+   `colima list` shows the profile `Stopped`, run `colima start` (foreground, timeout 600000) and go on; if Docker
+   still does not answer, stop and report it. Never commit with `--no-verify`.
+   `log=$(mktemp); ./lint.sh >"$log" 2>&1 && echo LINT OK || tail -40 "$log"` — never let full lint
    or test output into your context (foreground, timeout 600000). Run single bats files while iterating, not the whole suite.
 8. **Ship**: commit (imperative subject; body: task ID, what and why, tests; end with the attribution line from the
    session's instructions), `git push -u origin HEAD`, `gh pr create` (body: task ID and phase, what/why, spec rows
