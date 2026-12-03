@@ -321,13 +321,23 @@ refute_removed() {
   refute_called docker
 }
 
-@test "remove-check: a failing helper surfaces with its last error line" {
+@test "remove-check: a failing Docker helper keeps stderr in the journal" {
   project
-  printf 'first\ntar: /work: Cannot open: Permission denied\n' >"$FAKE_DIR/helper.err"
-  printf '2\n' >"$FAKE_DIR/helper.status"
+  printf 'Error response from daemon: storage unavailable\n' >"$FAKE_DIR/helper.err"
+  printf '125\n' >"$FAKE_DIR/helper.status"
   run --separate-stderr gateway 'agent remove-check proj'
   assert_status 1
-  [[ "$(field .error)" == "could not read the project's volumes: tar: /work: Cannot open: Permission denied" ]]
+  [[ "$(field .error)" == "could not read the project's volumes: docker failed with exit code 125 (details in the server journal)" ]]
+  [[ "$output$stderr" != *'storage unavailable'* ]]
+  journal_lines | tail -1 | grep -qF 'docker: Error response from daemon: storage unavailable'
+}
+
+@test "remove-check: the Git diagnostic in the report is still available" {
+  project
+  printf '@@fnkc:content\n%s\n@@fnkc:error\nfatal: bad object\n@@fnkc:top\nfile\n' "$HEX" >"$FAKE_DIR/helper.out"
+  run --separate-stderr gateway 'agent remove-check proj'
+  assert_status 0
+  [[ "$(field .result.git.error)" == 'fatal: bad object' ]]
 }
 
 @test "remove-check: output without a content hash refuses deletion" {

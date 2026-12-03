@@ -73,6 +73,7 @@ helper() {
     prev="$a"
   done
   script="${script//\/work/$FAKE_DIR/root}"
+  [[ ! -f "$FAKE_DIR/helper.err" ]] || cat -- "$FAKE_DIR/helper.err" >&2
   exec sh -c "$script"
 }
 case "$1" in
@@ -313,9 +314,11 @@ marked() {
 @test "checkout: docker and helper failures surface as unknown with their reason" {
   container false
   volume
-  helper_fails 1 $'fatal: something\n/work/container.json is not a regular file'
+  helper_fails 125 'Error response from daemon: storage unavailable'
   query
-  [[ "$(reason)" == 'cannot read existing checkout: /work/container.json is not a regular file' ]]
+  [[ "$(reason)" == 'cannot read existing checkout: docker failed with exit code 125 (details in the server journal)' ]]
+  [[ "$output$stderr" != *'storage unavailable'* ]]
+  journal_lines | tail -1 | grep -qF 'docker: Error response from daemon: storage unavailable'
   helper_fails 124 ''
   query
   [[ "$(reason)" == 'cannot read existing checkout: timed out after 20 s' ]]
@@ -466,6 +469,20 @@ real() {
   rm -rf -- "$R/.git"
   query
   [[ "$(reason)" == 'cannot read existing checkout: nonempty project volume has no .git directory' ]]
+}
+
+@test "checkout script: a Git failure is reported separately from Docker stderr" {
+  command -v git >/dev/null || skip 'needs git'
+  real
+  git -C "$R" init -q
+  git -C "$R" remote add origin "$REPOSITORY"
+  # The fake runs the helper, with an independent Docker diagnostic on stderr.
+  printf '%s\n' 'Error response from daemon: storage unavailable' >"$FAKE_DIR/helper.err"
+  query
+  [[ "$(reason)" == 'cannot read existing checkout: fatal: '* ]]
+  [[ "$output$stderr" != *'storage unavailable'* ]]
+  [[ "$(reason)$stderr" != *"$REPOSITORY"* ]]
+  journal_lines | tail -1 | grep -qF 'docker: Error response from daemon: storage unavailable'
 }
 
 @test "checkout script: an initialization counts only when ready; its request and manifest are read" {

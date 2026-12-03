@@ -308,10 +308,10 @@ removal_inspect() {
     run_helper -o "$dir/out" -e "$dir/err" read "$user" "$project" "$REMOVAL_READ_SECONDS" 0 -- \
       "${REMOVAL_READ_HELPER[@]}" --memory 512m --tmpfs /tmp:rw,nosuid,nodev,size=64m,mode=1777 \
       -e "SIZES=$sizes" "${mounts[@]}" --entrypoint bash -- "$helper" -c "$REMOVAL_SCRIPT"
-    if ((HELPER_STATUS == 124)); then
-      refuse "could not read the project's volumes: operation timed out"
-    elif ((HELPER_STATUS != 0)); then
-      refuse "could not read the project's volumes: $(tail -n 1 -- "$dir/err")"
+    if ((HELPER_STATUS != 0)); then
+      # Git diagnostics are part of the structured stdout report. Docker stderr goes to the journal.
+      DOCKER_STATUS="$HELPER_STATUS" DOCKER_ERR="$(tail -c 2000 -- "$dir/err")"
+      refuse "could not read the project's volumes: $(_docker_why)"
     fi
   else
     : >"$dir/out"
