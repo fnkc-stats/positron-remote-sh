@@ -253,11 +253,11 @@ Kept unchanged, because they live inside a container or an image: container user
 | Key | Default | Validation | Status |
 | --- | --- | --- | --- |
 | `allowedImages` | `["ghcr.io/fnkc-stats/r-env"]` | non-empty list of exact repositories, each `^[a-z0-9][a-z0-9._/:-]*[a-z0-9]$` | kept |
-| `keysDir` | none (required by `serve`) | absolute path | changed (R4): absolute path; recommended `/etc/fnkc-ctl-sh/keys` |
-| `limits.memory` | `4g` | `^[0-9]+[bkmgBKMG]?$`, > 0 | kept |
+| `keysDir` | none (required by `serve`) | absolute path | changed (R4, R118): absolute path; `admin check-config` refuses a file without it; recommended `/etc/fnkc-ctl-sh/keys` |
+| `limits.memory` | `4g` | `^[0-9]+[bkmgBKMG]?$`, > 0, at most 15 characters and 1048576g | changed (R118): at least 6m (Docker minimum), upper cap; the other sizes have the same cap | |
 | `limits.cpus` | `2` | number or string `^[0-9]+(\.[0-9]+)?$`, > 0 | kept |
 | `limits.pids` | `512` | positive integer | kept |
-| `idleMinutes` | `0` (idle stop disabled) | integer ≥ 0 | R129 sets `120` in the pilot install template |
+| `idleMinutes` | `0` (idle stop disabled) | integer 0 to 525600 | changed (R118): cap. R129 sets `120` in the pilot install template |
 | `skipExtensions` | `["ms-toolsai.","ms-python.debugpy","meta.pyrefly","charliermarsh.ruff","github.vscode-pull-request-github"]` | list of `^[A-Za-z0-9._-]+$` | kept |
 | `idleCheckSeconds` | unset (60) | integer ≥ 0; 0 = unset; tests only | kept |
 | `pullImages` | `false` | boolean | kept |
@@ -489,6 +489,7 @@ environment would drop restic's settings). Changed from `ctl/server/`:
 | --- | --- | --- | --- | --- |
 | Positron extension (sidebar, Images panel, Open/Stop/Delete, self-update) with `SshTransport` | kept, in `extension/` with its node:test suite (CI job `extension`); Stop This Project and Close the Window runs `dist/background-stop.cjs` instead of the Node CLI; positron-remote's host halves (`image-store.ts`, `capacity.ts`, `agent-config.ts`, the host names of `layout.ts`) are gone from `extension/src` (R114) | `extension.ts`, `sidebar.ts`, `images-view.ts`, `client/*` | R23 | done |
 | Parity: the extension's `SshTransport` against the bash server | kept (plan Decision 7: the transport doubles as the parity test): `test/integration/parity.sh` installs the server with `server/install.sh` in a disposable Ubuntu container (runner's Docker socket), and `test/integration/parity/driver.mts` (Node of `.nvmrc`, type stripping, no build) drives `transport.ts` unchanged over real SSH through ping, list, checkout, busy, keep, start (with `positronImage`, twice), stop (absent, qualified other repository, stopped, already stopped), remove-check and remove; each reply is checked field for field against `protocol.ts` (no extra fields, no `null`) and its outcome against positron-remote's | `client/transport.ts`, `protocol.ts` | R26 | done (#PR) |
+| Packaged extension smoke test and Windows SSH handoff | CI installs the built VSIX into the minimum VS Code from `engines.vscode` and checks activation and commands. The extension suite also runs on Windows and checks the Remote SSH alias, quoted paths and remote folder URI. The Docker connect fixture runs on native x64 and arm64. | `.github/workflows/ci.yml`, `extension/test/`, `test/integration/connect.sh` | R115 | done |
 | Check Setup server diagnostics | changed: report missing required capabilities and protocol mismatch on an answered ping, point an unenrolled SSH key to the administrator, and give network advice for SSH connection failures | `client/doctor.ts`, `protocol.ts` | R111 | done |
 | Gateway words `fnkc-ctl agent <request>` and the ProxyCommand `… fnkc-ctl agent connect <project>` | kept | `client/transport.ts`, `client/ssh.ts` | R23 | done |
 | Automatic host selection for Open | Selects the first configured host. Reports it as unreachable only when the transport reports `NoAnswer` and passes other errors through. | `client/open.ts` | R138 | done |

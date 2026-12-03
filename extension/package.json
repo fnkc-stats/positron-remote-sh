@@ -502,6 +502,7 @@
     "build:stop": "esbuild src/background-stop.ts --bundle --platform=node --target=node22 --format=cjs --loader:.sh=text --loader:.R=text --outfile=dist/background-stop.cjs",
     "package": "npm run build && vsce package --no-dependencies --allow-missing-repository --skip-license -o dist/fnkcsh-projects.vsix",
     "typecheck": "tsc --noEmit",
+    "test:vsix": "node test/vsix/run.mjs",
     "test": "node -e \"require('fs').rmSync('.cache/tests',{recursive:true,force:true})\" && esbuild test/*.test.ts --bundle --alias:vscode=./test/fake-vscode.ts --platform=node --target=node22 --format=cjs --loader:.sh=text --loader:.R=text --outdir=.cache/tests --out-extension:.js=.cjs && node --test .cache/tests/*.test.cjs",
     "check": "npm run typecheck && npm test && npm run build"
   },

@@ -62,14 +62,14 @@ line="$(grep -E '^readonly READY_CHECKS=' -- "$start_sh")" || fail "no READY_CHE
   fail "unexpected READY_CHECKS line: $line"
 READY_CHECKS="${BASH_REMATCH[1]}" READY_POLL_SECONDS="${BASH_REMATCH[2]}"
 
-step "pull $IMAGE"
-docker pull --platform linux/amd64 -- "$IMAGE" >/dev/null
+step "pull $IMAGE for the Docker host architecture"
+docker pull -- "$IMAGE" >/dev/null
 
 step "0. container/*.R parse with the image's R"
 want="$(find "$REPO/container" -maxdepth 1 -name '*.R' -type f | wc -l)"
 ((want > 0)) || fail "no container/*.R files"
 # shellcheck disable=SC2016 # R code, not shell
-out="$(docker run --rm --platform linux/amd64 --network none --user 65534:65534 --cap-drop ALL \
+out="$(docker run --rm --network none --user 65534:65534 --cap-drop ALL \
   --security-opt no-new-privileges -e HOME=/tmp -v "$REPO/container:/fnkc:ro" --entrypoint Rscript -- "$IMAGE" \
   --vanilla -e 'for (f in list.files("/fnkc", pattern = "[.]R$", full.names = TRUE)) {
     invisible(parse(f, keep.source = FALSE)); cat("parsed", basename(f), "\n") }' 2>&1)" ||
@@ -95,7 +95,6 @@ config_require "$work/agent.json"
 # shellcheck source=server/lib/container.sh
 source "$FNKC_LIB/container.sh"
 container_host
-[[ "$HOST_ARCH" == x64 ]] || fail "this fixture pulls linux/amd64; host is $HOST_ARCH"
 image_json="$(docker image inspect -- "$IMAGE")"
 image_id="$(jq -r '.[0].Id // "" | strings' <<<"$image_json")"
 arch="$(image_arch "$image_json")"

@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { ensureBareCache, ProjectUnreachable, readProjectRevision } from '../src/client/project.ts';
 import { Cancelled } from '../src/exec.ts';
 
@@ -52,15 +53,16 @@ function upstream(t: { after(fn: () => void): void }) {
   git('init', '-q', '-b', 'main');
   for (const [k, v] of [['user.name', 't'], ['user.email', 't@example.test'], ['uploadpack.allowFilter', 'true'],
     ['uploadpack.allowAnySHA1InWant', 'true']]) git('config', k, v);
+  const shellPath = (path: string) => `'${path.replaceAll('\\', '/').replaceAll("'", "'\\''")}'`;
   writeFileSync(wrapper, `#!/bin/sh
-b=$(cat '${budget}' 2>/dev/null) || exec git-upload-pack "$@"
+b=$(cat ${shellPath(budget)} 2>/dev/null) || exec git-upload-pack "$@"
 if [ "$b" = hang ]; then sleep 30; exit 1; fi
 if [ "$b" -le 0 ]; then echo 'fatal: the connection was reset' >&2; exit 1; fi
-echo $((b - 1)) > '${budget}'
+echo $((b - 1)) > ${shellPath(budget)}
 exec git-upload-pack "$@"
 `, { mode: 0o755 });
   const saved = CONFIG_ENV.map((k) => process.env[k]);
-  Object.assign(process.env, { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'remote.origin.uploadpack', GIT_CONFIG_VALUE_0: wrapper });
+  Object.assign(process.env, { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'remote.origin.uploadpack', GIT_CONFIG_VALUE_0: `sh ${shellPath(wrapper)}` });
   t.after(() => CONFIG_ENV.forEach((k, i) => { if (saved[i] === undefined) delete process.env[k]; else process.env[k] = saved[i]; }));
   const commit = (manifest: string | undefined) => {
     if (manifest === undefined) git('rm', '-q', 'container.json');
@@ -69,7 +71,7 @@ exec git-upload-pack "$@"
     return git('rev-parse', 'HEAD');
   };
   const set = (b: number | 'hang' | undefined) => (b === undefined ? rmSync(budget, { force: true }) : writeFileSync(budget, `${b}\n`));
-  return { src: { name: 'study', urls: [`file://${repo}`] }, cacheDir: join(d, 'cache'), commit, set };
+  return { src: { name: 'study', urls: [pathToFileURL(repo).href] }, cacheDir: join(d, 'cache'), commit, set };
 }
 
 test('git cache: a blob read lost after the fetch keeps the last usable pin and commit', async (t) => {
@@ -85,7 +87,7 @@ test('git cache: a blob read lost after the fetch keeps the last usable pin and 
   assert.deepEqual(await readProjectRevision(u.src, u.cacheDir, log), { image: pin('b'), revision: second, stale: false });
 });
 
-test('git cache: a fetch that times out falls back to the last usable pair', async (t) => {
+test('git cache: a fetch that times out falls back to the last usable pair', { skip: process.platform === 'win32' && 'nested shell fixture requires Unix process groups' }, async (t) => {
   const u = upstream(t);
   const first = u.commit(JSON.stringify({ image: pin('a') }));
   await readProjectRevision(u.src, u.cacheDir, log);
@@ -104,7 +106,7 @@ test('git cache: a HEAD without container.json is an error, not an outage, and d
   assert.deepEqual(await readProjectRevision(u.src, u.cacheDir, log), { image: pin('a'), revision: first, stale: true });
 });
 
-test('git cache: a stopped read of remote HEAD ends at once, without warnings about an unreachable Gitea', async (t) => {
+test('git cache: a stopped read of remote HEAD ends at once, without warnings about an unreachable Gitea', { skip: process.platform === 'win32' && 'nested shell fixture requires Unix process groups' }, async (t) => {
   // Open stops it once the host's checkout is adopted, or on Cancel: no git left running for its timeout
   const u = upstream(t);
   u.commit(JSON.stringify({ image: pin('a') }));

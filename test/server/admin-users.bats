@@ -224,7 +224,7 @@ $(line_of alice ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOfakeKeyForTestsOnly)"
     assert_status 1
     assert_output_contains 'admin commands require root: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin list-users'
   fi
-  printf '{}\n' >"$BATS_TEST_TMPDIR/empty.json"
+  printf '{"keysDir":"/k"}\n' >"$BATS_TEST_TMPDIR/empty.json"
   run --separate-stderr "$REPO_ROOT/server/fnkc-ctl" admin check-config --account nobody "$BATS_TEST_TMPDIR/empty.json"
   assert_status 0
   [ "$(jq -r '.limits.memory' <<<"$output")" = 4g ]

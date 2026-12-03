@@ -367,7 +367,7 @@ test('the panel: words, icons and the buttons on each line', async () => {
   assert.equal((broken.getTreeItem(lines[0]) as unknown as { tooltip: string }).tooltip, 'config: "hosts" must be a non-empty list');
 });
 
-test('a server with the fnkc-ctl from before images is shown as such, not as an error', async (t) => {
+test('a server with the fnkc-ctl from before images is shown as such, not as an error', { skip: process.platform === 'win32' && 'fake SSH is a POSIX script' }, async (t) => {
   const { chmodSync } = await import('node:fs');
   const { delimiter } = await import('node:path');
   const { listHostImages } = await import('../src/client/images.ts');

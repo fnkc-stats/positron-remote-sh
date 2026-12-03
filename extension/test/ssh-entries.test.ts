@@ -13,6 +13,6 @@ test("fnkc-ctl's own ssh overrides a ProxyJump/ProxyCommand for all hosts; the l
 
 test('a server project keeps its broker ProxyCommand and no override', () => {
   const entry = sshConfigEntry('thesis', 'server', { ...local, alias: 'thesis', jump: { dest: 'fnkc@server' } });
-  assert.match(entry, /ProxyCommand '?ssh/);
+  assert.match(entry, /ProxyCommand ['"]?ssh/);
   assert.doesNotMatch(entry, /ProxyJump none/);
 });
