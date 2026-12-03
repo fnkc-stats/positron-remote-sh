@@ -183,6 +183,24 @@ ok_lines() {
   assert_output_contains ': gh attestation verify did not finish within 60 s (the server'
 }
 
+@test "verify: a huge gh message is cut without a broken pipe in the output" {
+  # R139: with SIGPIPE ignored (as on some CI runners) a pipe cut early made tail print
+  # "write error: Broken pipe" into the reply. The last line is far larger than a pipe buffer.
+  printf '1\n' >"$FAKE_DIR/gh-status"
+  {
+    printf 'first line\n'
+    head -c 1000000 /dev/zero | tr '\0' z
+    printf '\n\n'
+  } >"$FAKE_DIR/gh-stderr"
+  trap '' PIPE
+  run verify
+  trap - PIPE
+  ok_lines false provenance-refused
+  [[ "${#lines[@]}" -eq 3 ]]
+  [[ "${lines[2]}" == *": $(head -c 500 /dev/zero | tr '\0' z) (the server's trust root"* ]]
+  [[ "$output" != *[Bb]roken* ]]
+}
+
 @test "verify: marks under another policy, links and other content do not count" {
   mkdir -p -- "$VERIFIED"
   printf 'someone/else|.github/workflows/positron.yml|refs/heads/main' >"$VERIFIED/$HEX"

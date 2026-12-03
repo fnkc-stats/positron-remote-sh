@@ -187,8 +187,10 @@ _provenance_check() {
     if ((rc == 124)); then
       why="gh attestation verify did not finish within $PROVENANCE_TIMEOUT s"
     else
-      why="$(grep -v '^[[:space:]]*$' -- "$dir/gh.err" | tail -n 1 | head -c "$PROVENANCE_MAX_WHY" || true)"
-      why="$(LC_ALL=C && printf "%s" "${why//[[:cntrl:]]/?}")"
+      # Cut with a substring, not `| head -c`: head closing the pipe early made tail print
+      # "write error: Broken pipe" into the reply where SIGPIPE is ignored (R139).
+      why="$(grep -v '^[[:space:]]*$' -- "$dir/gh.err" | tail -n 1 || true)"
+      why="$(LC_ALL=C && why="${why:0:PROVENANCE_MAX_WHY}" && printf "%s" "${why//[[:cntrl:]]/?}")"
       [[ -n "$why" ]] || why='signature, image digest, signer, or source branch did not match policy'
     fi
     refreshed="$(provenance_root_refreshed || true)"
