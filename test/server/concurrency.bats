@@ -377,7 +377,7 @@ kill_held() {
     echo "the held call is in this test's own session" >&2
     return 1
   }
-  # All at once, never one by one: a request that outlived its docker call by a moment would run its EXIT trap.
+  # All at once, never one by one: a request that outlived its docker call by a moment would run its on_exit handlers.
   # Stopped first, so that nothing forks or cleans up between the scan and the kill.
   local -a pids
   session_pids "$sid"
