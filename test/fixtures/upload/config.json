@@ -1,0 +1,1 @@
+{"architecture":"amd64","os":"linux","config":{"Env":["PATH=/usr/bin"],"Cmd":["bash"],"Labels":{"a":"1","b":"2"}},"rootfs":{"type":"layers","diff_ids":["sha256:715b1ffd6e68045d4574acb1b7485728df78839d5127376fbf51c36c4e499fde"]}}

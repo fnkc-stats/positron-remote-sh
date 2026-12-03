@@ -45,7 +45,7 @@ positron-remote-sh может стоять на одном сервере ряд
    ```
 
    Установщик ставит выпуск в `/opt/fnkc-ctl-sh/releases/`, создаёт служебную учётную запись `fnkcsh` (в группе
-   `docker`; другое имя — `--account <имя>`), `/etc/fnkc-ctl-sh/agent.json` из образца (только если его ещё нет),
+   `docker`), `/etc/fnkc-ctl-sh/agent.json` из образца (только если его ещё нет),
    папку ключей `/etc/fnkc-ctl-sh/keys`, корень доверия Sigstore `/etc/fnkc-ctl-sh/trusted-root.jsonl` и
    еженедельный таймер `fnkc-ctl-sh-trust-root.timer`, фрагмент sshd `/etc/ssh/sshd_config.d/00-fnkc-ctl-sh.conf`
    (для `fnkcsh` запрещены переадресация и TTY), проверяет его (`sshd -t`) и перезагружает sshd. В конце он проверяет
@@ -64,7 +64,7 @@ positron-remote-sh может стоять на одном сервере ряд
    - `provenanceRepository` и `provenanceWorkflow`: кто должен был подписать образ, по умолчанию
      `fnkc-stats/positron-remote` и `.github/workflows/positron.yml`;
    - `limits` (память, CPU, процессы на проект), `maxProjectsPerUser`, `maxMemoryPerUser`, `reserveMemory`;
-   - `idleMinutes`: в образце `0` (никогда не останавливать); поставьте `120`;
+   - `idleMinutes`: в образце `120` (2 часа простоя). Если поле отсутствует или равно `0`, остановка отключена;
    - `pullImages`: `true`, только если у сервера есть доступ к реестру.
 
 4. Проверяйте настройки после каждой правки (можно запустить без `sudo`):
@@ -83,6 +83,27 @@ positron-remote-sh может стоять на одном сервере ряд
 следующие запуски этого образа проверки не требуют; работающий проект переподключается без неё. Таймер
 `fnkc-ctl-sh-trust-root.timer` раз в неделю обновляет корень доверия (скрипт
 `/opt/fnkc-ctl-sh/current/server/refresh-trust-root.sh`; при неудаче остаётся прежний файл).
+
+### Сеть Docker
+
+У каждого проекта своя bridge-сеть `fnkcsh-<пользователь>-<проект>-net`. Она живёт, пока существует проект: остановка
+её не удаляет (следующий запуск поднимает тот же остановленный контейнер, а он ссылается на эту сеть), удаляет её только
+удаление проекта. Сети проектов positron-remote на том же хосте берут адреса из тех же пулов. Пулов Docker по
+умолчанию хватает примерно на 30 сетей; когда они кончаются, запуск нового проекта получает ошибку `capacity` («Docker
+has no free address range for the project's network»). Установщик предупреждает, если в `/etc/docker/daemon.json` нет
+`default-address-pools`.
+
+Задайте пул, который не пересекается с сетями организации и VPN (пример: 256 сетей по `/24`):
+
+```json
+{
+  "default-address-pools": [{ "base": "10.200.0.0/16", "size": 24 }]
+}
+```
+
+Если `daemon.json` уже есть, добавьте ключ к остальным. Затем перезапустите Docker, когда проекты не работают
+(`sudo /opt/fnkc-ctl-sh/fnkc-ctl admin stop-all --all-users`, и остановите проекты positron-remote): `sudo systemctl restart
+docker`. Уже созданные сети сохраняют свои адреса; новый пул действует для новых сетей.
 
 ## 2. Gitea
 
@@ -109,8 +130,8 @@ positron-remote-sh может стоять на одном сервере ряд
 
 1. Добавление: `sudo /opt/fnkc-ctl-sh/fnkc-ctl admin add-user anna anna.pub` (или ключ строкой в кавычках:
    `"ssh-ed25519 AAAA…"`). Команда пишет ключ в `/etc/fnkc-ctl-sh/keys/anna.pub` и строку в `authorized_keys`
-   учётной записи `fnkcsh` с принудительной командой; повторный вызов заменяет ключ. Пользователь сам добавляет тот же
-   ключ в Gitea.
+   учётной записи `fnkcsh` с принудительной командой. При замене ключа команда сообщает об этом в stderr.
+   Пользователь сам добавляет тот же ключ в Gitea.
 2. Отключение: `sudo /opt/fnkc-ctl-sh/fnkc-ctl admin remove-user anna`. Команда сначала проверяет, что вся работа
    пользователя в Gitea, и иначе отказывает (`--lose-work` — отозвать сразу, без проверки, см.
    [Отключение пользователей](operations.md#отключение-пользователей)). Оставшиеся проекты:

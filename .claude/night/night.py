@@ -116,6 +116,39 @@ def claude_bin(cfg):
     return cfg.get("claude") or shutil.which("claude", path=claude_env(cfg).get("PATH")) or "claude"
 
 
+def ensure_docker(cfg):
+    """None when Docker answers (after starting a stopped Colima if needed); otherwise why it does not.
+
+    The builders commit through lint.sh, which needs Docker for shfmt and bats: without it a run commits nothing.
+    """
+    env = claude_env(cfg)
+    env["PATH"] = env.get("PATH", "") + ":/opt/homebrew/bin:/usr/local/bin"   # launchd's PATH is minimal
+    docker = shutil.which("docker", path=env["PATH"])
+    if not docker:
+        return "docker is not installed"
+
+    def up():
+        try:
+            return subprocess.run([docker, "info"], env=env, capture_output=True, timeout=60).returncode == 0
+        except subprocess.TimeoutExpired:
+            return False
+
+    if up():
+        return None
+    colima = shutil.which("colima", path=env["PATH"])
+    if not colima:
+        return "Docker does not answer and colima is not installed"
+    log("Docker does not answer: colima start")
+    try:
+        r = subprocess.run([colima, "start"], env=env, capture_output=True, text=True, timeout=600)
+    except subprocess.TimeoutExpired:
+        return "colima start did not finish in 10 minutes"
+    if r.returncode != 0 or not up():
+        tail = ((r.stderr or r.stdout).strip().splitlines() or ["no output"])[-1]
+        return "colima start failed: %s" % tail
+    return None
+
+
 def limits_from(ev):
     w = (ev.get("rate_limit_info") or {}).get("unifiedWindows") or {}
     out = {}
@@ -303,6 +336,13 @@ def cmd_run(dry):
     if not todo:
         log("skip: nothing to do")
         return finish(["Skipped: nothing open in any source (plans unchanged since the last empty run)."])
+
+    # 2b. Docker: builders commit through lint.sh, which needs it; start a stopped Colima (no tokens spent)
+    if not dry:
+        why = ensure_docker(cfg)
+        if why:
+            log("error: %s" % why)
+            return finish(["Error: %s; nothing launched." % why])
 
     # 3. budget
     try:

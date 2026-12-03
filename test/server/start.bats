@@ -752,6 +752,20 @@ start_proof() {
   refute_docker_verb exec
 }
 
+@test "start: Docker's address pools used up answers capacity and names the setting; docker's words stay in the journal" {
+  rm -rf -- "$FAKE_DIR/docker/network"
+  fake_reply -e 'Error response from daemon: network fnkcsh-alice-proj-net not found' -s 1 -- docker network inspect
+  fake_reply -e 'Error response from daemon: all predefined address pools have been fully subnetted' -s 1 \
+    -- docker network create
+  start
+  assert_status 1
+  [[ "$(reply_field .code)" == '"capacity"' ]]
+  [[ "$(reply_field .error)" == *'Docker has no free address range'*'default-address-pools'* ]]
+  [[ "$output$stderr" != *subnetted* ]]
+  [[ "$(journal_lines)" == *'fully subnetted'* ]]
+  refute_docker_verb 'create|cp|start'
+}
+
 # --- readiness --------------------------------------------------------------------------------------------------
 
 @test "start: a container that never passes readiness fails after 30 checks with the log tail and is removed" {
@@ -900,10 +914,12 @@ checkout_as() {
   refute_docker_verb 'create|cp|start|volume create'
   fresh
   rm -rf -- "$FAKE_DIR/docker/run"
-  fake_reply -e $'fatal: bad object HEAD\ngit: broken' -s 1 -- docker run
+  fake_reply -o '@@fnkc:checkout-error git: broken' -e 'Error response from daemon: storage unavailable' -s 45 -- docker run
   start
   assert_status 1
   [[ "$(reply_field .error)" == '"cannot read existing checkout: git: broken"' ]]
+  [[ "$output$stderr" != *'storage unavailable'* ]]
+  journal_lines | tail -1 | grep -qF 'docker: Error response from daemon: storage unavailable'
   refute_docker_verb 'create|cp|start|volume create'
 }
 

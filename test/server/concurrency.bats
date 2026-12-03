@@ -371,6 +371,24 @@ session_pids() {
   lock_free host
 }
 
+# --- open vs checkout -----------------------------------------------------------------------------------------
+
+@test "concurrency: a checkout during a start reads nothing until the start lets go, then reports its container" {
+  hold create
+  in_bg a start_req
+  wait_for "$FAKE_DIR/paused.create"
+  in_bg chk gateway 'agent checkout proj'
+  # Not even the container is read before the project lock: a stale read would miss the container being created.
+  still_waiting "$(calls_now)"
+  go create
+  finished a
+  assert_status 0
+  finished chk
+  assert_status 0
+  [[ "$(reply_field .result)" == "$(jq -cn --arg r "$REPOSITORY" '{container: {repository: $r, running: true}, checkout: "none"}')" ]]
+  lock_free project-alice-proj
+}
+
 # --- open vs delete -------------------------------------------------------------------------------------------
 
 @test "concurrency: open vs delete: a remove waits for the start, then refuses the running project; nothing goes" {

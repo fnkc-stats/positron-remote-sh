@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs fnkc-ctl (positron-remote-sh) on a Linux server. Run as root from the unpacked server bundle (its server/
 # and container/ directories; a checkout of this repository works the same way):
-#   sudo ./server/install.sh [--account <name>]
+#   sudo ./server/install.sh
 # Unpack it where no other user can write: the installer copies what it finds there as root.
 # Safe to run again (to update): settings and users are kept, and the replaced release is kept for a rollback:
 #   sudo /opt/fnkc-ctl-sh/install.sh --rollback [--yes]   swaps the active and the previous release (again: back)
@@ -21,7 +21,7 @@
 #                                                     fetched by server/refresh-trust-root.sh (kept if that fails)
 #   /etc/systemd/system/fnkc-ctl-sh-trust-root.{service,timer}   refreshes that trust root weekly
 #   /etc/ssh/sshd_config.d/00-fnkc-ctl-sh.conf        no forwarding, no TTY for the gateway account
-#   account fnkcsh (--account) in group docker        users log in as it; their key only runs `fnkc-ctl serve`
+#   account fnkcsh in group docker                    users log in as it; their key only runs `fnkc-ctl serve`
 # Requirements: bash 5, Docker, OpenSSH server, util-linux (flock, setpriv), getent, coreutils, GNU tar, jq, gh.
 #
 # FNKC_INSTALL_TEST_ROOT (tests only) puts every path under that directory and skips nothing else.
@@ -45,6 +45,7 @@ HERE="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PREFIX="$R/opt/fnkc-ctl-sh"
 ETC="$R/etc/fnkc-ctl-sh"
 SSH_DIR="$R/etc/ssh"
+DROPIN="$SSH_DIR/sshd_config.d/00-fnkc-ctl-sh.conf"
 SYSTEMD_RUN="$R/run/systemd/system"
 SYSTEMD_UNITS="$R/etc/systemd/system"
 TRUST_ROOT="$ETC/trusted-root.jsonl"
@@ -58,12 +59,19 @@ REQUIRED=(server/fnkc-ctl server/VERSION server/install.sh server/agent.example.
 EXECUTABLES=(server/fnkc-ctl server/install.sh server/refresh-trust-root.sh)
 FILE_RE='^(server|container)(/[A-Za-z0-9_][A-Za-z0-9._-]*|/\.gitkeep)+$'
 ID_RE='^[A-Za-z0-9][A-Za-z0-9.+-]{0,63}-[0-9a-f]{12}$'
+readonly ACCOUNT=fnkcsh
 
 say() { printf '==> %s\n' "$*"; }
 warn() { printf 'Warning: %s\n' "$*" >&2; }
 die() {
   printf 'Error: %s\n' "$*" >&2
   exit 1
+}
+journal_install() {
+  local command="$1" fields="$2"
+  if ! command -v logger >/dev/null || ! logger -t fnkc-ctl-sh -p user.info -- "command=$command $fields"; then
+    warn "could not journal $command (logger missing or failed)"
+  fi
 }
 # relink <link> <target>: points the link at the target in one step (a new link renamed over the old one)
 relink() { ln -sfn -- "$2" "$1.new.$$" && mv -Tf -- "$1.new.$$" "$1"; }
@@ -147,11 +155,13 @@ recover_switch() {
     if [[ -n "$want_prev" ]]; then relink "$PREFIX/previous-release" "$want_prev"; fi
     relink "$PREFIX/current" "$want_cur"
     say "Completed an interrupted switch of releases: ${want_cur#releases/} is active${want_prev:+, ${want_prev#releases/} the previous release}"
+    journal_install switch-recovery "outcome=completed release=${want_cur#releases/}"
     RECOVERED=1
   elif is_release "$old_cur" && { [[ -z "$old_prev" ]] || is_release "$old_prev"; }; then
     if [[ -n "$old_prev" ]]; then relink "$PREFIX/previous-release" "$old_prev"; fi
     relink "$PREFIX/current" "$old_cur"
     say "Undid an interrupted switch of releases (${want_cur#releases/} is missing or incomplete): ${old_cur#releases/} is active again"
+    journal_install switch-recovery "outcome=undone release=${old_cur#releases/}"
     RECOVERED=1
   else
     warn "an interrupted switch of releases ($SWITCH) can be neither completed nor undone: its releases are gone"
@@ -217,23 +227,17 @@ stage() {
   printf '%s\n' "$dir"
 }
 
-ACCOUNT=fnkcsh
 ROLLBACK=0
 YES=0
 while (($#)); do
   case "$1" in
     --rollback) ROLLBACK=1 ;;
     --yes) YES=1 ;;
-    --account)
-      (($# >= 2)) || die "--account needs a name"
-      ACCOUNT="$2"
-      shift
-      ;;
-    *) die "unknown option $(printf '%q' "$1") (options: --account <name>, --rollback [--yes])" ;;
+    --account) die "--account was removed; the gateway account is $ACCOUNT" ;;
+    *) die "unknown option $(printf '%q' "$1") (options: --rollback [--yes])" ;;
   esac
   shift
 done
-[[ "$ACCOUNT" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "invalid account name (lowercase letters, digits, _ and -)"
 [[ "$(id -u)" == 0 ]] || die "run as root (sudo $0)"
 command -v flock >/dev/null || die "flock (util-linux) is required"
 
@@ -273,6 +277,7 @@ if ((ROLLBACK)); then
   fi
   # One rename switches the whole program; the replaced release becomes the previous one, for rolling forward
   switch_to "releases/${prev##*/}" "releases/${cur##*/}"
+  journal_install rollback "release=${prev##*/} previous=${cur##*/}"
   say "Rolled back: fnkc-ctl $previous is active (fnkc-ctl $current is kept as the previous release)"
   echo 'Users whose extension needs the newer server see that in its setup check: they install the matching older'
   echo 'extension from the GitHub releases until the server is upgraded again.'
@@ -281,6 +286,13 @@ fi
 
 BUNDLE="$(cd -P -- "$HERE/.." && pwd)"
 [[ "$HERE" != "$PREFIX" ]] || die "run the installer from an unpacked server bundle; here it only rolls back (--rollback)"
+# Leave an older custom account's SSH restrictions in place until the administrator has migrated it.
+[[ ! -L "$DROPIN" ]] || die "$DROPIN is a symbolic link"
+if [[ -f "$DROPIN" ]] && ! awk -v account="$ACCOUNT" '
+  tolower($1) == "match" && tolower($2) == "user" && $3 != account { exit 1 }
+' "$DROPIN"; then
+  die "$DROPIN uses a gateway account other than $ACCOUNT or could not be read; see the installation section in docs/operations.md before upgrading"
+fi
 for f in "${REQUIRED[@]}"; do
   [[ -f "$BUNDLE/$f" ]] || die "$f not found in $BUNDLE (unpack the whole server bundle)"
 done
@@ -300,6 +312,12 @@ command -v gh >/dev/null || die "GitHub CLI is required to verify offline image 
 command -v docker >/dev/null || die "Docker is not installed (https://docs.docker.com/engine/install/)"
 docker info >/dev/null 2>&1 || die "Docker is not running (systemctl enable --now docker)"
 getent group docker >/dev/null || die "there is no docker group"
+# Each project has its own bridge network, kept while the project is stopped, and positron-remote's projects use the
+# same pools: Docker's default address pools hold about 30 networks (docs/admin-setup.md, default-address-pools).
+DAEMON_JSON="$R/etc/docker/daemon.json"
+if ! jq -e '."default-address-pools" | type == "array" and length > 0' -- "$DAEMON_JSON" >/dev/null 2>&1; then
+  warn "default-address-pools is not set in $DAEMON_JSON: Docker's default pools hold about 30 networks, and every project keeps one (stopped ones too, positron-remote's as well); starts then fail with \"no free address range\". Set it (docs/admin-setup.md) and restart Docker, unless dockerd gets --default-address-pool"
+fi
 
 # A trust root given by the admin is checked before anything changes; it is installed with the rest of /etc below
 FROM_ROOT="${FNKC_TRUSTED_ROOT:-}"
@@ -403,7 +421,6 @@ fi
 
 say "Configuring sshd for $ACCOUNT"
 install -d -m 0755 -- "$SSH_DIR/sshd_config.d"
-DROPIN="$SSH_DIR/sshd_config.d/00-fnkc-ctl-sh.conf"
 [[ ! -L "$DROPIN" ]] || die "$DROPIN is a symbolic link"
 saved=''
 if [[ -f "$DROPIN" ]]; then
@@ -539,6 +556,7 @@ keep_prev="$(release_of previous-release)"
 for d in "$PREFIX/releases/"* "$PREFIX/releases/".staging.*; do
   if [[ -e "$d" || -L "$d" ]] && [[ "$d" != "$keep_cur" && "$d" != "$keep_prev" ]]; then rm -rf -- "$d"; fi
 done
+journal_install install "release=${new##*/}${keep_prev:+ previous=${keep_prev##*/}}"
 
 cat <<EOF
 
