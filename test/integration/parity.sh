@@ -17,8 +17,8 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 REPO="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-# The base of the test image (test/helpers/Dockerfile), as test/integration/install.sh
-BASE=ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
+# shellcheck source=test/helpers/versions.bash
+source "$REPO/test/helpers/versions.bash"
 # Node of extension/.nvmrc (type stripping, so the driver runs the extension's TypeScript without a build)
 NODE=node:22.18.0-bookworm@sha256:3266bc9e8bee1acc8a77386eefaf574987d2729b8c5ec35b0dbd6ddbc40b0ce2
 REGISTRY=registry:3@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c
@@ -95,7 +95,7 @@ echo "variant: $variant"
 step "server container with the bash server"
 docker network create -- "$NET" >/dev/null
 docker run -d --name "$SRV" --memory 512m --hostname "$SRV" --network "$NET" -v /var/run/docker.sock:/var/run/docker.sock \
-  -- "$BASE" sleep infinity >/dev/null
+  -- "$TEST_UBUNTU_IMAGE" sleep infinity >/dev/null
 sx bash -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
   openssh-server jq util-linux tar coreutils passwd procps >/dev/null'
 # The runner's docker CLI (same Ubuntu release), talking to the runner's daemon; group docker owns the socket.

@@ -216,11 +216,12 @@ Details: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin remove-project alice <project>" ]
   project a
   # A start of a holds its project lock for a moment; the inspection of a must come after it, never alongside.
   flock "$LOCKS/project-alice-a.kernel" bash -c 'sleep 2; : >"$1"' _ "$FAKE_DIR/start-done" &
+  local start_pid=$!
   sleep 0.5
   # The helper notes whether the start had finished when it ran.
   : >"$FAKE_DIR/check-start.a"
   run --separate-stderr admin remove-user alice
-  wait
+  wait "$start_pid"
   assert_status 0
   key_gone
   [ "$(cat "$FAKE_DIR/start-seen")" = 'a done' ]
