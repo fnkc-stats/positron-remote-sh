@@ -261,7 +261,7 @@ async function downloadImage(cacheDir: string, m: ImageMissing, log: Logger, sig
   }
 }
 
-/** The upload stream: each part as "<size>\n" and its bytes (format in image-store.ts). */
+/** The upload stream: each part as "<size>\n" and its bytes (docs/spec.md «install-image stream»). */
 export function uploadStream(cacheDir: string, u: ImageUpload): Readable {
   // In use again for IN_USE_MS: another Open's pruning leaves these alone while they are sent
   touch(u.blobs.map((b) => blobPath(cacheDir, b.digest)));

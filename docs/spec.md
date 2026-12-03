@@ -182,7 +182,9 @@ distinct layer in manifest order. Each part is checked against its digest and si
 (reference/lifecycle.md «Upload and storage bounds»): manifest ≤ 4 MiB, compressed image ≤ 32 GiB,
 `maxUnpackedImage`, `maxImageStorage`, `imageReserve`; 60 s idle and 4 h overall read deadlines; one upload at a time
 (lock `image-upload`, others wait up to 1 h and say so on stderr). An image already present answers
-`{"installed":true}` without reading the stream.
+`{"installed":true}` without reading the stream. The client's stream (`uploadStream` in
+`extension/src/client/image-download.ts`) is pinned by `test/fixtures/upload/`: `extension/test/upload-stream.test.ts`
+checks that it writes `upload.stream` byte for byte, `test/server/install-image.bats` that the host installs it (R114).
 
 ### connect
 
@@ -479,7 +481,7 @@ environment would drop restic's settings). Changed from `ctl/server/`:
 
 | Behaviour | Status | Source | Task | Done |
 | --- | --- | --- | --- | --- |
-| Positron extension (sidebar, Images panel, Open/Stop/Delete, self-update) with `SshTransport` | kept, in `extension/` with its node:test suite (CI job `extension`); Stop This Project and Close the Window runs `dist/background-stop.cjs` instead of the Node CLI | `extension.ts`, `sidebar.ts`, `images-view.ts`, `client/*` | R23 | done |
+| Positron extension (sidebar, Images panel, Open/Stop/Delete, self-update) with `SshTransport` | kept, in `extension/` with its node:test suite (CI job `extension`); Stop This Project and Close the Window runs `dist/background-stop.cjs` instead of the Node CLI; positron-remote's host halves (`image-store.ts`, `capacity.ts`, `agent-config.ts`, the host names of `layout.ts`) are gone from `extension/src` (R114) | `extension.ts`, `sidebar.ts`, `images-view.ts`, `client/*` | R23 | done |
 | Gateway words `fnkc-ctl agent <request>` and the ProxyCommand `… fnkc-ctl agent connect <project>` | kept | `client/transport.ts`, `client/ssh.ts` | R23 | done |
 | `LocalTransport`, in-process `Agent`, local Docker mode | dropped in v1 (Decision 7): a host without `ssh` fails with "… is Docker on this computer, which this version does not support"; the local-mode settings, commands and checks are still in the extension (follow-up) | `client/*`, `agent.ts` | R23 | done |
 | Node CLI `fnkc-ctl` on the client (`open`, `build`, `remove`, `images --cleanup`, `ssh-config`, …) | dropped; `list`, `stop`, `doctor` move to bash `client/fnkc` (Decision 6): hosts from the extension's `config.json` (`--config`, `FNKC_CTL_SH_CONFIG`, `~/.config/fnkc-ctl-sh/config.json`; under Git Bash `%USERPROFILE%` and Windows paths through `cygpath`, Decision 1), the same ssh options and gateway words as `SshTransport`; `list [--host]` prints a table, a host that fails makes exit 1; `stop <project> [--host]` pings (protocol and required capabilities) and stops on each host, prints stopped / already stopped / no container / could not check, exit 1 if a host could not be checked; `doctor` checks ssh, git, GnuPG (note only), jq, the configuration, the SSH key and each host (ping, host key, refused key, incompatible). Changed: no `owner/name` or URL form of `stop`, no `--status-file` (the extension stops through `background-stop`), no `doctor --json`; Positron's own settings are not read | `cli.ts` | R25 | done |
