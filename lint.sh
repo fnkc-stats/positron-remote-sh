@@ -3,8 +3,10 @@
 # bats unit tests and English-only text outside Markdown. Every static check CI runs is here, so a commit
 # that passes the hook passes CI's lint as well; CI adds only what needs the network or built images.
 #
-#   ./lint.sh                  check the whole repository
-#   ./lint.sh --install-hook   run it before every commit (git config core.hooksPath .githooks)
+#   ./lint.sh                      check the whole repository
+#   ./lint.sh --static             check everything except bats (the CI lint job)
+#   ./lint.sh --bats-shard N TOTAL  run one zero-based shard of all bats files in the Linux test image
+#   ./lint.sh --install-hook       run it before every commit (git config core.hooksPath .githooks)
 #
 # Tools: shellcheck, shfmt, actionlint, hadolint, gitleaks, bats-core (brew install shellcheck shfmt actionlint hadolint
 # gitleaks bats-core). If a tool is not installed, it runs from a Docker image pinned by digest; shfmt and shellcheck
@@ -14,10 +16,25 @@
 set -uo pipefail
 cd "$(dirname "$0")" || exit 2
 
-if [ "${1:-}" = --install-hook ]; then
-  git config core.hooksPath .githooks && echo "pre-commit enabled: .githooks/pre-commit -> ./lint.sh"
-  exit $?
-fi
+mode="${1:-all}"
+invalid_args() {
+  echo "usage: ./lint.sh [--install-hook | --static | --bats-shard INDEX TOTAL]" >&2
+  exit 2
+}
+case "$mode" in
+  --install-hook)
+    [ "$#" -eq 1 ] || invalid_args
+    git config core.hooksPath .githooks && echo "pre-commit enabled: .githooks/pre-commit -> ./lint.sh"
+    exit $?
+    ;;
+  all) [ "$#" -eq 0 ] || invalid_args ;;
+  --static) [ "$#" -eq 1 ] || invalid_args ;;
+  --bats-shard)
+    [[ "$#" -eq 3 && "$2" =~ ^(0|[1-9][0-9]?)$ && "$3" =~ ^[1-9][0-9]?$ && "$2" -lt "$3" ]] || invalid_args
+    ;;
+  *) invalid_args ;;
+esac
+export BATS_TEST_TIMEOUT="${BATS_TEST_TIMEOUT:-90}"
 
 # Images are pinned by digest (the tag is for readers; a moved tag cannot change what runs)
 SHELLCHECK_VERSION=0.11.0
@@ -78,9 +95,11 @@ while read -r f; do DOCKERFILES+=("$f"); done < <(files 'Dockerfile' '*/Dockerfi
 NON_MD=()
 while read -r f; do case "$f" in *.md) ;; *) NON_MD+=("$f") ;; esac done < <(files)
 
+BATS_FILES=()
 BATS_SERVER=()
 BATS_CLIENT=()
 while read -r f; do
+  BATS_FILES+=("$f")
   case "$f" in
     test/client/*) BATS_CLIENT+=("$f") ;;
     *) BATS_SERVER+=("$f") ;;
@@ -99,13 +118,20 @@ shfmt_check() {
   fi
 }
 
-# The Linux test image, built locally and tagged by the checksum of its Dockerfile
+# Include the pins in the tag so changing a build argument selects a fresh local image.
 test_image() {
-  local sum
-  sum="$(git hash-object test/helpers/Dockerfile)" || return 1
+  local sum out
+  # shellcheck source=test/helpers/versions.bash
+  source test/helpers/versions.bash || return 1
+  sum="$(cat test/helpers/Dockerfile test/helpers/install-test-packages.sh test/helpers/versions.bash | git hash-object --stdin)" || return 1
   TEST_IMAGE="fnkc-sh-test:${sum:0:12}"
-  docker image inspect "$TEST_IMAGE" >/dev/null 2>&1 ||
-    docker build -q -t "$TEST_IMAGE" -f test/helpers/Dockerfile test/helpers >/dev/null
+  if ! docker image inspect "$TEST_IMAGE" >/dev/null 2>&1; then
+    out="$(docker build --progress=plain -t "$TEST_IMAGE" -f test/helpers/Dockerfile \
+      --build-arg TEST_UBUNTU_IMAGE --build-arg BATS_REF test/helpers 2>&1)" || {
+      printf '%s\n' "$out" >&2
+      return 1
+    }
+  fi
 }
 
 # bats_run <linux|native> <files...>: output only on failure
@@ -123,7 +149,8 @@ bats_run() {
       return 1
     }
     test_image || return 1
-    out="$(docker run --rm --network none -e HOME=/tmp -v "$PWD:/repo:ro" "$TEST_IMAGE" "$@" 2>&1)" || {
+    out="$(docker run --rm --network none -e HOME=/tmp -e CI -e BATS_TEST_TIMEOUT \
+      -v "$PWD:/repo:ro" "$TEST_IMAGE" "$@" 2>&1)" || {
       printf '%s\n' "$out"
       return 1
     }
@@ -142,6 +169,22 @@ server_tests() {
 client_tests() {
   if command -v bats >/dev/null 2>&1; then bats_run native "${BATS_CLIENT[@]}"; else bats_run linux "${BATS_CLIENT[@]}"; fi
 }
+
+if [ "$mode" = --bats-shard ]; then
+  shard_index="$2"
+  shard_total="$3"
+  shard=()
+  index=0
+  for f in "${BATS_FILES[@]}"; do
+    if ((index % shard_total == shard_index)); then shard+=("$f"); fi
+    index=$((index + 1))
+  done
+  if [ "${#shard[@]}" -ne 0 ]; then
+    printf 'Bats shard %s of %s (%s files)\n' "$shard_index" "$shard_total" "${#shard[@]}"
+    bats_run linux "${shard[@]}"
+  fi
+  exit $?
+fi
 
 # Secrets: in the pre-commit hook the staged changes (FNKC_PRE_COMMIT=1), otherwise the whole history. In Docker the
 # repository and git's common directory are mounted at their own paths, so worktrees resolve too.
@@ -188,8 +231,10 @@ english_only() {
 [ ${#DOCKERFILES[@]} -eq 0 ] || check "hadolint (${#DOCKERFILES[@]})" tool hadolint "$HADOLINT_IMAGE" "${DOCKERFILES[@]}"
 [ ${#NON_MD[@]} -eq 0 ] || check "English only outside *.md (${#NON_MD[@]})" english_only "${NON_MD[@]}"
 check "secrets (gitleaks)" secrets
-[ ${#BATS_SERVER[@]} -eq 0 ] || check "server tests (bats, ${#BATS_SERVER[@]} files)" server_tests
-[ ${#BATS_CLIENT[@]} -eq 0 ] || check "client tests (bats, ${#BATS_CLIENT[@]} files)" client_tests
+if [ "$mode" != --static ]; then
+  [ ${#BATS_SERVER[@]} -eq 0 ] || check "server tests (bats, ${#BATS_SERVER[@]} files)" server_tests
+  [ ${#BATS_CLIENT[@]} -eq 0 ] || check "client tests (bats, ${#BATS_CLIENT[@]} files)" client_tests
+fi
 
 if [ -n "$failed" ]; then
   printf '\033[1;31mFailed checks:\033[0m%s\n' "$failed" >&2
