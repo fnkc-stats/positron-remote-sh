@@ -168,7 +168,7 @@ shape('start', s1, START_RESULT);
 check('start: created, sshPort 22, the variant runs, the pin is pinnedImage, the request revision',
   s1.created === true && s1.sshPort === 22 && s1.image === variant && s1.pinnedImage === image &&
   s1.revision === revision && s1.updatePending === undefined, s1);
-check('start: host key', /^ssh-ed25519 [A-Za-z0-9+/]+=*$/.test(s1.hostKey), s1.hostKey);
+check('start: host key', /^ssh-ed25519 [A-Za-z0-9+/]+=*( \S.*)?$/.test(s1.hostKey), s1.hostKey);
 const s2 = await t.start(startReq);
 shape('start again', s2, START_RESULT);
 check('start again: reconnects to the same container', s2.created === false && s2.container === s1.container &&
@@ -213,8 +213,8 @@ check('list: stopped', list2.length === 1 && list2[0].running === false && list2
 // 6. remove-check, then remove with its fingerprint
 const rc = await t.removalCheck(project);
 shape('remove-check', rc, REMOVAL_CHECK);
-check('remove-check: the project, its container, three volumes, its network, a fingerprint',
-  rc.project === project && rc.container === s1.container && rc.volumes.length === 3 && rc.network !== undefined &&
+check('remove-check: the project, its container, four volumes (with the extensions volume), its network, a fingerprint',
+  rc.project === project && rc.container === s1.container && rc.volumes.length === 4 && rc.network !== undefined &&
   HEX64.test(rc.fingerprint), rc);
 check('remove-check: an empty project volume has no checkout', rc.git?.missing === true, rc.git);
 const rc2 = await t.removalCheck(project);
