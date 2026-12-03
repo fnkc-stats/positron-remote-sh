@@ -22,7 +22,7 @@
 #   /etc/systemd/system/fnkc-ctl-sh-trust-root.{service,timer}   refreshes that trust root weekly
 #   /etc/ssh/sshd_config.d/00-fnkc-ctl-sh.conf        no forwarding, no TTY for the gateway account
 #   account fnkcsh in group docker                    users log in as it; their key only runs `fnkc-ctl serve`
-# Requirements: bash 5, Docker, OpenSSH server, util-linux (flock, setpriv), getent, coreutils, GNU tar, jq, gh.
+# Requirements: bash 5, Docker, OpenSSH server, util-linux (flock, setpriv), getent, coreutils, GNU tar, gzip, jq, gh.
 #
 # FNKC_INSTALL_TEST_ROOT (tests only) puts every path under that directory and skips nothing else.
 
@@ -293,7 +293,7 @@ if [[ -f "$DROPIN" ]] && ! awk -v account="$ACCOUNT" '
 ' "$DROPIN"; then
   die "$DROPIN uses a gateway account other than $ACCOUNT or could not be read; see the installation section in docs/operations.md before upgrading"
 fi
-for f in "${REQUIRED[@]}"; do
+for f in "${REQUIRED[@]}" server/lib/restic-check.sh; do
   [[ -f "$BUNDLE/$f" ]] || die "$f not found in $BUNDLE (unpack the whole server bundle)"
 done
 
@@ -304,6 +304,7 @@ v="$(/bin/bash -c 'printf %s "${BASH_VERSINFO[0]}"' 2>/dev/null || true)"
 for c in setpriv getent sha256sum timeout jq; do
   command -v "$c" >/dev/null || die "$c is required (packages: util-linux, libc-bin, coreutils, jq)"
 done
+command -v gzip >/dev/null || die "gzip is required (compressed image layers are checked with it)"
 tar --version 2>/dev/null | head -n 1 | grep -q 'GNU tar' || die "GNU tar is required (image uploads are checked with it)"
 command -v sshd >/dev/null || die "the OpenSSH server (sshd) is required"
 grep -Eq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*' -- "$SSH_DIR/sshd_config" ||
@@ -382,8 +383,18 @@ say "Checking fnkc-ctl $(version_of "$new") as $ACCOUNT before switching to it"
 as_account docker info >/dev/null 2>&1 ||
   die "$ACCOUNT cannot use Docker (check the docker socket's group); nothing switched"
 # Read as the gateway reads it: a mistake here would otherwise first show in every user's next request
-as_account "$new/server/fnkc-ctl" admin check-config --account "$ACCOUNT" "$ETC/agent.json" >/dev/null ||
+config="$(as_account "$new/server/fnkc-ctl" admin check-config --account "$ACCOUNT" "$ETC/agent.json")" ||
   die "fnkc-ctl $(version_of "$new") refuses $ETC/agent.json; nothing switched. Fix what it reports above and run the installer again (it checks the file with the new release before switching)"
+lock_dir="$(jq -er .lockDir <<<"$config")" || die "could not read lockDir from $ETC/agent.json; nothing switched"
+# The account can safely create the directory; leave existing lock files and permissions alone.
+as_account mkdir -p -m 0700 -- "$lock_dir" ||
+  die "lockDir: $ACCOUNT cannot create or access $lock_dir; nothing switched"
+[[ "$(as_account stat -L -c '%u:%a:%F' -- "$lock_dir")" == "$a_uid:700:directory" ]] ||
+  die "lockDir: $lock_dir must be a directory owned by $ACCOUNT with mode 700; fix its ownership or permissions and rerun the installer; nothing switched"
+
+# shellcheck source=server/lib/restic-check.sh
+source "$new/server/lib/restic-check.sh"
+warn_if_restic_unavailable
 
 # A failure after the switch leaves the new release active: say how to go back (the candidate is no longer dropped)
 CANDIDATE=''
