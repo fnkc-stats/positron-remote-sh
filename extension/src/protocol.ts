@@ -240,9 +240,20 @@ export function serves(p: Pick<PingResult, 'protocol' | 'minProtocol' | 'capabil
 }
 
 export function requireCompatible(p: PingResult): void {
-  if (!serves(p, PROTOCOL_VERSION, CAPABILITIES)) {
-    throw new Incompatible(`host runs fnkc-ctl ${p.version} with incompatible protocol/capabilities; upgrade the server before using this client (${CTL_VERSION})`);
+  if (serves(p, PROTOCOL_VERSION, CAPABILITIES)) return;
+  const problems: string[] = [];
+  if (p.protocol === undefined) {
+    problems.push(`host did not advertise a protocol version, this client requires ${PROTOCOL_VERSION}`);
+  } else if (!serves(p, PROTOCOL_VERSION, [])) {
+    const protocol = p.minProtocol ?? p.protocol;
+    const range = protocol === p.protocol ? String(protocol) : `${protocol} to ${p.protocol}`;
+    problems.push(`host serves protocol ${range}, this client requires ${PROTOCOL_VERSION}`);
   }
+  const missing = CAPABILITIES.filter((capability) => !p.capabilities?.includes(capability));
+  if (missing.length) problems.push(`missing capabilities: ${missing.join(', ')}`);
+  throw new Incompatible(
+    `host runs fnkc-ctl ${p.version} with incompatible protocol/capabilities (${problems.join('; ')}); upgrade the server before using this client (${CTL_VERSION})`,
+  );
 }
 
 /** "1.4GiB / 8GiB" -> "1.4 of 8 GB" */

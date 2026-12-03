@@ -4,6 +4,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { DockerUnavailable } from '../docker.ts';
+import { Incompatible, UnknownCommand } from '../errors.ts';
 import { run } from '../exec.ts';
 import type { Logger } from '../log.ts';
 import type { ClientConfig, SettingSources } from './config.ts';
@@ -358,16 +359,25 @@ async function checkHosts(cfg: ClientConfig, log: Logger, c: Ctx): Promise<Check
       } else if (/command not found: ssh\b|spawn ssh ENOENT/i.test(msg)) {
         out.push({ name, ok: false, detail: 'the ssh command was not found', ...installOpenSsh(c) });
       } else {
-        out.push({
-          name, ok: false, detail: msg,
-          fix: /permission denied/i.test(msg)
-            ? 'The server does not know your key yet: send your .pub file to its admin (sudo /opt/fnkc-ctl-sh/fnkc-ctl admin add-user)'
-            : 'Check the network (VPN?) and the address in FNKC Projects SH -> Hosts',
-        });
+        out.push({ name, ok: false, detail: msg, fix: serverFix(e, msg, t) });
       }
     }
   }
   return out;
+}
+
+function serverFix(error: unknown, detail: string, target: SshTarget | undefined): string {
+  if (error instanceof Incompatible || error instanceof UnknownCommand) {
+    return 'Ask the administrator to upgrade the server to a release compatible with this extension';
+  }
+  if (/no SSH key for user |Permission denied \(publickey(?:,|\))/i.test(detail)) {
+    return 'Send the administrator your public key (.pub) so they can enroll it with sudo /opt/fnkc-ctl-sh/fnkc-ctl admin add-user';
+  }
+  if (!target) return 'Correct the SSH address in FNKC Projects SH -> Hosts';
+  if (/\bssh: (?:connect to |Could not resolve |operation timed out)|\b(?:Connection to .+ timed out|No route to host|Network is unreachable)\b/i.test(detail)) {
+    return 'Check the network (VPN?) and the address in FNKC Projects SH -> Hosts';
+  }
+  return 'Send this message to the server administrator and ask them to check the FNKC Projects SH gateway';
 }
 
 /** Is Docker installed here? Does not start it: it starts by itself when a project runs here. */
