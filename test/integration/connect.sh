@@ -17,8 +17,9 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 REPO="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-# The environment image of positron-remote's project template (project-template/container.json @ 9ff6fca).
-IMAGE=ghcr.io/fnkc-stats/r-env@sha256:13f9a16cc0fdae21e96a08d3fb7b1e937360de80991c0318ac7dda512514e24d
+# A published environment image with positron.* labels (Positron 2026.07.1-5 built on the base r-env@sha256:13f9a16c...
+# of positron-remote's project template @ 9ff6fca), so start's check_positron runs against what start accepts.
+IMAGE=ghcr.io/fnkc-stats/r-env@sha256:9c100ee5a4d6d6641e6e370a6e8510a70c95b72764dce2575496d2fe0a2f72c2
 USER_NAME=cir7
 PROJECT=connect
 REPOSITORY="ssh://git@git.example.invalid/$USER_NAME/$PROJECT.git"
@@ -102,14 +103,9 @@ arch="$(image_arch "$image_json")"
 built="$(jq -r '.[0].Config.Labels // {} | [.["positron.version"], .["positron.commit"]] | map(strings) | join(" ")' \
   <<<"$image_json")"
 read -r positron_version positron_commit _ <<<"$built"
-# start refuses an image without a Positron server (check_positron). This pin carries no such labels, and connect
-# does not need them, so only the extensions volume's name falls back to a fixed build.
-if [[ -n "${positron_commit-}" ]]; then
-  check_positron "$image_json" "$IMAGE" "$positron_version" "$positron_commit"
-else
-  echo "note: $IMAGE has no positron.version/positron.commit labels; check_positron skipped"
-  positron_commit=$REVISION
-fi
+# start refuses an image without a Positron server: the pinned image must carry the labels.
+[[ -n "${positron_commit-}" ]] || fail "$IMAGE has no positron.version/positron.commit labels"
+check_positron "$image_json" "$IMAGE" "$positron_version" "$positron_commit"
 ext="$(extensions_volume "$USER_NAME" "$PROJECT" "$arch" "$positron_commit")"
 create_args "$USER_NAME" "$PROJECT" "$REPOSITORY" "$IMAGE" "$arch" "$(<"$work/id.pub")" "$ext" "$HOST_CPUS"
 setup="$(container_setup "$image_id")"
