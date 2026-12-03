@@ -28,6 +28,9 @@ positron-remote. Команды администратора: `sudo /opt/fnkc-ct
   `permituserenvironment no`, `AcceptEnv` только `LANG`, `LC_*`, `TZ`), перезагружает sshd. Нужно стандартное
   подключение `/etc/ssh/sshd_config.d/*.conf` до блоков `Match`. Без systemd установщик просит перезагрузить sshd
   вручную;
+- предупреждает (не останавливается), если `/etc/docker/daemon.json` не задаёт `default-address-pools`: стандартных
+  пулов Docker хватает примерно на 30 сетей, а каждый проект держит свою, в том числе остановленный; затем запуск
+  завершается ошибкой `capacity` ([задать пулы](admin-setup.md));
 - проверяет от имени `fnkcsh` доступ к Docker и `agent.json` (`admin check-config`) и отправляет в журнал пробную
   строку `command=install-probe`.
 
