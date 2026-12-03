@@ -1,8 +1,7 @@
 // resolveStart (client/start.ts): every reply Open recovers from, with fakes for the host and this computer's caches
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { CheckoutPinsOther, EnvironmentImageMissing } from '../src/image-store.ts';
-import { ImageRejected, ProvenanceRefused, ReplacementNotReady } from '../src/errors.ts';
+import { CheckoutPinsOther, EnvironmentImageMissing, ImageRejected, ProvenanceRefused, ReplacementNotReady } from '../src/errors.ts';
 import { Cancelled } from '../src/exec.ts';
 import type { CheckoutState, ContainerInfo, ImageMissing, StartRequest, StartResult, StopResult } from '../src/protocol.ts';
 import { UnknownCommand } from '../src/errors.ts';

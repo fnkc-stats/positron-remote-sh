@@ -46,6 +46,7 @@ cobj() { jq -cn --arg n "/$1" --argjson l "$2" --argjson r "$3" '{Name: $n, Conf
   SUDO_USER=admin1 run --separate-stderr admin add-user alice "$KEY"
   assert_status 0
   [ "$output" = "alice may now start containers here ($AUTH)" ]
+  [[ "$stderr" != *"Replaced the existing public key"* ]]
   [ "$(cat "$KEYS/alice.pub")" = "$KEY" ]
   [ "$(cat "$AUTH")" = "$(line_of alice ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOyzgwIWV9ejTLZoo+ZZhtojfQhlG/O91bCQiNecT28P)" ]
   [ "$(stat -c %a "$AUTH")" = 600 ]
@@ -65,8 +66,10 @@ cobj() { jq -cn --arg n "/$1" --argjson l "$2" --argjson r "$3" '{Name: $n, Conf
   run admin add-user alice "$BATS_TEST_TMPDIR/alice.pub"
   assert_status 0
   [ "$(cat "$KEYS/alice.pub")" = "$KEY" ]
-  run admin add-user alice "$KEY2"
+  run --separate-stderr admin add-user alice "$KEY2"
   assert_status 0
+  [[ "$stderr" == *"Replaced the existing public key for alice"* ]]
+  [ "$output" = "alice may now start containers here ($AUTH)" ]
   expected="ssh-rsa AAAAB3hand written-by-admin
 $(line_of bob ssh-ed25519 AAAAbob)
 $(line_of alice ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOfakeKeyForTestsOnly)"

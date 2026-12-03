@@ -235,6 +235,21 @@ images_provenance_verified() {
   IMAGE_PROVENANCE_OK="$PROVENANCE_OK"
 }
 
+# A private directory can hide a record from the existence check. Check the nearest visible
+# parent for search permission, including when the staging or loaded directory appears absent.
+_images_upload_record_inaccessible() {
+  local record="$1" dir
+  if [[ -e "$record" ]]; then
+    [[ ! -r "$record" ]]
+    return
+  fi
+  dir="${record%/*}"
+  while [[ -n "$dir" && ! -e "$dir" ]]; do
+    dir="${dir%/*}"
+  done
+  [[ -d "$dir" && ! -x "$dir" ]]
+}
+
 images_resolve() {
   local image="${1-}" pinned record
   images_check "$image"
@@ -244,6 +259,12 @@ images_resolve() {
       die "$image has not passed provenance verification on this host; use an image a project here was opened with"
   fi
   image_on_host "$image"
+  if ((EUID != 0)) && [[ "$IMAGE_STATE" == unrecorded || "$IMAGE_STATE" == invalid ]]; then
+    record="$(images_loaded_record "$image")"
+    if _images_upload_record_inaccessible "$record"; then
+      die "reading the upload record requires root. Run sudo /opt/fnkc-ctl-sh/fnkc-ctl admin resolve-image $image"
+    fi
+  fi
   case "$IMAGE_STATE" in
     ready) printf '%s\n' "$IMAGE_ID" ;;
     absent) die "image not on this host: $image (open a project that pins it first)" ;;

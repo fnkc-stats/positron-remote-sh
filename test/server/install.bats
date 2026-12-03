@@ -82,6 +82,7 @@ bump() { printf '%s\n' "$1" >"$BUNDLE/server/VERSION"; }
   assert_called chown root:root -- "$E/keys"
   assert_called chown root:root -- "$E"
   cmp -- "$BUNDLE/server/agent.example.json" "$E/agent.json"
+  [ "$(jq -e .idleMinutes "$E/agent.json")" = 120 ]
   [ "$(stat -c %a "$E/agent.json")" = 644 ]
   [[ "$stderr" == *"trusted-root.jsonl is missing"* ]]
   refute_called useradd
@@ -91,7 +92,16 @@ bump() { printf '%s\n' "$1" >"$BUNDLE/server/VERSION"; }
   grep -qx '    DisableForwarding yes' "$R/etc/ssh/sshd_config.d/00-fnkc-ctl-sh.conf"
   assert_called sshd -t
   grep -qxF -- "$P/fnkc-ctl admin check-config --account fnkcsh $E/agent.json" "$FAKE_DIR/program.log"
+  assert_called logger -t fnkc-ctl-sh -p user.info -- "command=install release=${cur#releases/}"
   [[ "$output" == *"Done: fnkc-ctl 0.1.0-dev"* ]]
+}
+
+@test "journal failures warn without turning a successful install into a failure" {
+  fake_reply -s 1 -- logger
+  run --separate-stderr install_sh
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *"could not journal install"* ]]
+  [ -x "$P/current/server/fnkc-ctl" ]
 }
 
 @test "the example agent.json passes check-config" {
@@ -103,7 +113,7 @@ bump() { printf '%s\n' "$1" >"$BUNDLE/server/VERSION"; }
 
 @test "the account is created when it is missing" {
   fake_reply -n 1 -s 2 -- getent passwd -- fnkcsh
-  run --separate-stderr install_sh --account fnkcsh
+  run --separate-stderr install_sh
   [ "$status" -eq 0 ]
   assert_called useradd --system --create-home --shell /bin/sh -- fnkcsh
 }
@@ -148,9 +158,11 @@ bump() { printf '%s\n' "$1" >"$BUNDLE/server/VERSION"; }
   [[ "$output" == *"Rolled back: fnkc-ctl 0.1.0-dev is active"* ]]
   [ "$(link current)" = "$first" ]
   [ "$(link previous-release)" = "$second" ]
+  assert_called logger -t fnkc-ctl-sh -p user.info -- "command=rollback release=${first#releases/} previous=${second#releases/}"
   installed --rollback --yes
   [ "$(link current)" = "$second" ]
   [ "$(link previous-release)" = "$first" ]
+  assert_called logger -t fnkc-ctl-sh -p user.info -- "command=rollback release=${second#releases/} previous=${first#releases/}"
 }
 
 @test "--rollback refuses without confirmation, without a previous release, or when it is damaged" {
@@ -202,6 +214,7 @@ bump() { printf '%s\n' "$1" >"$BUNDLE/server/VERSION"; }
   [ "$(link current)" = "$first" ]
   [ "$(link previous-release)" = "$second" ]
   refute test -e "$P/.release-switch"
+  assert_called logger -t fnkc-ctl-sh -p user.info -- "command=switch-recovery outcome=completed release=${first#releases/}"
 }
 
 @test "an interrupted switch to a damaged release is undone" {
@@ -218,6 +231,7 @@ bump() { printf '%s\n' "$1" >"$BUNDLE/server/VERSION"; }
   [[ "$output" == *"Undid an interrupted switch"* ]]
   [ "$(link current)" = "$second" ]
   [ "$(link previous-release)" = "$first" ]
+  assert_called logger -t fnkc-ctl-sh -p user.info -- "command=switch-recovery outcome=undone release=${second#releases/}"
 }
 
 @test "a switch record that matches neither state is dropped with a warning" {
@@ -233,7 +247,7 @@ bump() { printf '%s\n' "$1" >"$BUNDLE/server/VERSION"; }
   refute test -e "$P/.release-switch"
 }
 
-@test "refuses: not root, unknown option, bad account, another installer running" {
+@test "refuses: not root, unknown option, account option, another installer running" {
   fake_reply -o 1000 -- id -u
   run --separate-stderr install_sh
   [ "$status" -eq 1 ]
@@ -242,9 +256,10 @@ bump() { printf '%s\n' "$1" >"$BUNDLE/server/VERSION"; }
   run --separate-stderr install_sh --force
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"unknown option"* ]]
-  run --separate-stderr install_sh --account 'Fnkc;rm'
+  run --separate-stderr install_sh --account fnkcsh
   [ "$status" -eq 1 ]
-  [[ "$stderr" == *"invalid account name"* ]]
+  [[ "$stderr" == *"--account was removed; the gateway account is fnkcsh"* ]]
+  refute test -e "$P/current"
   mkdir -p -- "$P"
   exec 8>"$P/.install.lock"
   flock 8
@@ -253,6 +268,25 @@ bump() { printf '%s\n' "$1" >"$BUNDLE/server/VERSION"; }
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"another install.sh is running"* ]]
   refute test -e "$P/current"
+}
+
+@test "an upgrade refuses an earlier custom gateway account before staging or replacing the SSH policy" {
+  install_sh
+  cur="$(link current)"
+  dropin="$R/etc/ssh/sshd_config.d/00-fnkc-ctl-sh.conf"
+  sed -i 's/fnkcsh/custom-gateway/g' "$dropin"
+  before="$(cat -- "$dropin")"
+  : >"$FAKE_DIR/calls.log"
+  bump 0.2.0
+  run --separate-stderr install_sh
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"uses a gateway account other than fnkcsh"* ]]
+  [ "$(link current)" = "$cur" ]
+  [ "$(find "$P/releases" -mindepth 1 -maxdepth 1 | wc -l)" -eq 1 ]
+  [ "$(cat -- "$dropin")" = "$before" ]
+  refute_called useradd
+  refute_called usermod
+  refute_called logger
 }
 
 # missing <command> <message>: without that command the install stops before anything is staged. Skipped where the

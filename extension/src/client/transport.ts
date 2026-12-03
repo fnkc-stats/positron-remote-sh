@@ -2,10 +2,9 @@
 // positron-remote) is not supported in v1 (docs/plan.md, decision 7).
 import { existsSync } from 'node:fs';
 import type { Readable } from 'node:stream';
-import { HostFault, hostError, isHostFault, UnknownCommand } from '../errors.ts';
+import { CheckoutPinsOther, EnvironmentImageMissing, HostFault, hostError, isHostFault, UnknownCommand } from '../errors.ts';
 import { run } from '../exec.ts';
 import type { Logger } from '../log.ts';
-import { CheckoutPinsOther, EnvironmentImageMissing } from '../image-store.ts';
 import { type BusyProcess, type CheckoutState, type ContainerInfo, requireCompatible, type HostImage, type ImageMissing, type PingResult, type RemovalCheck, type Reply, type StartRequest, type StartResult, type StopResult, CTL_VERSION } from '../protocol.ts';
 import type { ClientConfig, HostConfig } from './config.ts';
 import { type ImageUpload, uploadStream } from './image-download.ts';

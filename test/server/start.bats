@@ -914,10 +914,12 @@ checkout_as() {
   refute_docker_verb 'create|cp|start|volume create'
   fresh
   rm -rf -- "$FAKE_DIR/docker/run"
-  fake_reply -e $'fatal: bad object HEAD\ngit: broken' -s 1 -- docker run
+  fake_reply -o '@@fnkc:checkout-error git: broken' -e 'Error response from daemon: storage unavailable' -s 45 -- docker run
   start
   assert_status 1
   [[ "$(reply_field .error)" == '"cannot read existing checkout: git: broken"' ]]
+  [[ "$output$stderr" != *'storage unavailable'* ]]
+  journal_lines | tail -1 | grep -qF 'docker: Error response from daemon: storage unavailable'
   refute_docker_verb 'create|cp|start|volume create'
 }
 

@@ -45,7 +45,7 @@ positron-remote-sh может стоять на одном сервере ряд
    ```
 
    Установщик ставит выпуск в `/opt/fnkc-ctl-sh/releases/`, создаёт служебную учётную запись `fnkcsh` (в группе
-   `docker`; другое имя — `--account <имя>`), `/etc/fnkc-ctl-sh/agent.json` из образца (только если его ещё нет),
+   `docker`), `/etc/fnkc-ctl-sh/agent.json` из образца (только если его ещё нет),
    папку ключей `/etc/fnkc-ctl-sh/keys`, корень доверия Sigstore `/etc/fnkc-ctl-sh/trusted-root.jsonl` и
    еженедельный таймер `fnkc-ctl-sh-trust-root.timer`, фрагмент sshd `/etc/ssh/sshd_config.d/00-fnkc-ctl-sh.conf`
    (для `fnkcsh` запрещены переадресация и TTY), проверяет его (`sshd -t`) и перезагружает sshd. В конце он проверяет
@@ -64,7 +64,7 @@ positron-remote-sh может стоять на одном сервере ряд
    - `provenanceRepository` и `provenanceWorkflow`: кто должен был подписать образ, по умолчанию
      `fnkc-stats/positron-remote` и `.github/workflows/positron.yml`;
    - `limits` (память, CPU, процессы на проект), `maxProjectsPerUser`, `maxMemoryPerUser`, `reserveMemory`;
-   - `idleMinutes`: в образце `0` (никогда не останавливать); поставьте `120`;
+   - `idleMinutes`: в образце `120` (2 часа простоя). Если поле отсутствует или равно `0`, остановка отключена;
    - `pullImages`: `true`, только если у сервера есть доступ к реестру.
 
 4. Проверяйте настройки после каждой правки (можно запустить без `sudo`):
@@ -130,8 +130,8 @@ docker`. Уже созданные сети сохраняют свои адре
 
 1. Добавление: `sudo /opt/fnkc-ctl-sh/fnkc-ctl admin add-user anna anna.pub` (или ключ строкой в кавычках:
    `"ssh-ed25519 AAAA…"`). Команда пишет ключ в `/etc/fnkc-ctl-sh/keys/anna.pub` и строку в `authorized_keys`
-   учётной записи `fnkcsh` с принудительной командой; повторный вызов заменяет ключ. Пользователь сам добавляет тот же
-   ключ в Gitea.
+   учётной записи `fnkcsh` с принудительной командой. При замене ключа команда сообщает об этом в stderr.
+   Пользователь сам добавляет тот же ключ в Gitea.
 2. Отключение: `sudo /opt/fnkc-ctl-sh/fnkc-ctl admin remove-user anna`. Команда сначала проверяет, что вся работа
    пользователя в Gitea, и иначе отказывает (`--lose-work` — отозвать сразу, без проверки, см.
    [Отключение пользователей](operations.md#отключение-пользователей)). Оставшиеся проекты:

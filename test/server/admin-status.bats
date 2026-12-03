@@ -215,7 +215,14 @@ release() {
   shift
   mkdir -p -- "$d/server"
   for f in "$@"; do printf '%s\n' "$f" >"$d/$f"; done
+  for f in "$@"; do
+    case "$f" in
+      server/fnkc-ctl | server/install.sh | server/refresh-trust-root.sh) chmod 0755 -- "$d/$f" ;;
+      *) chmod 0644 -- "$d/$f" ;;
+    esac
+  done
   (cd -- "$d" && sha256sum -- "$@" >MANIFEST)
+  chmod 0644 -- "$d/MANIFEST"
 }
 
 @test "status: installed releases checked against their MANIFEST; an unfinished switch and no install are shown" {
@@ -233,7 +240,7 @@ release() {
   ln -s releases/0.1.0-bbbbbbbbbbbb "$p/previous-release"
   run --separate-stderr admin status
   assert_status 0
-  assert_output_contains "Installed release: 0.2.0-aaaaaaaaaaaa (2 files, all match its manifest); previous: 0.1.0-bbbbbbbbbbbb (3 files, 3 not matching its manifest)
+  assert_output_contains "Installed release: 0.2.0-aaaaaaaaaaaa (2 files, all match its manifest); previous: 0.1.0-bbbbbbbbbbbb (3 files, 3 problems)
   ! previous release: server/VERSION: changed (install.sh --rollback refuses it)
   ! previous release: server/gone: missing (install.sh --rollback refuses it)
   ! previous release: server/extra: not in its MANIFEST (install.sh --rollback refuses it)"
@@ -247,6 +254,34 @@ release() {
     '["0.2.0-aaaaaaaaaaaa",null,"0.1.0-bbbbbbbbbbbb","0.1.0-bbbbbbbbbbbb",["previous-release points to /etc, not to a release"]]' ]
   run --separate-stderr admin status
   assert_output_contains '  ! unfinished release switch (.release-switch): to 0.1.0-bbbbbbbbbbbb (previous 0.2.0-aaaaaaaaaaaa), from 0.2.0-aaaaaaaaaaaa (previous 0.1.0-bbbbbbbbbbbb); an install.sh is running'
+}
+
+@test "status: mode changes are reported even when the MANIFEST checksums match" {
+  local p="$FNKC_INSTALL_TEST_ROOT/opt/fnkc-ctl-sh" active previous
+  active="$p/releases/0.2.0-aaaaaaaaaaaa"
+  previous="$p/releases/0.1.0-bbbbbbbbbbbb"
+  release 0.2.0-aaaaaaaaaaaa server/fnkc-ctl server/install.sh server/refresh-trust-root.sh server/VERSION
+  release 0.1.0-bbbbbbbbbbbb server/fnkc-ctl server/VERSION
+  ln -s releases/0.2.0-aaaaaaaaaaaa "$p/current"
+  ln -s releases/0.1.0-bbbbbbbbbbbb "$p/previous-release"
+  chmod 0775 -- "$active"
+  chmod 0644 -- "$active/server/fnkc-ctl" "$active/server/install.sh"
+  chmod 4755 -- "$active/server/refresh-trust-root.sh"
+  chmod 0664 -- "$active/MANIFEST"
+  chmod 0757 -- "$previous/server"
+  chmod 0666 -- "$previous/server/VERSION"
+
+  run --separate-stderr admin status --json
+  assert_status 0
+  [ "$(jq -c '.release.active.problems | sort' <<<"$output")" = \
+    '[".: unexpected mode 0775","MANIFEST: unexpected mode 0664","server/fnkc-ctl: unexpected mode 0644","server/install.sh: unexpected mode 0644","server/refresh-trust-root.sh: unexpected mode 4755"]' ]
+  [ "$(jq -c '.release.previous.problems | sort' <<<"$output")" = \
+    '["server/VERSION: unexpected mode 0666","server: unexpected mode 0757"]' ]
+
+  run --separate-stderr admin status
+  assert_status 0
+  assert_output_contains '  ! active release: server/fnkc-ctl: unexpected mode 0644'
+  assert_output_contains '  ! previous release: server: unexpected mode 0757 (install.sh --rollback refuses it)'
 }
 
 @test "remove-user: lists the remaining projects and volumes; a failed listing after revoking is a warning" {
