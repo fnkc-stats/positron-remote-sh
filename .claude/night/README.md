@@ -16,6 +16,8 @@ launchd runs `night.py run` at the slots in `config.json` (00:00 and 04:30). Eac
 2. Sources (`config.json` → `sources`), in order: the rewrite queue `docs/queue/rewrite.md` (`/rewrite`), then the
    newest audit fix plan (`/audit-fix`; none exists until phase 10). If the last run said NOTHING_OPEN and the file
    has not changed since, skip it without starting Claude.
+   Then Docker: if `docker info` fails, `colima start`; if Docker still does not answer, the night stops with an
+   error in `last.md` and launches nothing (builders commit through lint.sh, which needs Docker).
 3. A tiny haiku call reads the limits. Night runs stop the week at `weekCap` (50 %) **in total**: day + night usage
    together. Week already at 40 % → the night may add 10 %; at 50 % or more → no night run. (`"pacing": "even"`
    splits the room left evenly over the slots left.) The 5-hour window stops a run at `fiveHourCap`.

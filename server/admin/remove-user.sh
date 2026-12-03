@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# fnkc-ctl admin remove-user [--account <name>] [--agent-config <file>] <name> [--lose-work]
+# sudo /opt/fnkc-ctl-sh/fnkc-ctl admin remove-user [--account <name>] [--agent-config <file>] <name> [--lose-work]
 #
 # First the offboarding check (server/lib/offboard.sh): each of <name>'s projects is inspected under its project
 # lock, as admin remove-project would; work not on Gitea, or a project that could not be inspected (running, a
@@ -22,7 +22,7 @@ source "$FNKC_LIB/users.sh"
 # shellcheck source=server/lib/docker.sh
 source "$FNKC_LIB/docker.sh"
 
-usage='usage: fnkc-ctl admin remove-user [--account <name>] [--agent-config <file>] <name> [--lose-work]'
+usage='usage: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin remove-user [--account <name>] [--agent-config <file>] <name> [--lose-work]'
 users_setup "$usage" lose-work "$@"
 ((${#USERS_ARGS[@]} == 1)) || die "$usage"
 user="${USERS_ARGS[0]}"
@@ -47,7 +47,7 @@ fi
 checked=0
 if [[ "$USERS_FLAGS" == *" lose-work "* ]]; then
   journal_set lostWork true
-  printf '%s: warning: --lose-work: revoking without checking %s'\''s projects for work not on Gitea; see it later: fnkc-ctl admin remove-project %s <project>\n' \
+  printf '%s: warning: --lose-work: revoking without checking %s'\''s projects for work not on Gitea; see it later: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin remove-project %s <project>\n' \
     "$FNKC_LOG_TAG" "$user" "$user" >&2
 else
   listed="$(users_list)"
@@ -64,10 +64,10 @@ if ((checked)); then
   if ((${#unverified[@]})); then
     printf "%s's work that is not on Gitea, or could not be checked:\n" "$user"
     printf '  %s\n' "${unverified[@]}"
-    printf 'Details: fnkc-ctl admin remove-project %s <project>\n' "$user"
+    printf 'Details: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin remove-project %s <project>\n' "$user"
     how=''
     [[ "$report" != *'is running: stop it first'* ]] ||
-      how=" and stop the running projects (or stop them: fnkc-ctl admin stop-all $user)"
+      how=" and stop the running projects (or stop them: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin stop-all $user)"
     printf '%s: warning: not revoked: ask %s to push the work to Gitea%s, then run this again; or add --lose-work to revoke at once, without the check\n' \
       "$FNKC_LOG_TAG" "$user" "$how" >&2
     users_fail 'not revoked: work not on Gitea or not checked'
@@ -94,7 +94,7 @@ journal_set stopped "$(joined "${stopped[@]}")" failed "$(joined "${failed[@]}")
 ((${#stopped[@]} == 0)) || printf 'stopped: %s\n' "$(joined "${stopped[@]}")"
 # The check refused running projects, so these were opened after it: their work since then is not checked.
 if ((checked && ${#stopped[@]})); then
-  printf '%s: warning: opened after the check: %s; see what is not on Gitea: fnkc-ctl admin remove-project %s <project>\n' \
+  printf '%s: warning: opened after the check: %s; see what is not on Gitea: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin remove-project %s <project>\n' \
     "$FNKC_LOG_TAG" "$(joined "${stopped[@]}")" "$user" >&2
 fi
 if ((${#failed[@]})); then
@@ -115,9 +115,9 @@ if ((rc == 0)); then
     "$_USERS_TMP/left.json")"
   if [[ -n "$left" ]]; then
     printf '%s\n' "$left"
-    printf 'See what deleting one would lose: fnkc-ctl admin remove-project %s <project>\n' "$user"
+    printf 'See what deleting one would lose: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin remove-project %s <project>\n' "$user"
   fi
 else
-  printf '%s: warning: could not list what is left of %s; see fnkc-ctl admin projects %s\n' \
+  printf '%s: warning: could not list what is left of %s; see sudo /opt/fnkc-ctl-sh/fnkc-ctl admin projects %s\n' \
     "$FNKC_LOG_TAG" "$user" "$user" >&2
 fi

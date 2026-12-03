@@ -361,7 +361,7 @@ async function checkHosts(cfg: ClientConfig, log: Logger, c: Ctx): Promise<Check
         out.push({
           name, ok: false, detail: msg,
           fix: /permission denied/i.test(msg)
-            ? 'The server does not know your key yet: send your .pub file to its admin (fnkc-ctl admin add-user)'
+            ? 'The server does not know your key yet: send your .pub file to its admin (sudo /opt/fnkc-ctl-sh/fnkc-ctl admin add-user)'
             : 'Check the network (VPN?) and the address in FNKC Projects SH -> Hosts',
         });
       }

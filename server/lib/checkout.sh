@@ -32,16 +32,47 @@ source "$FNKC_LIB/images.sh"
 readonly CHECKOUT_READ_SECONDS=20
 # The helper prints two lines and one file of at most 64 KiB; anything much larger is refused before it is read.
 readonly CHECKOUT_OUTPUT_MAX=135168
-# positron-remote's CHECKOUT_SCRIPT, unchanged: the checkout's origin, HEAD and container.json, or a ready
-# initialization's request (repository, revision) and manifest; exit 44: no checkout yet. Files are read only if they
-# are regular (no symlinks, FIFOs or devices) and at most 64 KiB.
-# shellcheck disable=SC2016 # expanded by the helper's sh, not here
-CHECKOUT_SCRIPT='r() { if [ ! -f "$1" ] || [ -L "$1" ]; then echo "$1 is not a regular file" >&2; return 1; fi; '
-CHECKOUT_SCRIPT+='if [ "$(($(wc -c < "$1")))" -gt 65536 ]; then echo "$1 is too large (over 64 KiB)" >&2; return 1; fi; head -c 65536 "$1"; }; '
-CHECKOUT_SCRIPT+='if [ -d /work/.fnkc-init ]; then if [ -f /work/.fnkc-init/ready ]; then req=$(r /work/.fnkc-init/request) || exit 1; printf "%s\n" "$req" | sed -n 1,2p; '
-CHECKOUT_SCRIPT+='if [ -e /work/container.json ] || [ -L /work/container.json ]; then r /work/container.json; else r /work/.fnkc-init/repo/container.json; fi; exit; '
-CHECKOUT_SCRIPT+='else exit 44; fi; fi; if [ ! -d /work/.git ]; then [ -z "$(ls -A /work)" ] && exit 44; echo "nonempty project volume has no .git directory" >&2; exit 1; fi; '
-CHECKOUT_SCRIPT+='git -C /work config --get remote.origin.url; git -C /work rev-parse HEAD; r /work/container.json'
+# The checkout's origin, HEAD and container.json, or a ready initialization's request and manifest. Files
+# must be regular (no symlinks, FIFOs or devices) and at most 64 KiB. Exit 44 means no checkout yet.
+# Exit 45 carries a project diagnostic on stdout, separately from the Docker CLI's stderr.
+IFS= read -r -d '' CHECKOUT_SCRIPT <<'FNKC_CHECKOUT_SCRIPT' || true
+checkout_error() {
+  printf '@@fnkc:checkout-error %.500s\n' "$1"
+  exit 45
+}
+
+check_project_file() {
+  file="$1"
+  if [ ! -f "$file" ] || [ -L "$file" ]; then checkout_error "$file is not a regular file"; fi
+  size=$(wc -c 2>/dev/null <"$file") || checkout_error "cannot read $file"
+  if [ "$size" -gt 65536 ]; then checkout_error "$file is too large (over 64 KiB)"; fi
+}
+
+if [ -d /work/.fnkc-init ]; then
+  [ -f /work/.fnkc-init/ready ] || exit 44
+  check_project_file /work/.fnkc-init/request
+  request=$(head -c 65536 /work/.fnkc-init/request 2>/dev/null) ||
+    checkout_error 'cannot read /work/.fnkc-init/request'
+  manifest=/work/.fnkc-init/repo/container.json
+  if [ -e /work/container.json ] || [ -L /work/container.json ]; then manifest=/work/container.json; fi
+  check_project_file "$manifest"
+  printf '%s\n' "$request" | sed -n '1,2p'
+  head -c 65536 "$manifest"
+  exit
+fi
+if [ ! -d /work/.git ]; then
+  entries=$(ls -A /work 2>/dev/null) || checkout_error 'cannot list the project volume'
+  [ -n "$entries" ] || exit 44
+  checkout_error 'nonempty project volume has no .git directory'
+fi
+origin=$(git -C /work config --get remote.origin.url 2>&1) ||
+  checkout_error "${origin:-cannot read the checkout's Git origin}"
+head=$(git -C /work rev-parse --verify HEAD 2>&1) ||
+  checkout_error "${head:-cannot read the checkout's Git HEAD}"
+check_project_file /work/container.json
+printf '%s\n' "$origin" "$head"
+head -c 65536 /work/container.json
+FNKC_CHECKOUT_SCRIPT
 readonly CHECKOUT_SCRIPT
 # jq filters over the helper's raw output (-R -s): its non-blank lines; a value with control characters as "?".
 readonly CHECKOUT_LINES_JQ='split("\n") | map(select(test("\\S")))'
@@ -60,28 +91,20 @@ _checkout_volume() {
       printf 'absent\n'
       return 0
     fi
-    die "cannot inspect project volume: $(_docker_why)"
+    refuse "cannot inspect project volume: $(_docker_why)"
   fi
   jq -e 'type == "array" and length == 1 and (.[0] | type) == "object"' <<<"$DOCKER_OUT" >/dev/null 2>&1 ||
     die "cannot inspect project volume: unexpected answer from docker volume inspect $volume"
   if jq -e --arg r "$LABEL_RESTORE" '.[0].Labels // {} | objects | has($r)' <<<"$DOCKER_OUT" >/dev/null; then
-    die "refusing volume $volume: it holds a restored archive (label $LABEL_RESTORE), not the project's own data; ask an administrator to inspect and remove it (docs/operations.md, restore)"
+    refuse "refusing volume $volume: it holds a restored archive (label $LABEL_RESTORE), not the project's own data; ask an administrator to inspect and remove it (docs/operations.md, restore)"
   fi
-  is_owned volume "$user" "$project" "$DOCKER_OUT" || die "refusing volume not owned by this user/project: $volume"
+  is_owned volume "$user" "$project" "$DOCKER_OUT" || refuse "refusing volume not owned by this user/project: $volume"
   printf 'present\n'
 }
 
-# _checkout_why <file>: the helper's last stderr line, trimmed and at most 500 characters.
-_checkout_why() {
-  local why
-  why="$(tail -n 1 -- "$1" | head -c 2000)" || why=''
-  why="${why#"${why%%[![:space:]]*}"}"
-  why="${why%"${why##*[![:space:]]}"}"
-  printf '%s' "${why:0:500}"
-}
-
 checkout_read() {
-  local user="${1-}" project="${2-}" ref="${3-}" dir="${4-}" repository="${5-}" volume size origin head image found
+  local user="${1-}" project="${2-}" ref="${3-}" dir="${4-}" repository="${5-}" volume size origin head image found why
+  local error_prefix='@@fnkc:checkout-error '
   check_user "$user"
   check_project "$project"
   is_match 'sha256:[0-9a-f]{64}' "$ref" 71 || die "checkout_read: invalid image ID"
@@ -90,14 +113,24 @@ checkout_read() {
   found="$(_checkout_volume "$user" "$project" "$volume")"
   [[ "$found" == present ]] || return 0
 
-  run_helper -o "$dir/checkout.out" -e "$dir/checkout.err" read "$user" "$project" "$CHECKOUT_READ_SECONDS" '0 44' -- \
+  run_helper -o "$dir/checkout.out" -e "$dir/checkout.err" read "$user" "$project" "$CHECKOUT_READ_SECONDS" '0 44 45' -- \
     "${CHECKOUT_READ_HELPER[@]}" -v "$volume:/work:ro" --entrypoint sh -- "$ref" -c "$CHECKOUT_SCRIPT"
   ((HELPER_STATUS != 44)) || return 0
-  ((HELPER_STATUS != 124)) || die "cannot read existing checkout: timed out after $CHECKOUT_READ_SECONDS s"
-  ((HELPER_STATUS == 0)) ||
-    die "cannot read existing checkout: $(_checkout_why "$dir/checkout.err")"
+  ((HELPER_STATUS != 124)) || refuse "cannot read existing checkout: timed out after $CHECKOUT_READ_SECONDS s"
+  if ((HELPER_STATUS != 0)); then
+    DOCKER_STATUS="$HELPER_STATUS" DOCKER_ERR="$(tail -c 2000 -- "$dir/checkout.err")"
+    if ((HELPER_STATUS == 45)); then
+      # Read only the bounded diagnostic, even if the helper writes unexpected output.
+      IFS= read -r -n "$((${#error_prefix} + 500))" why <"$dir/checkout.out" || true
+      if [[ "$why" == "$error_prefix"?* ]]; then
+        if [[ -n "$DOCKER_ERR" ]]; then _docker_why >/dev/null; fi
+        refuse "cannot read existing checkout: $(_fnkc_oneline "${why#"$error_prefix"}")"
+      fi
+    fi
+    refuse "cannot read existing checkout: $(_docker_why)"
+  fi
   size="$(wc -c <"$dir/checkout.out")"
-  ((${size//[^0-9]/} <= CHECKOUT_OUTPUT_MAX)) || die "cannot read existing checkout: its output is too large"
+  ((${size//[^0-9]/} <= CHECKOUT_OUTPUT_MAX)) || refuse "cannot read existing checkout: its output is too large"
 
   # origin, HEAD, then container.json (checkout.stdout.trim().split('\n')), split by jq in linear time (bash pattern
   # removal on long hostile text is quadratic). Blank lines are skipped; control characters in origin and HEAD
@@ -105,18 +138,18 @@ checkout_read() {
   jq -Rsj "$CHECKOUT_LINES_JQ"' | .[2:] | join("\n")' <"$dir/checkout.out" >"$dir/checkout.manifest"
   origin="$(jq -Rsr "$CHECKOUT_LINES_JQ"' | .[0] // "" | '"$CHECKOUT_PRINTABLE_JQ" <"$dir/checkout.out")"
   head="$(jq -Rsr "$CHECKOUT_LINES_JQ"' | .[1] // "" | '"$CHECKOUT_PRINTABLE_JQ" <"$dir/checkout.out")"
-  grammar_value repository "$origin" || die "${GRAMMAR_ERROR:0:500}"
+  grammar_value repository "$origin" || refuse "${GRAMMAR_ERROR:0:500}"
   origin="$GRAMMAR_VALUE"
   if [[ -n "$repository" && "$origin" != "$repository" ]]; then
-    die "the checkout of $project on this host belongs to another repository ($origin)"
+    refuse "the checkout of $project on this host belongs to another repository ($origin)"
   fi
-  grammar_value commit "$head" || die "${GRAMMAR_ERROR:0:500}"
+  grammar_value commit "$head" || refuse "${GRAMMAR_ERROR:0:500}"
   head="$GRAMMAR_VALUE"
   # One JSON value whose image is a string without control characters (manifestImage); images_check does the rest.
-  jq -e -s 'length == 1' <"$dir/checkout.manifest" >/dev/null 2>&1 || die 'container.json is not valid JSON'
+  jq -e -s 'length == 1' <"$dir/checkout.manifest" >/dev/null 2>&1 || refuse 'container.json is not valid JSON'
   image="$(jq -r -s '.[0] | objects | .image | strings | select(explode | all(. > 31 and . != 127))' \
     <"$dir/checkout.manifest")" || image=''
-  [[ -n "$image" ]] || die 'container.json must contain an image digest'
+  [[ -n "$image" ]] || refuse 'container.json must contain an image digest'
   images_check "$image"
   jq -cn --arg repository "$origin" --arg revision "$head" --arg image "$image" \
     '{repository: $repository, revision: $revision, image: $image}'

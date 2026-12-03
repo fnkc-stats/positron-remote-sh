@@ -13,7 +13,8 @@ setup() {
   setup_gateway
   export FNKC_LOG=stderr
   set_config --arg d "$BATS_TEST_TMPDIR/locks" --arg s "$BATS_TEST_TMPDIR/staging" \
-    '.lockDir = $d | .imageStagingDir = $s | .allowedImages = ["ghcr.io/fnkc-stats/r-env"]'
+    '.lockDir = $d | .imageStagingDir = $s | .allowedImages = ["ghcr.io/fnkc-stats/r-env"]
+    | .requireProvenance = false'
   B=fnkcsh-alice-proj
   CID="$(printf 'c%.0s' {1..64})"
   NID="$(printf 'e%.0s' {1..64})"
@@ -320,13 +321,23 @@ refute_removed() {
   refute_called docker
 }
 
-@test "remove-check: a failing helper surfaces with its last error line" {
+@test "remove-check: a failing Docker helper keeps stderr in the journal" {
   project
-  printf 'first\ntar: /work: Cannot open: Permission denied\n' >"$FAKE_DIR/helper.err"
-  printf '2\n' >"$FAKE_DIR/helper.status"
+  printf 'Error response from daemon: storage unavailable\n' >"$FAKE_DIR/helper.err"
+  printf '125\n' >"$FAKE_DIR/helper.status"
   run --separate-stderr gateway 'agent remove-check proj'
   assert_status 1
-  [[ "$(field .error)" == "could not read the project's volumes: tar: /work: Cannot open: Permission denied" ]]
+  [[ "$(field .error)" == "could not read the project's volumes: docker failed with exit code 125 (details in the server journal)" ]]
+  [[ "$output$stderr" != *'storage unavailable'* ]]
+  journal_lines | tail -1 | grep -qF 'docker: Error response from daemon: storage unavailable'
+}
+
+@test "remove-check: the Git diagnostic in the report is still available" {
+  project
+  printf '@@fnkc:content\n%s\n@@fnkc:error\nfatal: bad object\n@@fnkc:top\nfile\n' "$HEX" >"$FAKE_DIR/helper.out"
+  run --separate-stderr gateway 'agent remove-check proj'
+  assert_status 0
+  [[ "$(field .result.git.error)" == 'fatal: bad object' ]]
 }
 
 @test "remove-check: output without a content hash refuses deletion" {
@@ -366,6 +377,36 @@ refute_removed() {
   fake_calls docker | grep -qF -- "--entrypoint bash -- $id -c"
   [[ "$(reply_field '.result | has("container") or has("network")')" == false ]]
   refute grep -q '^docker diff ' "$FAKE_DIR/calls.log"
+}
+
+@test "remove-check: with requireProvenance only a marked container's image or a verified trusted image reads" {
+  project
+  local pin="ghcr.io/fnkc-stats/r-env@sha256:$HEX" id verified="$BATS_TEST_TMPDIR/verified" policy
+  policy='fnkc-stats/positron-remote|.github/workflows/positron.yml|refs/heads/main'
+  set_config --arg v "$verified" '.requireProvenance = true | .verifiedDir = $v'
+  mkdir -p -- "$verified"
+  id="sha256:$(printf 'b%.0s' {1..64})"
+  printf '%s\n' "$id" >"$FAKE_DIR/image-ids"
+  jq -cn --arg id "$id" --arg p "$pin" '{Id: $id, Created: "2026-01-01", RepoDigests: [$p], RepoTags: []}' |
+    tee "$FAKE_DIR/obj/image/$id" >"$FAKE_DIR/obj/image/${pin//\//_}"
+  # the container has no mark and the trusted image was never verified here: nothing mounts the volumes
+  run --separate-stderr gateway 'agent remove-check proj'
+  assert_status 1
+  [[ "$(field .error)" == 'cannot fingerprint all project volumes; deletion is unavailable' ]]
+  refute grep -q '^docker run ' "$FAKE_DIR/calls.log"
+  # verified: it reads them
+  printf '%s' "$policy" >"$verified/$HEX"
+  check
+  fake_calls docker | grep -qF -- "--entrypoint bash -- $id -c"
+  # the container's current mark: its own image reads them
+  rm -f -- "$verified/$HEX"
+  : >"$FAKE_DIR/calls.log"
+  jq -c --arg pin "$pin" '.Config.Env = ["FNKC_IMAGE_DIGEST=" + $pin]
+    | .Config.Labels["fnkcsh.provenance"] = $pin + "|fnkc-stats/positron-remote|.github/workflows/positron.yml"' \
+    "$FAKE_DIR/obj/container/$B" >"$FAKE_DIR/container.json"
+  mv -- "$FAKE_DIR/container.json" "$FAKE_DIR/obj/container/$B"
+  check
+  fake_calls docker | grep -qF -- "--entrypoint bash -- $IMG -c"
 }
 
 @test "remove-check: volumes without any trusted image cannot be fingerprinted" {

@@ -11,8 +11,7 @@
 #
 # Every running container on the host counts with its memory limit, one without a limit as the whole host memory
 # (helpers and other tools' containers included); the user's own are the running ones labelled fnkcsh.user=<user>.
-# A refusal calls fail_code (request.sh) when the caller has it, else dies with the message: a library never
-# answers the client itself.
+# A refusal goes through refuse --code (core.sh): the request's error reply in a gateway request, else a die.
 
 # shellcheck shell=bash
 [[ -n "${FNKC_CAPACITY_LOADED:-}" ]] && return 0
@@ -36,12 +35,6 @@ memory_bytes() {
   # Below 2^62 so that sums of a few of them never overflow bash arithmetic.
   ((n <= (1 << 62) / unit)) || die "memory size too large: '$value'"
   printf '%s\n' $((n * unit))
-}
-
-# _capacity_refuse <code> <message>
-_capacity_refuse() {
-  if declare -F fail_code >/dev/null; then fail_code "$1" "$2"; fi
-  die "$2"
 }
 
 # _capacity_gib <bytes>: like toFixed(1) of GiB, e.g. 3.5g.
@@ -69,7 +62,7 @@ _capacity_containers() {
     is_match '[0-9a-f]{12,64}' "$i" 64 || die "docker: unexpected container id in listing"
   done
   docker_capture -- container inspect -- "${idlist[@]}"
-  if ((DOCKER_STATUS != 0)) && ! _docker_only_missing; then die "cannot inspect containers: $(_docker_why)"; fi
+  if ((DOCKER_STATUS != 0)) && ! _docker_only_missing; then refuse "cannot inspect containers: $(_docker_why)"; fi
   printf '%s\n' "${DOCKER_OUT:-[]}"
 }
 
@@ -112,14 +105,14 @@ capacity_admit() {
     die "cannot inspect containers: unexpected output from docker"
 
   if ((CFG_MAX_PROJECTS_PER_USER == 0)); then
-    _capacity_refuse capacity \
+    refuse --code capacity \
       'this host admits no project starts at the moment (maxProjectsPerUser is 0); ask the administrator'
   fi
   if ((s[0] >= CFG_MAX_PROJECTS_PER_USER)); then
-    _capacity_refuse quota \
+    refuse --code quota \
       "concurrent project quota reached ($CFG_MAX_PROJECTS_PER_USER): stop another project (running: ${s[3]})"
   fi
-  if ((s[1] + requested > max_mem)); then _capacity_refuse quota 'per-user memory budget exceeded'; fi
+  if ((s[1] + requested > max_mem)); then refuse --code quota 'per-user memory budget exceeded'; fi
   available=$((host - reserve))
   if ((s[2] + requested > available)); then
     if [[ -n "${s[4]}" ]]; then
@@ -129,7 +122,7 @@ capacity_admit() {
     else
       cause="running containers already use $(_capacity_gib "${s[2]}") of $(_capacity_gib "$available"); stop another workload"
     fi
-    _capacity_refuse capacity "host capacity reserved or exhausted: $cause"
+    refuse --code capacity "host capacity reserved or exhausted: $cause"
   fi
   return 0
 }

@@ -223,7 +223,7 @@ refute_docker_verb() {
   run admin resolve-image "$IMAGE"
   assert_status 1
   assert_output_contains "no record of the upload of $IMAGE on this host"
-  assert_output_contains "fnkc-ctl admin record-image $IMAGE"
+  assert_output_contains "sudo /opt/fnkc-ctl-sh/fnkc-ctl admin record-image $IMAGE"
   record garbage
   run admin resolve-image "$IMAGE"
   assert_status 1
@@ -232,6 +232,31 @@ refute_docker_verb() {
   run admin resolve-image "$IMAGE"
   assert_status 1
   assert_output_contains "image not on this host: $IMAGE"
+}
+
+@test "resolve-image tells a non-root caller to use sudo when the upload record is inaccessible" {
+  uploaded "$ID_A"
+  record "$ID_A"
+  chmod 600 -- "$STAGING"
+  run --separate-stderr admin resolve-image "$IMAGE"
+  chmod 700 -- "$STAGING"
+  assert_status 1
+  [[ "$stderr" == *"reading the upload record requires root"* ]]
+  [[ "$stderr" == *"sudo /opt/fnkc-ctl-sh/fnkc-ctl admin resolve-image"* ]]
+  [[ "$stderr" != *"no record of the upload"* ]]
+
+  chmod 000 -- "$RECORD"
+  run --separate-stderr admin resolve-image "$IMAGE"
+  chmod 600 -- "$RECORD"
+  assert_status 1
+  [[ "$stderr" == *"reading the upload record requires root"* ]]
+
+  pulled "$ID_A"
+  chmod 600 -- "$STAGING"
+  run --separate-stderr admin resolve-image "$IMAGE"
+  chmod 700 -- "$STAGING"
+  assert_status 0
+  [ "$output" = "$ID_A" ]
 }
 
 @test "resolve-image: unpinned, not allowed or unverified images are refused before any docker call" {
@@ -247,11 +272,11 @@ refute_docker_verb() {
   assert_output_contains 'has not passed provenance verification on this host'
   run admin resolve-image
   assert_status 1
-  assert_output_contains 'usage: fnkc-ctl admin resolve-image'
+  assert_output_contains 'usage: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin resolve-image'
   run admin resolve-image "$IMAGE" "$IMAGE"
-  assert_output_contains 'usage: fnkc-ctl admin resolve-image'
+  assert_output_contains 'usage: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin resolve-image'
   run admin resolve-image --bogus "$IMAGE"
-  assert_output_contains 'usage: fnkc-ctl admin resolve-image'
+  assert_output_contains 'usage: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin resolve-image'
   refute_called docker
 }
 

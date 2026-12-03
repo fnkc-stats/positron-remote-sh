@@ -16,7 +16,8 @@ setup() {
   export FNKC_LOG=stderr
   LOCKS="$BATS_TEST_TMPDIR/locks"
   set_config --arg d "$LOCKS" --arg s "$BATS_TEST_TMPDIR/staging" \
-    '.lockDir = $d | .imageStagingDir = $s | .allowedImages = ["ghcr.io/fnkc-stats/r-env"]'
+    '.lockDir = $d | .imageStagingDir = $s | .allowedImages = ["ghcr.io/fnkc-stats/r-env"]
+    | .requireProvenance = false'
   B=fnkcsh-alice-proj
   CID="$(printf 'c%.0s' {1..64})"
   IMG="sha256:$(printf 'a%.0s' {1..64})"
@@ -72,6 +73,7 @@ helper() {
     prev="$a"
   done
   script="${script//\/work/$FAKE_DIR/root}"
+  [[ ! -f "$FAKE_DIR/helper.err" ]] || cat -- "$FAKE_DIR/helper.err" >&2
   exec sh -c "$script"
 }
 case "$1" in
@@ -234,6 +236,57 @@ refute_read() {
   grep -qF -- "--entrypoint sh -- $TID -c " "$FAKE_DIR/calls.log"
 }
 
+# provenance <pin>...: requireProvenance on, with only these pins verified on this host under the default policy.
+provenance() {
+  local pin
+  set_config --arg v "$BATS_TEST_TMPDIR/verified" '.requireProvenance = true | .verifiedDir = $v'
+  rm -rf -- "$BATS_TEST_TMPDIR/verified"
+  mkdir -p -- "$BATS_TEST_TMPDIR/verified"
+  for pin in "$@"; do
+    printf '%s' 'fnkc-stats/positron-remote|.github/workflows/positron.yml|refs/heads/main' \
+      >"$BATS_TEST_TMPDIR/verified/${pin##*@sha256:}"
+  done
+}
+# marked <mark>: the stopped project container, created from $PIN, with that fnkcsh.provenance label.
+marked() {
+  jq -cn --arg id "$CID" --arg img "$IMG" --arg n "/$B" --arg repo "$REPOSITORY" --arg pin "$PIN" --arg m "$1" '
+    {Id: $id, Name: $n, Image: $img, State: {Running: false},
+     Config: {Env: ["FNKC_IMAGE_DIGEST=" + $pin], Labels: {"fnkcsh.managed": "1", "fnkcsh.user": "alice",
+       "fnkcsh.project": "proj", "fnkcsh.repository": $repo, "fnkcsh.provenance": $m}}}' >"$FAKE_DIR/obj/container/$B"
+}
+
+@test "checkout: with requireProvenance only a marked container's image or a verified trusted image reads it" {
+  provenance
+  container false
+  volume
+  helper_out "$REPOSITORY" "$REV" "{\"image\": \"$NEWPIN\"}"
+  # no mark, no verified image: unknown, nothing mounts the volume
+  query
+  [[ "$(reply_field '[.result.checkout, .result.reason]')" == '["unknown","this host has no environment image to read the checkout with"]' ]]
+  refute_read
+  # a trusted image whose digest was never verified here is not used either
+  trusted "$TID" "$NEWPIN"
+  query
+  [[ "$(reply_field .result.checkout)" == '"unknown"' ]]
+  refute_read
+  # once verified it reads the checkout, and its pin is discovered
+  provenance "$NEWPIN"
+  query
+  [[ "$(reply_field '[.result.checkout, .result.image]')" == "[\"present\",\"$NEWPIN\"]" ]]
+  grep -qF -- "--entrypoint sh -- $TID -c " "$FAKE_DIR/calls.log"
+  # a mark of another policy is not current; the current one lets the container's own image read it
+  : >"$FAKE_DIR/calls.log"
+  provenance
+  marked "$PIN|other/repo|.github/workflows/positron.yml"
+  query
+  [[ "$(reply_field .result.checkout)" == '"unknown"' ]]
+  refute_read
+  marked "$PIN|fnkc-stats/positron-remote|.github/workflows/positron.yml"
+  query
+  [[ "$(reply_field '[.result.checkout, .result.image]')" == "[\"present\",\"$NEWPIN\"]" ]]
+  grep -qF -- "--entrypoint sh -- $IMG -c " "$FAKE_DIR/calls.log"
+}
+
 # --- refusals and failures: unknown with the reason -----------------------------------------------------------
 
 @test "checkout: a restored-archive volume or one that is not the user's is never mounted" {
@@ -261,9 +314,11 @@ refute_read() {
 @test "checkout: docker and helper failures surface as unknown with their reason" {
   container false
   volume
-  helper_fails 1 $'fatal: something\n/work/container.json is not a regular file'
+  helper_fails 125 'Error response from daemon: storage unavailable'
   query
-  [[ "$(reason)" == 'cannot read existing checkout: /work/container.json is not a regular file' ]]
+  [[ "$(reason)" == 'cannot read existing checkout: docker failed with exit code 125 (details in the server journal)' ]]
+  [[ "$output$stderr" != *'storage unavailable'* ]]
+  journal_lines | tail -1 | grep -qF 'docker: Error response from daemon: storage unavailable'
   helper_fails 124 ''
   query
   [[ "$(reason)" == 'cannot read existing checkout: timed out after 20 s' ]]
@@ -336,6 +391,59 @@ refute_read() {
   refute_read
 }
 
+# hold_project <seconds> <command...>: hold the project lock in the background, as a start or removal does, and
+# run the command just before giving it back; returns once the lock is held.
+hold_project() {
+  local lock="$LOCKS/project-alice-proj.kernel"
+  mkdir -p -- "$LOCKS"
+  : >"$lock"
+  rm -f -- "$FAKE_DIR/held"
+  flock "$lock" bash -c ': >"$1/held"; sleep "$2"; shift 2; "$@"' _ "$FAKE_DIR" "$@" &
+  HOLDER=$!
+  while [[ ! -e "$FAKE_DIR/held" ]]; do sleep 0.05; done
+}
+
+@test "checkout: a start that changes the container while it holds the lock: reply and read use the new one" {
+  # The start will replace it with the user's running container of $REPOSITORY from $IMG, then let go.
+  container true
+  mv -- "$FAKE_DIR/obj/container/$B" "$BATS_TEST_TMPDIR/next"
+  # Before: a stopped container of another repository with another image.
+  container false
+  jq -c --arg t "$TID" '.Image = $t | .Config.Labels["fnkcsh.repository"] = "ssh://git@git.example.org/team/other.git"' \
+    "$FAKE_DIR/obj/container/$B" >"$BATS_TEST_TMPDIR/stale" && mv -- "$BATS_TEST_TMPDIR/stale" "$FAKE_DIR/obj/container/$B"
+  volume
+  helper_out "$REPOSITORY" "$REV" "{\"image\": \"$PIN\"}"
+  hold_project 1.5 mv -- "$BATS_TEST_TMPDIR/next" "$FAKE_DIR/obj/container/$B"
+  query
+  wait "$HOLDER"
+  [[ "$(result)" == "$(jq -cn --arg r "$REPOSITORY" --arg v "$REV" --arg i "$PIN" \
+    '{container: {repository: $r, running: true}, checkout: "present", repository: $r, revision: $v, image: $i}')" ]]
+  grep -q "^docker run .* --entrypoint sh -- $IMG -c " "$FAKE_DIR/calls.log"
+  refute grep -q -- "$TID" "$FAKE_DIR/calls.log"
+}
+
+@test "checkout: a removal while the lock is held: no container and no checkout, never the stale container" {
+  container false
+  volume
+  helper_out "$REPOSITORY" "$REV" "{\"image\": \"$PIN\"}"
+  hold_project 1.5 rm -f -- "$FAKE_DIR/obj/container/$B" "$FAKE_DIR/obj/volume/$B-project"
+  query
+  wait "$HOLDER"
+  [[ "$(result)" == '{"checkout":"none"}' ]]
+  refute_read
+}
+
+@test "checkout: a busy lock still reports the container, read after the wait" {
+  container true
+  volume
+  hold_project 8 true
+  query
+  kill "$HOLDER" 2>/dev/null || true
+  [[ "$(reply_field .result.container)" == "$(jq -cn --arg r "$REPOSITORY" '{repository: $r, running: true}')" ]]
+  [[ "$(reply_field .result.checkout)" == '"unknown"' ]]
+  refute_read
+}
+
 # --- CHECKOUT_SCRIPT on real folders --------------------------------------------------------------------------
 
 real() {
@@ -361,6 +469,20 @@ real() {
   rm -rf -- "$R/.git"
   query
   [[ "$(reason)" == 'cannot read existing checkout: nonempty project volume has no .git directory' ]]
+}
+
+@test "checkout script: a Git failure is reported separately from Docker stderr" {
+  command -v git >/dev/null || skip 'needs git'
+  real
+  git -C "$R" init -q
+  git -C "$R" remote add origin "$REPOSITORY"
+  # The fake runs the helper, with an independent Docker diagnostic on stderr.
+  printf '%s\n' 'Error response from daemon: storage unavailable' >"$FAKE_DIR/helper.err"
+  query
+  [[ "$(reason)" == 'cannot read existing checkout: fatal: '* ]]
+  [[ "$output$stderr" != *'storage unavailable'* ]]
+  [[ "$(reason)$stderr" != *"$REPOSITORY"* ]]
+  journal_lines | tail -1 | grep -qF 'docker: Error response from daemon: storage unavailable'
 }
 
 @test "checkout script: an initialization counts only when ready; its request and manifest are read" {

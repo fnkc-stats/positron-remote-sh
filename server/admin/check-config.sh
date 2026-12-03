@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# fnkc-ctl admin check-config [--account <name>] [--agent-config <file>] [file]
+# sudo /opt/fnkc-ctl-sh/fnkc-ctl admin check-config [--account <name>] [--agent-config <file>] [file]
 #
 # Prints the settings in force, defaults filled in, as pretty JSON; warns on stderr about keys that are not settings
 # (with the setting a key is probably a typo of). Exit 1 with the reason when the file is invalid. Root is not
@@ -12,7 +12,7 @@ FNKC_LIB="${FNKC_LIB:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)}"
 source "$FNKC_LIB/config.sh"
 
 usage() {
-  die "usage: fnkc-ctl admin check-config [--account <name>] [--agent-config <file>] [file]"
+  die "usage: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin check-config [--account <name>] [--agent-config <file>] [file]"
 }
 
 account=fnkcsh option_file="" file="" have_file=0

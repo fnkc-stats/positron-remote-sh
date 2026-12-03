@@ -17,8 +17,12 @@
 #      container afresh; the recovery container then stays until a start succeeds;
 #   2. the image to run (the pinned image, or positronImage.image with its r-env.base label equal to the pin) is
 #      resolved by images_environment (images.sh): missing → code image-missing with {image, arch} (unless the
-#      container runs and the host has no such image at all: step 4); then the existing checkout is read with that
-#      image ID, or the running container's own (checkout.sh checkout_read): a checkout of another repository is
+#      container runs and the host has no such image at all: step 4); then the existing checkout is read
+#      (checkout.sh checkout_read) only with an image accepted under the active policy (checkout_helper): without
+#      requireProvenance that image ID, or the running container's own; with it, that image ID when its digest passed
+#      verification here, else the container's own when it carries the current verified-image mark, else that image
+#      ID once the request's proof verifies it (refused as in step 5 before any helper runs). A checkout of another
+#      repository is
 #      refused, and its revision and pinned image take precedence over the request's (a positronImage request whose
 #      pin the checkout does not share → code checkout-pins with checkoutPins, so the client chooses for that pin);
 #      a changed pin is resolved again. The host's and the image's architecture must agree and the image must serve
@@ -80,23 +84,6 @@ readonly READY_HEALTH='kill -0 "$(cat /run/fnkc-sshd.pid)" && /usr/sbin/sshd -t'
 readonly ID_RE='[0-9a-f]{64}' IMAGE_ID_RE='sha256:[0-9a-f]{64}'
 
 # --- helpers ----------------------------------------------------------------------------------------------------
-
-# user_check [-o <file>] <command...>: run a library check whose refusal (die) is meant for the user, and answer its
-# message as the request's error; its stdout goes to <file> (default: nowhere). In a background job, so errexit stays
-# on inside the check (an `||` would turn it off).
-user_check() {
-  local errf="$FNKC_REQ_DIR/start-check" rc=0 msg out=/dev/null
-  if [[ "${1-}" == -o ]]; then
-    out="$2"
-    shift 2
-  fi
-  "$@" 2>"$errf" >"$out" &
-  wait "$!" || rc=$?
-  ((rc != 0)) || return 0
-  msg="$(tail -n 1 -- "$errf")"
-  msg="${msg#"$FNKC_LOG_TAG: "}"
-  fail "${msg:-start: check failed (status $rc)}"
-}
 
 # enrolled_key: the user's key as serve.sh reads it (first 16 KiB, trimmed), checked; empty when gone or invalid.
 enrolled_key() {
@@ -325,11 +312,11 @@ repository="$GRAMMAR_VALUE"
 [[ "$(repository_name "$repository")" == "$project" ]] || fail 'project name does not match repository'
 check_value commit "${f[3]}"
 revision="$GRAMMAR_VALUE"
-user_check images_check "${f[4]}"
+images_check "${f[4]}"
 image="${f[4]}"
 variant=''
 if [[ "${f[7]}" == 1 ]]; then
-  user_check images_check "${f[8]}"
+  images_check "${f[8]}"
   variant="${f[8]}"
 fi
 check_value version "${f[5]}"
@@ -359,11 +346,57 @@ environment() {
     fail_image_missing "environment image $run ($HOST_ARCH) is not on this host yet" "$run" "$HOST_ARCH"
 }
 environment
-# The existing checkout (also a ready initialization) takes precedence over the request: read with the image just
-# resolved, else the running container's own image ID, which adds no code the project did not already run.
+
+# verify_provenance: provenance_verify of the image to run with the request's proof, or the refusal (provenance-refused,
+# or no code for a missing or oversized proof: an old client).
+verify_provenance() {
+  provenance_verify "$run" "$FNKC_STDIN_FILE"
+  if [[ "$PROVENANCE_OK" != true ]]; then
+    if [[ -n "$PROVENANCE_CODE" ]]; then fail_code "$PROVENANCE_CODE" "$PROVENANCE_ERROR"; fi
+    fail "$PROVENANCE_ERROR"
+  fi
+}
+
+# checkout_helper: sets helper_id, the image ID the checkout helper runs, accepted under the active policy
+# (provenance.sh); the helper mounts the user's volume. Without requireProvenance: the image just resolved, else the
+# running container's own, which adds no code the project did not already run. With it: the image just resolved when
+# its digest passed verification on this host, else the container's own when it carries the current verified-image
+# mark, else the image just resolved once the request's proof verifies it; a running container with neither is refused.
+checkout_helper() {
+  local own
+  helper_id=''
+  if [[ "$CFG_REQUIRE_PROVENANCE" != true ]]; then
+    helper_id="${ENV_ID:-$running_id}"
+    return 0
+  fi
+  if [[ -n "$ENV_ID" && "$ENV_TRUSTED" == true ]]; then
+    provenance_verified "$run"
+    if [[ "$PROVENANCE_OK" == true ]]; then
+      helper_id="$ENV_ID"
+      return 0
+    fi
+  fi
+  if [[ -n "$c" ]]; then
+    provenance_container_marked "$c"
+    if [[ "$PROVENANCE_OK" == true ]]; then
+      own="$(jq -r '.[0].Image // "" | strings' <<<"$c")"
+      is_match "$IMAGE_ID_RE" "$own" 71 || die "cannot inspect container: unexpected image ID from docker"
+      helper_id="$own"
+      return 0
+    fi
+  fi
+  # Only a running container keeps an untrusted or absent image (environment); without a mark it was never verified.
+  if [[ -z "$ENV_ID" || "$ENV_TRUSTED" != true ]]; then
+    fail 'project has no current verified-image mark; stop and reopen it to verify provenance'
+  fi
+  verify_provenance
+  helper_id="$ENV_ID"
+}
+
+# The existing checkout (also a ready initialization) takes precedence over the request.
+checkout_helper
 checkout_file="$FNKC_REQ_DIR/checkout"
-user_check -o "$checkout_file" checkout_read "$FNKC_USER" "$project" "${ENV_ID:-$running_id}" "$FNKC_REQ_DIR" \
-  "$repository"
+checkout_read "$FNKC_USER" "$project" "$helper_id" "$FNKC_REQ_DIR" "$repository" >"$checkout_file"
 if [[ -s "$checkout_file" ]]; then
   revision="$(jq -r '.revision' <"$checkout_file")"
   pinned="$(jq -r '.image' <"$checkout_file")"
@@ -377,11 +410,10 @@ fi
 [[ -n "$ENV_ID" ]] || start_pending
 
 docker_capture -- image inspect -- "$ENV_ID"
-((DOCKER_STATUS == 0)) || die "cannot inspect image: $(_docker_why)"
+((DOCKER_STATUS == 0)) || refuse "cannot inspect image: $(_docker_why)"
 img="$DOCKER_OUT"
 jq -e 'type == "array" and length == 1 and (.[0] | type) == "object"' <<<"$img" >/dev/null 2>&1 ||
   die "cannot inspect image: unexpected output from docker"
-user_check image_arch "$img"
 arch="$(image_arch "$img")"
 [[ "$arch" == "$HOST_ARCH" ]] || fail 'image architecture differs from host; use a native image or the remote server'
 if [[ -n "$variant" ]]; then
@@ -390,7 +422,7 @@ if [[ -n "$variant" ]]; then
     fail "$variant is not built on $image (its $IMAGE_LABEL_BASE label is '$base'): it would not run the project's environment"
   fi
 fi
-user_check check_positron "$img" "$run" "$version" "$commit"
+check_positron "$img" "$run" "$version" "$commit"
 
 ext="$(extensions_volume "$FNKC_USER" "$project" "$arch" "$commit")"
 create_args "$FNKC_USER" "$project" "$repository" "$run" "$arch" "$key" "$ext" "$HOST_CPUS"
@@ -411,13 +443,7 @@ fi
 # (an existing one was verified when it was created, and connect checks its mark): the request's proof
 # (provenanceBundle, provenanceSubject) unless the digest passed before (provenance.sh). A missing or oversized proof
 # (an old client) has no code.
-if [[ -z "$c" || "$changed" == true ]]; then
-  provenance_verify "$run" "$FNKC_STDIN_FILE"
-  if [[ "$PROVENANCE_OK" != true ]]; then
-    if [[ -n "$PROVENANCE_CODE" ]]; then fail_code "$PROVENANCE_CODE" "$PROVENANCE_ERROR"; fi
-    fail "$PROVENANCE_ERROR"
-  fi
-fi
+if [[ -z "$c" || "$changed" == true ]]; then verify_provenance; fi
 if [[ "$changed" == true ]]; then
   # A stopped container of another setup: set aside under the recovery name until its replacement is ready. After
   # recover a recovery container is left only by a failed removal (warned) or by someone else.

@@ -51,7 +51,7 @@ L='{"fnkcsh.managed":"1","fnkcsh.user":"alice","fnkcsh.project":"a.b"}'
     --label fnkcsh.managed=1 --label fnkcsh.user=alice --label fnkcsh.project=a.b
     --label "fnkcsh.repository=$REPO" --restart no --platform linux/amd64
     --label "fnkcsh.provenance=$IMG|fnkc-stats/positron-remote|.github/workflows/positron.yml"
-    --network fnkcsh-alice-a.b-net -p 127.0.0.1::22 --add-host gitea.example:10.0.0.5
+    --network fnkcsh-alice-a.b-net --add-host gitea.example:10.0.0.5
     --log-driver json-file --log-opt max-size=10m --log-opt max-file=3
     -e "SSH_PUBLIC_KEY=$KEY" -e FNKC_PROJECT=a.b -e "FNKC_IMAGE_DIGEST=$IMG" -e FNKC_IDLE_MINUTES=30
     -e FNKC_CRAN_MIRROR=https://mirror.truenetwork.ru/CRAN/ -e OMP_NUM_THREADS=2 -e OPENBLAS_NUM_THREADS=1
@@ -154,7 +154,7 @@ L='{"fnkcsh.managed":"1","fnkcsh.user":"alice","fnkcsh.project":"a.b"}'
   fake_reply -o '' -e 'Cannot connect to the Docker daemon' -s 1 -- docker info
   run lib container_host
   assert_status 1
-  assert_output_contains 'docker info --format: Cannot connect to the Docker daemon'
+  assert_output_contains 'docker info: Cannot connect to the Docker daemon'
 }
 
 @test "image_arch and check_positron" {
@@ -247,6 +247,20 @@ L='{"fnkcsh.managed":"1","fnkcsh.user":"alice","fnkcsh.project":"a.b"}'
   refute_called 'docker create'
 }
 
+@test "ensure_network: used-up address pools (both Docker wordings) are a capacity refusal that names the setting" {
+  local why
+  for why in 'Error response from daemon: all predefined address pools have been fully subnetted' \
+    'Error response from daemon: could not find an available, non-overlapping IPv4 address pool among the defaults to assign to the network'; do
+    fake_reply -o '' -e 'Error response from daemon: network fnkcsh-alice-a.b-net not found' -s 1 -- docker network inspect
+    fake_reply -o '' -e "$why" -s 1 -- docker network create
+    run lib 'ensure_network alice a.b'
+    assert_status 1
+    assert_output_contains 'host capacity reserved or exhausted: Docker has no free address range'
+    assert_output_contains 'default-address-pools'
+    refute_called 'docker create'
+  done
+}
+
 @test "create_container: setup and revision labels, the image and network IDs instead of names" {
   fake_reply -o "$CTR_ID" -- docker create
   run lib 'create_args alice a.b "$1" "$2" x64 "$3" "$4" 16; create_container "$5" "$6" "$7" "$8"' \
@@ -256,7 +270,7 @@ L='{"fnkcsh.managed":"1","fnkcsh.user":"alice","fnkcsh.project":"a.b"}'
   local line
   line="$(fake_calls docker)"
   [[ "$line" == "docker create --label fnkcsh.setup=$SETUP --label fnkcsh.revision=$REV --name fnkcsh-alice-a.b "* ]]
-  [[ "$line" == *" --network $NET_ID -p 127.0.0.1::22 "* ]]
+  [[ "$line" == *" --network $NET_ID --add-host "* && "$line" != *" -p "* ]]
   [[ "$line" == *" --entrypoint /usr/local/bin/fnkc-entrypoint -- $IMG_ID" ]]
   [[ "$line" == *"FNKC_IMAGE_DIGEST=$IMG "* && "$line" != *"-net "* ]]
 }
@@ -314,7 +328,7 @@ L='{"fnkcsh.managed":"1","fnkcsh.user":"alice","fnkcsh.project":"a.b"}'
   fake_reply -e 'Error: No such container: x' -s 1 -- docker cp
   run lib 'copy_scripts "$1"' "$CTR_ID"
   assert_status 1
-  assert_output_contains 'docker cp -: Error: No such container'
+  assert_output_contains 'docker cp: Error: No such container'
   [ -z "$(ls -A -- "$TMPDIR")" ]
   mkdir "$BATS_TEST_TMPDIR/c"
   cp -- "$REPO_ROOT/container/entrypoint.sh" "$BATS_TEST_TMPDIR/c/"

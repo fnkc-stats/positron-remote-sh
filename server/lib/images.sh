@@ -24,7 +24,8 @@
 #   images_provenance_verified <image>   sets IMAGE_PROVENANCE_OK: the digest passed provenance verification here
 #   images_trusted_environment        the image ID to read a user's volumes with when the project has no container
 #                                     (trustedEnvironmentImage): the newest image with a pin in allowedImages that
-#                                     image_on_host finds ready, never one picked by its name alone; nothing if none
+#                                     image_on_host finds ready, never one picked by its name alone, and with
+#                                     requireProvenance one whose digest passed verification here; nothing if none
 #   images_environment <image> [running-id]
 #                                     the start's image (environment): sets ENV_ID and ENV_TRUSTED, see below
 #
@@ -118,15 +119,15 @@ readonly IMAGES_CONTAINER_JQ='
 
 images_check() {
   local image="${1-}" repository a list=''
-  [[ -n "$image" ]] || die "no environment image given"
+  [[ -n "$image" ]] || refuse "no environment image given"
   is_match '[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}' "$image" 1024 ||
-    die "image must be pinned as repository@sha256:<64 lowercase hex digits>: ${image:0:200}"
+    refuse "image must be pinned as repository@sha256:<64 lowercase hex digits>: ${image:0:200}"
   repository="$(images_repository "$image")"
   for a in "${CFG_ALLOWED_IMAGES[@]}"; do
     [[ "$repository" != "$a" ]] || return 0
     list+="${list:+, }$a"
   done
-  die "image not allowed on this host: $image (allowed: $list)"
+  refuse "image not allowed on this host: $image (allowed: $list)"
 }
 
 images_repository() {
@@ -157,7 +158,7 @@ image_inspect() {
   docker_capture -- image inspect -- "$ref"
   if ((DOCKER_STATUS != 0)); then
     _docker_only_missing && return 0
-    die "cannot inspect image: $(_docker_why)"
+    refuse "cannot inspect image: $(_docker_why)"
   fi
   jq -ce 'if type == "array" and length == 1 and (.[0] | type) == "object" then .[0] else error("") end' \
     <<<"$DOCKER_OUT" 2>/dev/null || die "cannot inspect image: unexpected output from docker"
@@ -199,7 +200,7 @@ image_on_host() {
   pulled="$(image_inspect "$pinned")"
   if [[ -n "$pulled" ]] &&
     [[ "$(jq -r --arg p "$pinned" 'any((.RepoDigests // [])[]; . == $p)' <<<"$pulled")" != true ]]; then
-    die "Docker's image for $pinned does not carry that digest; refusing it"
+    refuse "Docker's image for $pinned does not carry that digest; refusing it"
   fi
   uploaded="$(image_inspect "$IMAGE_TAG")"
   tag_id=''
@@ -234,6 +235,21 @@ images_provenance_verified() {
   IMAGE_PROVENANCE_OK="$PROVENANCE_OK"
 }
 
+# A private directory can hide a record from the existence check. Check the nearest visible
+# parent for search permission, including when the staging or loaded directory appears absent.
+_images_upload_record_inaccessible() {
+  local record="$1" dir
+  if [[ -e "$record" ]]; then
+    [[ ! -r "$record" ]]
+    return
+  fi
+  dir="${record%/*}"
+  while [[ -n "$dir" && ! -e "$dir" ]]; do
+    dir="${dir%/*}"
+  done
+  [[ -d "$dir" && ! -x "$dir" ]]
+}
+
 images_resolve() {
   local image="${1-}" pinned record
   images_check "$image"
@@ -243,6 +259,12 @@ images_resolve() {
       die "$image has not passed provenance verification on this host; use an image a project here was opened with"
   fi
   image_on_host "$image"
+  if ((EUID != 0)) && [[ "$IMAGE_STATE" == unrecorded || "$IMAGE_STATE" == invalid ]]; then
+    record="$(images_loaded_record "$image")"
+    if _images_upload_record_inaccessible "$record"; then
+      die "reading the upload record requires root. Run sudo /opt/fnkc-ctl-sh/fnkc-ctl admin resolve-image $image"
+    fi
+  fi
   case "$IMAGE_STATE" in
     ready) printf '%s\n' "$IMAGE_ID" ;;
     absent) die "image not on this host: $image (open a project that pins it first)" ;;
@@ -250,7 +272,7 @@ images_resolve() {
       pinned="$(images_pin "$image")"
       die "no record of the upload of $image on this host (loaded by an older fnkc-ctl or by hand): its tag $IMAGE_TAG" \
         "cannot be trusted. Pull it by digest (docker pull $pinned), record it while a project container uses it" \
-        "(fnkc-ctl admin record-image $image), or use an image uploaded since the update"
+        "(sudo /opt/fnkc-ctl-sh/fnkc-ctl admin record-image $image), or use an image uploaded since the update"
       ;;
     invalid)
       record="$(images_loaded_record "$image")"
@@ -284,7 +306,7 @@ _images_inspect_all() {
   local -a ids=("$@")
   for ((i = 0; i < ${#ids[@]}; i += IMAGES_INSPECT_CHUNK)); do
     docker_capture -- "$kind" inspect -- "${ids[@]:i:IMAGES_INSPECT_CHUNK}"
-    if ((DOCKER_STATUS != 0)) && ! _docker_only_missing; then die "cannot inspect ${kind}s: $(_docker_why)"; fi
+    if ((DOCKER_STATUS != 0)) && ! _docker_only_missing; then refuse "cannot inspect ${kind}s: $(_docker_why)"; fi
     all+="${DOCKER_OUT:-[]}"$'\n'
   done
   jq -cs 'if all(.[]; type == "array") then add // [] else error("") end' <<<"$all" 2>/dev/null ||
@@ -514,8 +536,12 @@ images_trusted_environment() {
     # imageOnHost(...).catch(() => undefined): a pin that cannot be checked is skipped. In a plain subshell with
     # errexit on inside: as an `||` or `if` condition, errexit would be off in there.
     set +e
+    # Under requireProvenance only a pin verified here under the current policy (provenance_accepted).
     out="$(
       set -e
+      FNKC_REFUSE_DIES=1
+      provenance_accepted "$pin"
+      [[ "$PROVENANCE_OK" == true ]] || exit 0
       image_on_host "$pin" >/dev/null
       printf '%s %s' "$IMAGE_STATE" "$IMAGE_ID"
     )"

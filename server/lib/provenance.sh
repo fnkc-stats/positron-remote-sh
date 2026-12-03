@@ -15,6 +15,16 @@
 #   provenance_verify <image> <request>  verifyImageProvenance: <request> is a file with the StartRequest object;
 #                                        sets PROVENANCE_OK, PROVENANCE_CODE and PROVENANCE_ERROR, see below
 #   provenance_root_refreshed            the trust root's mtime, ISO (UTC), or nothing when there is none
+#   provenance_accepted <image>          sets PROVENANCE_OK=true when requireProvenance is off, else as
+#                                        provenance_verified: <image> may run here under the active policy
+#   provenance_container_mark <image>    write <image>|<repository>|<workflow>; empty image yields the policy suffix
+#   provenance_container_marked <json>   sets PROVENANCE_OK=true when requireProvenance is off, or when the container
+#                                        (a `docker inspect` array) carries the current verified-image mark: its
+#                                        fnkcsh.provenance label is "<FNKC_IMAGE_DIGEST>|<repository>|<workflow>"
+#                                        (container.sh create_args sets both; connect.sh checks the same)
+#
+# A helper that mounts a user's volumes (checkout.sh, removal.sh) runs only an image accepted under the active policy:
+# provenance_accepted for a pin, provenance_container_marked for a container's own image ID.
 #
 # provenance_verify sets PROVENANCE_OK=true when requireProvenance is off, the digest was verified before, or the
 # proof verifies now (then the digest is remembered; a failure to remember only means the next start verifies
@@ -70,6 +80,35 @@ provenance_verified() {
   [[ -f "$file" && ! -L "$file" ]] || return 0
   mark="$(head -c "$PROVENANCE_MAX_MARK" -- "$file" 2>/dev/null)" || return 0
   [[ "$mark" != "$(provenance_policy)" ]] || PROVENANCE_OK=true
+}
+
+provenance_accepted() {
+  if [[ "$CFG_REQUIRE_PROVENANCE" != true ]]; then
+    _provenance_hex "${1-}" >/dev/null
+    PROVENANCE_OK=true
+    return 0
+  fi
+  provenance_verified "${1-}"
+}
+
+provenance_container_mark() {
+  printf '%s|%s|%s' "$1" "$CFG_PROVENANCE_REPOSITORY" "$CFG_PROVENANCE_WORKFLOW"
+}
+
+provenance_container_marked() {
+  PROVENANCE_OK=false
+  if [[ "$CFG_REQUIRE_PROVENANCE" != true ]]; then
+    PROVENANCE_OK=true
+    return 0
+  fi
+  if jq -e --arg label "$LABEL_PROVENANCE" --arg suffix "$(provenance_container_mark '')" '
+      .[0] as $c
+      | ([($c.Config.Env // [])[] | strings | select(startswith("FNKC_IMAGE_DIGEST="))
+          | ltrimstr("FNKC_IMAGE_DIGEST=")][0] // "") as $image
+      | $image != "" and (($c.Config.Labels // {})[$label] == ($image + $suffix))' \
+    <<<"${1-}" >/dev/null 2>&1; then
+    PROVENANCE_OK=true
+  fi
 }
 
 provenance_root_refreshed() {
@@ -152,8 +191,10 @@ _provenance_check() {
     if ((rc == 124)); then
       why="gh attestation verify did not finish within $PROVENANCE_TIMEOUT s"
     else
-      why="$(grep -v '^[[:space:]]*$' -- "$dir/gh.err" | tail -n 1 | head -c "$PROVENANCE_MAX_WHY" || true)"
-      why="$(LC_ALL=C && printf "%s" "${why//[[:cntrl:]]/?}")"
+      # Cut with a substring, not `| head -c`: head closing the pipe early made tail print
+      # "write error: Broken pipe" into the reply where SIGPIPE is ignored (R139).
+      why="$(grep -v '^[[:space:]]*$' -- "$dir/gh.err" | tail -n 1 || true)"
+      why="$(LC_ALL=C && why="${why:0:PROVENANCE_MAX_WHY}" && printf "%s" "${why//[[:cntrl:]]/?}")"
       [[ -n "$why" ]] || why='signature, image digest, signer, or source branch did not match policy'
     fi
     refreshed="$(provenance_root_refreshed || true)"

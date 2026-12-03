@@ -5,7 +5,7 @@
 #   reply_ok <file>                              {"ok":true,"result":<the one JSON value in file>}
 #   reply_error <message> [code] [extra-file]    {"ok":false,"error":…,"code":…} plus the fields of extra-file
 #
-# Requests do not call these: they fail through the helpers in serve.sh (fail, fail_code, fail_image_missing,
+# Requests do not call these: they fail through the helpers in request.sh (fail, fail_code, fail_image_missing,
 # fail_checkout_pins), and the dispatcher writes the reply.
 
 [[ -n "${FNKC_REPLY_LOADED:-}" ]] && return 0

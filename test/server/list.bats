@@ -65,8 +65,8 @@ iso_s() {
   fake_reply -o "$(printf '%s\t%s' "$NAME" '1.4GiB / 8GiB')" -- docker stats
   run --separate-stderr gateway 'agent list'
   assert_status 0
-  [[ "$(reply_field '.result[0]')" == '{"memory":"1.4GiB / 8GiB","project":"proj","repository":"git@host.example:org/proj","container":"fnkcsh-alice-proj","running":true,"state":"running","image":"'"$pin"'"}' ]]
-  [[ "$(reply_field '.result[1]')" == '{"project":"old","container":"fnkcsh-alice-old","running":false,"state":"exited","image":"sha256:1111","sshPort":2222}' ]]
+  [[ "$(reply_field '.result[0]')" == '{"memory":"1.4GiB / 8GiB","project":"proj","repository":"git@host.example:org/proj","container":"fnkcsh-alice-proj","running":true,"state":"running","image":"'"$pin"'","sshPort":22}' ]]
+  [[ "$(reply_field '.result[1]')" == '{"project":"old","container":"fnkcsh-alice-old","running":false,"state":"exited","image":"sha256:1111"}' ]]
   assert_called docker stats --no-stream --format $'{{.Name}}\t{{.MemUsage}}' -- "$NAME"
   refute grep -q '^docker exec' "$FAKE_DIR/calls.log"
 }
@@ -106,8 +106,8 @@ iso_s() {
   run --separate-stderr gateway 'agent list'
   assert_status 1
   [[ "$(reply_field '[.ok, has("result")]')" == '[false,false]' ]]
-  [[ "$(reply_field .error)" == '"internal error: list failed (status 1)"' ]]
-  [[ "$stderr" == *'docker failed with exit code 1 (details in the server journal)'* && "$stderr" != *Cannot* ]]
+  [[ "$(reply_field .error)" == '"docker ps: docker failed with exit code 1 (details in the server journal)"' ]]
+  [[ "$output$stderr" != *Cannot* ]]
 
   rm -rf -- "$FAKE_DIR/docker/ps"
   fake_reply -o 'id-a' -- docker ps

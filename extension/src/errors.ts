@@ -1,6 +1,7 @@
 // Errors whose kind crosses the protocol: the agent sends `code` with the message (serve.ts), the client makes the
 // same class again (hostError), and callers branch on the class, never on the wording. Server and client run
 // different builds during server-first upgrades, so a reworded message must not change what a client does.
+import type { ImageMissing } from './protocol.ts';
 
 export type ErrorCode =
   | 'image-missing' // start: the host lacks the environment image (Reply.imageMissing)
@@ -53,6 +54,24 @@ export class ReplacementNotReady extends CodedError {
   constructor(message: string) { super('replacement-not-ready', message); }
 }
 
+/** Thrown by start when the pinned image is not on the host: the client sends it (install-image), then retries. */
+export class EnvironmentImageMissing extends CodedError {
+  readonly missing: ImageMissing;
+  constructor(missing: ImageMissing) {
+    super('image-missing', `environment image ${missing.image} (${missing.arch}) is not on this host yet`);
+    this.missing = missing;
+  }
+}
+
+/** The existing checkout pins another environment than the request named: the client chooses again for this one. */
+export class CheckoutPinsOther extends CodedError {
+  readonly pinned: string;
+  constructor(pinned: string) {
+    super('checkout-pins', `the checkout on the host pins ${pinned}`);
+    this.pinned = pinned;
+  }
+}
+
 const CLASSES: Partial<Record<ErrorCode, new (message: string) => CodedError>> = {
   quota: QuotaExceeded, capacity: HostCapacity, busy: LockBusy, incompatible: Incompatible,
   'unknown-command': UnknownCommand, 'image-rejected': ImageRejected, 'provenance-refused': ProvenanceRefused,
@@ -72,6 +91,49 @@ function legacyCode(message: string): ErrorCode | undefined {
   if (/image upload: .*(does not match|wrong size)/.test(message)) return 'image-rejected';
   if (/provenance verification failed|manifest sent for .* does not match its digest/.test(message)) return 'provenance-refused';
   return undefined;
+}
+
+/** The tag fnkc-ctl writes its journal lines under on a host (server/fnkc-ctl FNKC_LOG_TAG). */
+export const HOST_LOG_TAG = 'fnkc-ctl-sh';
+
+/** Whether a failed reply is the host's own fault: an internal error, or a failure whose details only its journal has. */
+export function isHostFault(error: string): boolean {
+  return /^internal error\b|\(details in the server journal\)/.test(error);
+}
+
+/** journalctl's time format, in UTC: 2026-12-02 21:03:04 UTC. */
+function journalTime(d: Date): string {
+  return `${d.toISOString().slice(0, 19).replace('T', ' ')} UTC`;
+}
+
+/**
+ * A request that failed on the host for a reason the analyst cannot fix (isHostFault). It carries what the
+ * administrator needs to find the request in the host's journal; report() is what "Copy for the Administrator" copies.
+ */
+export class HostFault extends Error {
+  readonly host: string;
+  readonly request: string;
+  readonly started: Date;
+  readonly ended: Date;
+  constructor(message: string, host: string, request: string, started: Date, ended: Date) {
+    super(message);
+    this.host = host;
+    this.request = request;
+    this.started = started;
+    this.ended = ended;
+  }
+
+  report(): string {
+    const since = journalTime(new Date(this.started.getTime() - 60_000));
+    const until = journalTime(new Date(this.ended.getTime() + 60_000));
+    return [
+      `FNKC Projects SH: a request failed on the server '${this.host}'.`,
+      `Request: ${this.request}`,
+      `Time: ${journalTime(this.ended)}`,
+      `Error: ${this.message}`,
+      `Server log: journalctl -t ${HOST_LOG_TAG} --since '${since}' --until '${until}'`,
+    ].join('\n');
+  }
 }
 
 /** The error a host's failed reply stands for: its class by `code` (or, from an older host, by its wording). */

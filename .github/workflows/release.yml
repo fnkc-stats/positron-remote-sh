@@ -7,9 +7,8 @@
 # each asset with a build provenance attestation (gh attestation verify <file> --repo <this repository>).
 # Version: <major.minor of extension/package.json>.<run number>, so every release is newer than the one before.
 #
-# Started by hand from main (Actions -> Release -> Run workflow), after the same checks as CI (ci.yml). It does not
-# run on every push to main yet: until the server declares every capability the extension requires, a release would
-# offer users an extension that refuses their hosts. Publishing (.github/scripts/publish-release.sh) releases only the
+# Started by hand from main (Actions -> Release -> Run workflow), after the same checks as CI (ci.yml). The build
+# checks that both shipped clients can use the staged server before packaging. Publishing releases only the
 # newest commit of main, through a draft checked after upload, and makes it the latest release only if it is newer.
 name: Release
 
@@ -54,10 +53,7 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s inherit_errexit
-          base="$(jq -r .version extension/package.json)"
-          [[ "$base" =~ ^([0-9]+)\.([0-9]+)\.[0-9]+$ ]] || { echo "::error::bad version in extension/package.json: $base"; exit 1; }
-          [[ "$RUN_NUMBER" =~ ^[0-9]+$ ]]
-          version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$RUN_NUMBER"
+          version="$(.github/scripts/release-version.sh extension/package.json "$RUN_NUMBER")"
           echo "version=$version" >>"$GITHUB_OUTPUT"
           echo "Release $version"
       - name: Build the extension

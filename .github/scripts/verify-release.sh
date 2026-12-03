@@ -4,11 +4,11 @@
 # (checks.yml):
 #   - the directory holds exactly the assets, their .sha256 files and SHA256SUMS (notes.md may be there too)
 #   - SHA256SUMS lists exactly the assets and matches them; each .sha256 names its asset and matches it
-#   - the compatibility file has the expected shape; the .vsix is a zip file
+#   - the compatibility file has the expected shape; the .vsix is a zip file; fnkc --version reports <version>
 #   - the server bundle holds only directories and regular files under server/ and container/ with names
 #     server/install.sh accepts, the files install.sh needs, and server/VERSION is <version>
 #   - with --attest: every asset has a build provenance attestation from this repository's release workflow on main
-#     (gh attestation verify)
+#     (gh attestation verify); without --attest, pass local builds or downloads already compared with the build
 set -euo pipefail
 shopt -s inherit_errexit
 export LC_ALL=C
@@ -76,4 +76,10 @@ if [[ -n "$repo" ]]; then
       --source-ref refs/heads/main >/dev/null || die "$a: no valid attestation from $repo/$SIGNER_WORKFLOW on main"
   done
 fi
+# Downloads may lack the executable bit. On the download path, the caller has compared the bytes with the
+# local build or the attestation check above has verified their provenance.
+if ! reported="$(bash -- "./$CLIENT" --version)" || [[ "$reported" != "fnkc $version" ]]; then
+  die "$CLIENT --version did not report fnkc $version"
+fi
+
 printf 'Release %s verified%s\n' "$version" "${repo:+ (with attestations)}"

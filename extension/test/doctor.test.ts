@@ -144,6 +144,14 @@ test('a computer with everything set up: all checks pass', { skip }, async () =>
   assert.equal(check(all, 'Docker on this computer').detail, 'Docker, running');
 });
 
+test('a rejected server key points its administrator to the installed add-user command', { skip }, async () => {
+  computer({ ssh: { code: 255, stderr: 'fnkcsh@stats.test: Permission denied (publickey).\n' } });
+  const c = cfg({ hosts: [{ name: 'stats', ssh: 'fnkcsh@stats.test' }] });
+  const server = check(await runChecks(c, quiet, { platform: 'linux', osRelease: UBUNTU }), "Server 'stats'");
+  assert.equal(server.ok, false);
+  assert.match(server.fix!, /sudo \/opt\/fnkc-ctl-sh\/fnkc-ctl admin add-user/);
+});
+
 test("Positron: another version than the team's is information, not a failure", { skip }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'pctl-doctor-'));
   try {

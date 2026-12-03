@@ -2,10 +2,9 @@
 // positron-remote) is not supported in v1 (docs/plan.md, decision 7).
 import { existsSync } from 'node:fs';
 import type { Readable } from 'node:stream';
-import { hostError, UnknownCommand } from '../errors.ts';
+import { CheckoutPinsOther, EnvironmentImageMissing, HostFault, hostError, isHostFault, UnknownCommand } from '../errors.ts';
 import { run } from '../exec.ts';
 import type { Logger } from '../log.ts';
-import { CheckoutPinsOther, EnvironmentImageMissing } from '../image-store.ts';
 import { type BusyProcess, type CheckoutState, type ContainerInfo, requireCompatible, type HostImage, type ImageMissing, type PingResult, type RemovalCheck, type Reply, type StartRequest, type StartResult, type StopResult, CTL_VERSION } from '../protocol.ts';
 import type { ClientConfig, HostConfig } from './config.ts';
 import { type ImageUpload, uploadStream } from './image-download.ts';
@@ -76,6 +75,7 @@ export class SshTransport implements Transport {
       this.jump.dest, 'fnkc-ctl', 'agent', ...words,
     ];
     // The agent's progress messages ("==> ..." / "Warning: ...") are passed on as they arrive
+    const started = new Date();
     const r = await run('ssh', args, {
       input, signal: this.signal, timeoutMs: words[0] === 'install-image' ? 4 * 3600_000 : words[0] === 'start' ? 30 * 60_000 : words[0] === 'stop' || words[0].startsWith('remove') ? 10 * 60_000 : 30_000,
       onStderr: (line) => {
@@ -90,10 +90,13 @@ export class SshTransport implements Transport {
       reply = JSON.parse(last) as Reply<T>;
     } catch {
       const why = r.stderr.trim().split('\n').filter((l) => !/^(==>|Warning:)/.test(l)).pop();
-      throw new Error(`host '${this.host.name}' (${this.host.ssh}): ${why || `no answer from fnkc-ctl (exit code ${r.code})`}`);
+      throw new NoAnswer(`host '${this.host.name}' (${this.host.ssh}): ${why || `no answer from fnkc-ctl (exit code ${r.code})`}`);
     }
     if (!reply.ok && reply.imageMissing) throw new EnvironmentImageMissing(reply.imageMissing);
     if (!reply.ok && reply.checkoutPins) throw new CheckoutPinsOther(reply.checkoutPins);
+    if (!reply.ok && !reply.code && isHostFault(reply.error)) {
+      throw new HostFault(`host '${this.host.name}': ${reply.error}`, this.host.name, words[0], started, new Date());
+    }
     if (!reply.ok) throw hostError(`host '${this.host.name}': ${reply.error}`, reply.code, reply.error);
     return reply.result;
   }
@@ -154,6 +157,9 @@ export class QualifiedStopUnsupported extends Error {
       'stopped there. Stop it by the project name alone with --host, or after the server update');
   }
 }
+
+/** The host gave no reply from fnkc-ctl (ssh failed, timed out, or fnkc-ctl printed no JSON): only this is "unreachable". */
+export class NoAnswer extends Error {}
 
 /** The host runs an fnkc-ctl from before agent images: it still opens projects, but cannot list its images. */
 export class OlderHost extends Error {
