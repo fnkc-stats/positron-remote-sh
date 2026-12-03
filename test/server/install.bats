@@ -411,8 +411,10 @@ missing() {
   run --separate-stderr install_sh
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"refuses $E/agent.json; nothing switched"* ]]
-  [[ "$stderr" == *"sudo -u fnkcsh $P/releases/"*"/server/fnkc-ctl admin check-config --account fnkcsh $E/agent.json"* ]]
+  [[ "$stderr" == *"Warning: removed the release 0.1.0-dev-"*", which failed before the switch"* ]]
   refute test -e "$P/current"
+  # The refused candidate is not left in releases/
+  [ -z "$(find "$P/releases" -mindepth 1 -maxdepth 1 -print -quit)" ]
   # The staged release is checked by its own path, as the account
   grep -qE -- "^$P/releases/0\.1\.0-dev-[0-9a-f]{12}/server/fnkc-ctl admin check-config --account fnkcsh $E/agent.json\$" \
     "$FAKE_DIR/program.log"
@@ -455,6 +457,39 @@ ping_active() {
   [ "$(link current)" = "$second" ]
   [ "$(link previous-release)" = "$first" ]
   [ "$(ping_active)" = 0.2.0 ]
+  # Neither failed 0.3.0 candidate stays in releases/
+  [ "$(find "$P/releases" -mindepth 1 -maxdepth 1 | wc -l)" -eq 2 ]
+}
+
+@test "a failed check removes the candidate, but never the release current or previous-release names" {
+  install_sh
+  first="$(link current)"
+  bump 0.2.0
+  install_sh
+  second="$(link current)"
+  export CHECK_STATUS=1
+  # The same bundle again: the candidate is current
+  run --separate-stderr install_sh
+  [ "$status" -eq 1 ]
+  [[ "$stderr" != *"removed the release"* ]]
+  test -d "$P/$second"
+  # The previous release's bundle again: the candidate is previous-release
+  bump 0.1.0-dev
+  run --separate-stderr install_sh
+  [ "$status" -eq 1 ]
+  [[ "$stderr" != *"removed the release"* ]]
+  [ "$(link current)" = "$second" ]
+  [ "$(link previous-release)" = "$first" ]
+  test -d "$P/$first"
+  test -f "$P/$first/MANIFEST"
+  # A new candidate is removed; the two linked releases stay
+  bump 0.3.0
+  run --separate-stderr install_sh
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"removed the release 0.3.0-"* ]]
+  [ "$(find "$P/releases" -mindepth 1 -maxdepth 1 | wc -l)" -eq 2 ]
+  test -d "$P/$first"
+  test -d "$P/$second"
 }
 
 @test "a failure after the switch prints the rollback command and prunes nothing" {
