@@ -174,7 +174,7 @@ direct() {
 @test "connect: removing or changing the key ends an open stream" {
   inspect_reply "$(container fnkcsh-alice-p "$(labels)")"
   exec_runs 'exec sleep 30'
-  local start
+  local start key_change_pid
   for change in remove replace; do
     rm -f -- "$BATS_TEST_TMPDIR/req/error"
     printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOfakeKeyForTestsOnly alice@laptop\n' >"$GW_KEYS/alice.pub"
@@ -186,9 +186,10 @@ direct() {
         printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOtherKeyForTestsOnly x\n' >"$GW_KEYS/alice.pub"
       fi
     ) &
+    key_change_pid=$!
     start=$SECONDS
     run --separate-stderr direct p </dev/null
-    wait
+    wait "$key_change_pid"
     assert_status 1
     ((SECONDS - start < 10))
     [[ "$(jq -r .error "$BATS_TEST_TMPDIR/req/error")" == "the SSH key of user 'alice' was removed or changed; connection closed" ]]
