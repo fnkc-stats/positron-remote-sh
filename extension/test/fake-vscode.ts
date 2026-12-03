@@ -81,7 +81,7 @@ export const commands = {
   },
   async executeCommand(id: string, ...args: unknown[]) {
     if (id === 'setContext') { ui.context[String(args[0])] = args[1]; return; }
-    if (id === 'vscode.openFolder') { ui.opened.push(String(args[0])); return; }
+    if (id === 'vscode.openFolder') { ui.opened.push(String(args[0])); ui.ran.push({ id, args }); return; }
     if (id.startsWith('workbench.')) { ui.ran.push({ id, args }); return; }
     if (id.startsWith('markdown.')) {
       const u = args[0] as Uri;
