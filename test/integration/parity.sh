@@ -69,7 +69,8 @@ work="$(mktemp -d)"
 
 step "environment image and its Positron variant in a local registry"
 docker pull --platform linux/amd64 -- "$ENV_IMAGE" >/dev/null
-docker run -d --name "$REG" -p 127.0.0.1:5000:5000 -- "$REGISTRY" >/dev/null
+# Every fixture container has --memory: the capacity check counts a running container without a limit as the whole host.
+docker run -d --name "$REG" --memory 128m -p 127.0.0.1:5000:5000 -- "$REGISTRY" >/dev/null
 up=0
 for _ in $(seq 30); do
   if curl -fsS -o /dev/null http://127.0.0.1:5000/v2/; then
@@ -93,7 +94,7 @@ echo "variant: $variant"
 
 step "server container with the bash server"
 docker network create -- "$NET" >/dev/null
-docker run -d --name "$SRV" --hostname "$SRV" --network "$NET" -v /var/run/docker.sock:/var/run/docker.sock \
+docker run -d --name "$SRV" --memory 512m --hostname "$SRV" --network "$NET" -v /var/run/docker.sock:/var/run/docker.sock \
   -- "$BASE" sleep infinity >/dev/null
 sx bash -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
   openssh-server jq util-linux tar coreutils passwd procps >/dev/null'
@@ -135,7 +136,7 @@ hostkey="$(sx cat /etc/ssh/ssh_host_ed25519_key.pub)"
 printf '%s %s\n' "$SRV" "${BASH_REMATCH[1]}" >"$work/known_hosts"
 
 step "client container: the extension's sources and the driver"
-docker run -d --name "$CLI" --network "$NET" -- "$NODE" sleep infinity >/dev/null
+docker run -d --name "$CLI" --memory 512m --network "$NET" -- "$NODE" sleep infinity >/dev/null
 docker exec -- "$CLI" mkdir -p /work /root/.ssh
 tar -C "$REPO" -cf - -- extension/package.json extension/src test/integration/parity |
   docker exec -i -- "$CLI" tar -C /work -xf -
