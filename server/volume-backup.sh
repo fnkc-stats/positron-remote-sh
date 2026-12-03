@@ -150,7 +150,7 @@ do_restore() {
   fi
   # The target this run creates holds only a part of the archive until the restore succeeds: a failure or an
   # interruption removes it (still under the lock).
-  trap _vb_remove_partial EXIT
+  on_exit _vb_remove_partial
   VB_CREATED="$volume"
   docker volume create --label "fnkcsh.restore=$snapshot:$archive" -- "$volume" >/dev/null ||
     die "cannot create volume $volume"

@@ -34,11 +34,10 @@ fi
 journal_dir="$(mktemp -d)" || die "cannot create a temporary directory"
 # A die on the way (docker, lock busy, the record) still leaves its journal line.
 cleanup() {
-  local rc=$?
-  [[ -z "${_FNKC_JOURNAL_DIR-}" ]] || journal_end error '' "failed (exit status $rc)"
+  [[ -z "${_FNKC_JOURNAL_DIR-}" ]] || journal_end error '' "failed (exit status $ON_EXIT_STATUS)"
   rm -rf -- "$journal_dir"
 }
-trap cleanup EXIT
+on_exit cleanup
 journal_begin "$journal_dir"
 journal_set command admin-record-image by "$(image_admin_by)" image "$image"
 

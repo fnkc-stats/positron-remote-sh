@@ -254,13 +254,17 @@ status_release() {
 }
 
 _STATUS_TMP=''
+_status_cleanup() {
+  [[ -z "$_STATUS_TMP" ]] || rm -rf -- "$_STATUS_TMP"
+}
+
 # status_show [user]: admin status (every user) or admin projects <user>; USERS_FLAGS has sizes and json.
 status_show() {
   local who="${1-}" sizes=0 doc
   [[ -z "$who" ]] || check_user "$who"
   [[ "$USERS_FLAGS" != *" sizes "* ]] || sizes=1
   _STATUS_TMP="$(mktemp -d)" || die "cannot create a temporary directory"
-  trap 'rm -rf -- "$_STATUS_TMP"' EXIT
+  on_exit _status_cleanup
   doc="$(status_read "$_STATUS_TMP" "$sizes")"
   doc="$(jq -c --arg who "$who" 'if $who == "" then . else .projects |= map(select(.user == $who)) end' <<<"$doc")"
   if [[ "$USERS_FLAGS" == *" json "* ]]; then

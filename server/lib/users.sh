@@ -203,16 +203,15 @@ users_setup() {
 
 _USERS_TMP=''
 _users_cleanup() {
-  local rc=$?
   # A die on the way (bad key file, docker, lock busy) still leaves its journal line.
-  [[ -z "${_FNKC_JOURNAL_DIR-}" ]] || journal_end error '' "failed (exit status $rc)"
+  [[ -z "${_FNKC_JOURNAL_DIR-}" ]] || journal_end error '' "failed (exit status $ON_EXIT_STATUS)"
   [[ -z "$_USERS_TMP" ]] || rm -rf -- "$_USERS_TMP"
 }
 
 # users_journal <command> <user>: start the journal line of an admin command (journal.sh) in a private directory.
 users_journal() {
   _USERS_TMP="$(mktemp -d)" || die "cannot create a temporary directory"
-  trap _users_cleanup EXIT
+  on_exit _users_cleanup
   journal_begin "$_USERS_TMP"
   journal_set user "$2" command "admin-$1" by "$(users_admin_by)"
 }

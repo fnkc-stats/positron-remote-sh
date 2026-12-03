@@ -328,7 +328,7 @@ Implemented in R18: the dispatcher (`server/fnkc-ctl admin`, root checked there;
 - `remove-user` (R19, `server/lib/offboard.sh`): without `--lose-work`, and while the user still has a line or a key
   file, it first runs the removal inspection (`removal_inspect`, as `remove-check`) on each of the user's projects
   under its project lock, two at a time, each in its own subshell (a refusal there ends only that inspection and
-  becomes `not checked: <why>`; its EXIT trap never replaces the command's). Work not on Gitea (`lostWork`'s lines)
+  becomes `not checked: <why>`; its exit handler runs at that subshell's exit only). Work not on Gitea (`lostWork`'s lines)
   or a project not checked (running, recovery container, restored archive, foreign object under the user's names,
   busy lock, docker failure) refuses: the list, `Details: …`, the `not revoked: ask <user> …` warning, journal
   `unverified=<projects>`, exit 1, nothing changed. Then it revokes and stops each running project under its project

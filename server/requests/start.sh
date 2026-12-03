@@ -272,16 +272,14 @@ start_pending() {
 # container set aside for it goes back under the project's name.
 created=false committed=false renamed=false id='' predecessor='' HOST_KEY='' READY_ERR=''
 cleanup() {
-  local rc=$?
-  [[ "$committed" != true ]] || return "$rc"
+  [[ "$committed" != true ]] || return 0
   if [[ "$created" == true && -n "$id" ]]; then
     docker_capture -- rm -f -- "$id"
     ((DOCKER_STATUS == 0)) || log warning "could not remove the container that did not become ready: $(_docker_why)"
   fi
   if [[ "$renamed" == true ]]; then replace_restore "$FNKC_USER" "$project" "$predecessor"; fi
-  return "$rc"
 }
-trap cleanup EXIT
+on_exit cleanup
 
 # --- the request ------------------------------------------------------------------------------------------------
 
@@ -427,24 +425,42 @@ check_positron "$img" "$run" "$version" "$commit"
 ext="$(extensions_volume "$FNKC_USER" "$project" "$arch" "$commit")"
 create_args "$FNKC_USER" "$project" "$repository" "$run" "$arch" "$key" "$ext" "$HOST_CPUS"
 setup="$(container_setup "$ENV_ID")"
-changed=false
-if [[ -n "$c" ]]; then
+
+# start_action: what this start does with the project's container (c, running) and the setup it would give it
+# (setup, ENV_ID); sets action to one of
+#   create     there is no container: one is created and started
+#   start      a stopped container of this setup: started as it is
+#   replace    a stopped container of another setup: set aside, a new one created and started
+#   reconnect  a running container of this setup: the client connects to it
+#   pending    a running container of another setup: never replaced under running work (start_pending)
+start_action() {
+  local have
+  if [[ -z "$c" ]]; then
+    action=create
+    return 0
+  fi
   have="$(jq -r --arg k "$LABEL_SETUP" '[(.[0].Config.Labels // {} | .[$k] // "" | strings), (.[0].Image // "" | strings)]
     | join(" ")' <<<"$c")"
-  [[ "$have" == "$setup $ENV_ID" ]] || changed=true
-fi
-if [[ "$changed" == true && "$running" == true ]]; then start_pending; fi
+  case "$running:$have" in
+    "true:$setup $ENV_ID") action=reconnect ;;
+    true:*) action=pending ;;
+    "false:$setup $ENV_ID") action=start ;;
+    *) action=replace ;;
+  esac
+}
+start_action
+[[ "$action" != pending ]] || start_pending
 # Past this point a container is created or started from ENV_ID unless it runs unchanged: that needs an image this
 # host trusts. The running container's unrecorded image is reconnected to only.
-if [[ "$ENV_TRUSTED" != true && ("$running" != true || "$changed" == true) ]]; then
+if [[ "$ENV_TRUSTED" != true && "$action" != reconnect ]]; then
   fail_image_missing "environment image $run ($HOST_ARCH) is not on this host yet" "$run" "$HOST_ARCH"
 fi
 # Provenance before any container is created from the image and before a stopped one is set aside for a replacement
 # (an existing one was verified when it was created, and connect checks its mark): the request's proof
 # (provenanceBundle, provenanceSubject) unless the digest passed before (provenance.sh). A missing or oversized proof
 # (an old client) has no code.
-if [[ -z "$c" || "$changed" == true ]]; then verify_provenance; fi
-if [[ "$changed" == true ]]; then
+if [[ "$action" == create || "$action" == replace ]]; then verify_provenance; fi
+if [[ "$action" == replace ]]; then
   # A stopped container of another setup: set aside under the recovery name until its replacement is ready. After
   # recover a recovery container is left only by a failed removal (warned) or by someone else.
   recovery="$(recovery_container "$FNKC_USER" "$project")"
@@ -455,7 +471,7 @@ if [[ "$changed" == true ]]; then
   predecessor="$id" renamed=true c='' id=''
 fi
 
-if [[ -z "$c" ]]; then
+if [[ "$action" == create || "$action" == replace ]]; then
   ensure_volumes "$FNKC_USER" "$project" "$(project_volume "$FNKC_USER" "$project" project)" \
     "$(project_volume "$FNKC_USER" "$project" data)" "$(project_volume "$FNKC_USER" "$project" library)" "$ext"
   network_id="$(ensure_network "$FNKC_USER" "$project")"
@@ -463,7 +479,7 @@ if [[ -z "$c" ]]; then
   id="$(create_container "$setup" "$revision" "$ENV_ID" "$network_id")"
   created=true
 fi
-if [[ "$running" != true ]]; then
+if [[ "$action" != reconnect ]]; then
   # On every start of a stopped container, also after a crash between create and copy.
   copy_scripts "$id"
   with_lock host "$FNKC_LOCK_TIMEOUT" -- admit_and_start

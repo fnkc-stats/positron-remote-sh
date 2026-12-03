@@ -12,6 +12,7 @@
 #   is_match <regex> <value> [max]       anchored ERE match in the C locale, with a length cap
 #   require_match <what> <regex> <value> [max]   is_match or die "invalid <what>"
 #   is_uint <value>               decimal integer without sign or leading zeros
+#   on_exit <function>            run <function> at exit (the one EXIT trap: never `trap … EXIT` elsewhere)
 #
 # Validation rules (Bash rules in CLAUDE.md): every untrusted value (gateway argument, file name, Docker output) goes
 # through is_match/require_match before use. The pattern is anchored here (^(...)$), so callers write it without ^ and
@@ -117,4 +118,36 @@ require_match() {
 
 is_uint() {
   is_match '0|[1-9][0-9]*' "${1-}" 19
+}
+
+# on_exit <function>: run <function> when this process exits, however it exits (exit, die, a signal turned into exit
+# by a HUP/TERM trap). core.sh owns the one EXIT trap: libraries and scripts register handlers here and never set it
+# (a second `trap … EXIT` would replace the first one silently). Handlers run once each, the last registered first,
+# each in its own subshell under strict mode, so a failing or dying handler does not skip the others; the process
+# keeps its exit status, which handlers read in ON_EXIT_STATUS. A subshell starts with no handlers: bash resets the
+# trap there, and its own on_exit calls never run the parent's handlers at the subshell's exit.
+_FNKC_ON_EXIT=() _FNKC_ON_EXIT_PID='' ON_EXIT_STATUS=0
+on_exit() {
+  local fn="${1-}" h
+  declare -F -- "$fn" >/dev/null || die "on_exit: no function '$(_fnkc_oneline "$fn")'"
+  if [[ "$_FNKC_ON_EXIT_PID" != "$BASHPID" ]]; then
+    _FNKC_ON_EXIT=() _FNKC_ON_EXIT_PID="$BASHPID"
+  fi
+  for h in "${_FNKC_ON_EXIT[@]}"; do [[ "$h" != "$fn" ]] || return 0; done
+  _FNKC_ON_EXIT+=("$fn")
+  trap _fnkc_on_exit EXIT
+}
+
+_fnkc_on_exit() {
+  ON_EXIT_STATUS=$?
+  local i
+  for ((i = ${#_FNKC_ON_EXIT[@]} - 1; i >= 0; i--)); do
+    set +e
+    (
+      set -e
+      "${_FNKC_ON_EXIT[i]}"
+    )
+    set -e
+  done
+  exit "$ON_EXIT_STATUS"
 }

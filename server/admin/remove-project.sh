@@ -39,7 +39,7 @@ if ((delete)); then
   dir="$_USERS_TMP"
 fi
 
-# inspect_and_delete: under the project lock. Refusals (removal.sh) die, and the EXIT trap ends the journal line.
+# inspect_and_delete: under the project lock. Refusals (removal.sh) die, and the exit handler (on_exit) ends the journal line.
 inspect_and_delete() {
   local lost
   if ((delete)); then

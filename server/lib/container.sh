@@ -294,13 +294,19 @@ create_container() {
   printf '%s\n' "$id"
 }
 
-# In a subshell, so the staging directory goes on any exit, die included.
+_COPY_STAGE=''
+_copy_scripts_cleanup() {
+  [[ -z "$_COPY_STAGE" ]] || rm -rf -- "$_COPY_STAGE"
+}
+
+# In a subshell, so the staging directory goes on any exit, die included (on_exit there runs at the subshell's exit).
 copy_scripts() (
   local id="${1-}" entry stage
   local -a names=()
   is_match "$FNKC_ID_RE" "$id" 64 || die "copy_scripts: invalid container id"
-  stage="$(mktemp -d)"
-  trap 'rm -rf -- "$stage"' EXIT
+  _COPY_STAGE="$(mktemp -d)"
+  stage="$_COPY_STAGE"
+  on_exit _copy_scripts_cleanup
   for entry in "${CONTAINER_FILES[@]}"; do
     _container_file "$entry"
     mkdir -p -- "$stage/root/${_CF_DEST%/*}"

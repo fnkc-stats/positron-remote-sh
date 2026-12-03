@@ -68,7 +68,7 @@ stop_jobs() {
   local p
   for p in "$stream" "$watch"; do [[ -z "$p" ]] || kill -TERM "$p" 2>/dev/null || true; done
 }
-trap stop_jobs EXIT
+on_exit stop_jobs
 trap 'exit 129' HUP
 trap 'exit 143' TERM
 exec 3<&0

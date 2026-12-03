@@ -20,7 +20,7 @@
 #
 # Refusals answer through request.sh: image-rejected when the content does not match its digest, size, architecture,
 # format or bounds; a plain error for the host's side (staging space, storage budget, a timeout, a stream that ends
-# early or goes on). The staging folder is removed in any case (an EXIT trap); remnants of killed uploads are removed
+# early or goes on). The staging folder is removed in any case (an on_exit handler); remnants of killed uploads are removed
 # by the next upload, under the image-upload lock.
 
 [[ -n "${FNKC_IMAGE_STORE_LOADED:-}" ]] && return 0
@@ -37,7 +37,7 @@ readonly STORE_TOTAL_SECONDS=$((4 * 3600)) STORE_LOAD_SECONDS=$((30 * 60)) STORE
 
 _STORE_DIR='' _STORE_PID='' _STORE_DEADLINE=0 _STORE_DONE=0 _STORE_TOTAL=0 _STORE_SHOWN=0
 
-# _store_cleanup: the EXIT trap: stop a reader still running, remove the staging folder.
+# _store_cleanup: the exit handler (on_exit): stop a reader still running, remove the staging folder.
 _store_cleanup() {
   [[ -z "$_STORE_PID" ]] || kill -- "$_STORE_PID" 2>/dev/null || true
   [[ -z "$_STORE_DIR" ]] || rm -rf -- "$_STORE_DIR"
@@ -257,7 +257,7 @@ store_receive() {
     [[ "${entry##*/}" =~ ^upload-[A-Za-z0-9]+$ ]] || continue
     rm -rf -- "$entry"
   done
-  trap _store_cleanup EXIT
+  on_exit _store_cleanup
   _STORE_DIR="$(mktemp -d -- "$CFG_IMAGE_STAGING_DIR/upload-XXXXXXXXXX")"
   mkdir -p -- "$_STORE_DIR/archive/blobs/sha256"
   _STORE_DEADLINE=$((SECONDS + STORE_TOTAL_SECONDS))
