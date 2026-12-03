@@ -2,8 +2,8 @@
 # sudo /opt/fnkc-ctl-sh/fnkc-ctl admin status [--account <name>] [--agent-config <file>] [--sizes] [--json]
 #
 # Every user's projects on this host, also those of users removed since (state, last start, memory, image, Positron,
-# volumes), the host's memory against the limits, the installed releases (each file checked against its MANIFEST,
-# an unfinished release switch) and the restore staging volumes left by volume-backup.sh restore
+# volumes), the host's memory against the limits, the installed releases (checksums, modes and any unfinished
+# release switch) and the restore staging volumes left by volume-backup.sh restore
 # (server/lib/status.sh). --sizes adds volume sizes (docker system df -v: slow on a full disk); --json prints the
 # document instead of text. Read-only: no lock, no journal line.
 # Ported from positron-remote src/admin-status.ts and src/cli.ts (admin status).

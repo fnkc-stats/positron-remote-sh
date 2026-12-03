@@ -346,9 +346,10 @@ Implemented in R18: the dispatcher (`server/fnkc-ctl admin`, root checked there;
   labelled `fnkcsh.restore`) are listed apart with creation time, age and `<snapshot>:<archive>`, never as a
   project's. Changed: the host line counts the memory limits of **every** running container on the host (one
   without a limit as the whole host), as admission does (`capacity.sh`), not only managed ones; the installed
-  releases are `/opt/fnkc-ctl-sh/current` and `previous-release`, each file checked against its `MANIFEST` and any
-  file the `MANIFEST` does not list named (as `server/install.sh` `complete`); no link check of program files (the
-  program is the fixed wrapper `/opt/fnkc-ctl-sh/fnkc-ctl`). Docker's strings are shown with control characters as
+  releases are `/opt/fnkc-ctl-sh/current` and `previous-release`. Status checks each file against its `MANIFEST`,
+  names unlisted files and checks modes as `server/install.sh` `complete` does. The three release programs must
+  have mode 0755, other files 0644 or 0755, and directories must disallow group or other writes. The fixed wrapper
+  `/opt/fnkc-ctl-sh/fnkc-ctl` sits outside the release. Docker's strings are shown with control characters as
   `?`. A failure of `docker stats` only leaves memory use out (a warning); every other docker failure ends the
   command (exit 1). `admin-status.ts` has no journal part: the journal summary is `support-export`.
 - `remove-project` and `stop-all` (R33, `server/admin/{remove-project,stop-all}.sh`, `server/lib/stop.sh`):
