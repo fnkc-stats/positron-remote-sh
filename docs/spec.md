@@ -421,7 +421,7 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
 | `status`, `projects` | kept; changed: reserved memory counts every running container, as admission (see «Admin commands») | `admin-status.ts` | R21 | done |
 | `remove-project`, `stop-all` | kept; `remove-project --delete` deletes under the inspection's lock hold | `cli.ts`, `agent.ts` `stopAll` | R33 | done |
 | `support-export` | kept | `journal.ts` | gap | todo |
-| `install.sh`: releases with `MANIFEST`, one `current` link, rollback, switch recovery, installer lock | kept, changed (see below); checks bash ≥ 5, docker, OpenSSH, flock, setpriv, getent, GNU tar, jq, gh instead of Node | `ctl/server/install.sh` | R20, R68 | done (`server/install.sh`) |
+| `install.sh`: releases with `MANIFEST`, one `current` link, rollback, switch recovery, installer lock | kept, changed (see below); checks bash ≥ 5, docker, OpenSSH, flock, setpriv, getent, GNU tar, jq, gh instead of Node | `ctl/server/install.sh` | R20, R68, R120 | done (`server/install.sh`) |
 | `volume-backup.sh`, `render-reviewed.py` | kept, changed (see below) | `ctl/server/` | R22 | done (`server/volume-backup.sh`, `server/render-reviewed.py`) |
 | Node runtime on the host | dropped (plan) | — | R20 | done |
 
@@ -442,8 +442,11 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
   a failure after the switch prints `sudo /opt/fnkc-ctl-sh/install.sh --rollback` (with the versions).
 - `/etc/fnkc-ctl-sh` and `keys/` root-owned, mode 755; `agent.json` created once from `server/agent.example.json`.
   No settings migration and no re-enrolment of keys (clean start, decision 4).
-- sshd drop-in `00-fnkc-ctl-sh.conf` (`Match User <account>`, no forwarding, no TTY); when `sshd -t` refuses it, the
-  previous drop-in is put back. Without systemd it asks the admin to reload sshd instead of failing.
+- sshd drop-in `00-fnkc-ctl-sh.conf` (`Match User fnkcsh`, no forwarding, no TTY); when `sshd -t` refuses it, the
+  previous drop-in is put back. Without systemd it asks the admin to reload sshd instead of failing. R120 removes
+  the installer's `--account` option and refuses to replace an older drop-in for a custom gateway account.
+- R120 journals completed installs, rollbacks and switch recoveries through `logger -t fnkc-ctl-sh`. A logging
+  failure warns and leaves the operation's result in place.
 - Trust root (R68): every run fetches `/etc/fnkc-ctl-sh/trusted-root.jsonl` with
   `current/server/refresh-trust-root.sh` (gh, 120 s limit). Without GitHub the install still succeeds: it keeps the
   installed file with a warning (its date), or, with none, warns that no image can be verified and names

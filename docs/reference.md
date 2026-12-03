@@ -153,7 +153,7 @@ positron-remote, которых здесь нет).
 
 | Скрипт | Что делает |
 | --- | --- |
-| `install.sh [--account <имя>]` | Установка или обновление из распакованного пакета ([admin-setup.md](admin-setup.md#1-сервер)); `FNKC_TRUSTED_ROOT=<файл>` — корень доверия без GitHub. `/opt/fnkc-ctl-sh/install.sh --rollback [--yes]` меняет местами действующий и прежний выпуски ([operations.md](operations.md#обновление-и-откат)). |
+| `install.sh` | Установка или обновление из распакованного пакета ([admin-setup.md](admin-setup.md#1-сервер)); `FNKC_TRUSTED_ROOT=<файл>` — корень доверия без GitHub. `/opt/fnkc-ctl-sh/install.sh --rollback [--yes]` меняет местами действующий и прежний выпуски ([operations.md](operations.md#обновление-и-откат)). |
 | `refresh-trust-root.sh [--from <файл>] [назначение]` | Обновляет корень доверия Sigstore (по умолчанию `/etc/fnkc-ctl-sh/trusted-root.jsonl`) через `gh attestation trusted-root` или из файла; при неудаче оставляет прежний. Еженедельно по таймеру `fnkc-ctl-sh-trust-root.timer`. |
 | `volume-backup.sh [--account …] [--agent-config …] backup <том> <образ> \| restore <снимок> <архив> fnkcsh.restore.<имя> <образ>` | Разовый зашифрованный архив тома проекта в restic и восстановление в том для проверки ([operations.md](operations.md#резервные-копии-и-восстановление-сервера)). Нужны restic 0.17+ и `RESTIC_REPOSITORY`. |
 | `render-reviewed.py <id>` | Рендер согласованного коммита по `/etc/fnkc-ctl-sh/approvals/<id>.json` на отдельном хосте; нужен Python 3. |

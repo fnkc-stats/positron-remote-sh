@@ -45,7 +45,7 @@ positron-remote-sh может стоять на одном сервере ряд
    ```
 
    Установщик ставит выпуск в `/opt/fnkc-ctl-sh/releases/`, создаёт служебную учётную запись `fnkcsh` (в группе
-   `docker`; другое имя — `--account <имя>`), `/etc/fnkc-ctl-sh/agent.json` из образца (только если его ещё нет),
+   `docker`), `/etc/fnkc-ctl-sh/agent.json` из образца (только если его ещё нет),
    папку ключей `/etc/fnkc-ctl-sh/keys`, корень доверия Sigstore `/etc/fnkc-ctl-sh/trusted-root.jsonl` и
    еженедельный таймер `fnkc-ctl-sh-trust-root.timer`, фрагмент sshd `/etc/ssh/sshd_config.d/00-fnkc-ctl-sh.conf`
    (для `fnkcsh` запрещены переадресация и TTY), проверяет его (`sshd -t`) и перезагружает sshd. В конце он проверяет
