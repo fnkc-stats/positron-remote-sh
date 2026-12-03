@@ -289,11 +289,17 @@ bump() { printf '%s\n' "$1" >"$BUNDLE/server/VERSION"; }
   refute_called logger
 }
 
-# missing <command> <message>: without that command the install stops before anything is staged. Skipped where the
-# command is really installed (the CI runner has sshd and gh); the Linux test image has neither.
+# missing <command> <message>: without that command the install stops before anything is staged.
+# CI uses the Linux test image, which must keep both dependencies absent.
 missing() {
   rm -- "$FAKE_BIN/$1"
-  if command -v "$1" >/dev/null; then skip "$1 is installed on this machine"; fi
+  if command -v "$1" >/dev/null; then
+    if [[ "${CI:-}" == true ]]; then
+      echo "$1 must be absent in the CI test image" >&2
+      return 1
+    fi
+    skip "$1 is installed on this machine"
+  fi
   run --separate-stderr install_sh
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"$2"* ]]
@@ -635,6 +641,28 @@ TRUST='{"mediaType":"application/vnd.dev.sigstore.trustedroot+json;version=0.1",
   assert_called systemctl enable --now fnkc-ctl-sh-trust-root.timer
   assert_called systemctl reload ssh.service
   [[ "$stderr" != *"no systemd"* ]]
+}
+
+@test "with systemd: SSH reload falls back to sshd.service" {
+  mkdir -p -- "$R/run/systemd/system"
+  fake_reply -- systemctl
+  fake_reply -s 1 -- systemctl reload ssh.service
+  run --separate-stderr install_sh
+  [ "$status" -eq 0 ]
+  assert_called systemctl reload ssh.service
+  assert_called systemctl reload sshd.service
+}
+
+@test "with systemd: failure to reload either SSH unit stops the install" {
+  mkdir -p -- "$R/run/systemd/system"
+  fake_reply -- systemctl
+  fake_reply -s 1 -- systemctl reload
+  run --separate-stderr install_sh
+  [ "$status" -eq 1 ]
+  assert_called systemctl reload ssh.service
+  assert_called systemctl reload sshd.service
+  [[ "$stderr" == *"could not reload sshd; reload it before users connect"* ]]
+  refute grep -Fxq -- 'systemctl daemon-reload' "$FAKE_DIR/calls.log"
 }
 
 @test "with systemd: a timer that cannot be enabled is a warning, not a failed install" {

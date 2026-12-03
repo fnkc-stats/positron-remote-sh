@@ -311,8 +311,8 @@ ID_X="sha256:$(printf 'e%.0s' {1..64})"
 }
 
 @test "install-image: a slow but steady upload is not taken for a stall" {
-  sed -i 's/^: "${STORE_IDLE_SECONDS:=60}"/STORE_IDLE_SECONDS=2/' "$GW/lib/image-store.sh"
-  grep -qx 'STORE_IDLE_SECONDS=2' "$GW/lib/image-store.sh"
+  sed -i 's/^: "${STORE_IDLE_SECONDS:=60}"/STORE_IDLE_SECONDS=3/' "$GW/lib/image-store.sh"
+  grep -qx 'STORE_IDLE_SECONDS=3' "$GW/lib/image-store.sh"
   DATA_BYTES=400000 build_image amd64
   stream "$W/manifest.json" "$W/config.json" >"$W/s"
   printf '%s\n' "$(wc -c <"$W/layer.tgz")" >>"$W/s"
@@ -331,13 +331,13 @@ ID_X="sha256:$(printf 'e%.0s' {1..64})"
 }
 
 @test "install-image: a stalled stream times out and cleans up" {
-  sed -i 's/^: "${STORE_IDLE_SECONDS:=60}"/STORE_IDLE_SECONDS=1/' "$GW/lib/image-store.sh"
-  grep -qx 'STORE_IDLE_SECONDS=1' "$GW/lib/image-store.sh"
+  sed -i 's/^: "${STORE_IDLE_SECONDS:=60}"/STORE_IDLE_SECONDS=2/' "$GW/lib/image-store.sh"
+  grep -qx 'STORE_IDLE_SECONDS=2' "$GW/lib/image-store.sh"
   stream "$W/manifest.json" "$W/config.json" >"$W/s"
   printf '%s\n' "$(wc -c <"$W/layer.tgz")" >>"$W/s"
   run --separate-stderr gateway "agent install-image $IMAGE" < <(
     cat -- "$W/s"
-    sleep 4
+    sleep 5
   )
   assert_status 1
   assert_reply_error 'timed out waiting for data or EOF'
@@ -429,21 +429,34 @@ EOF
 @test "install-image: a second upload waits for the first and says so; a key removed meanwhile ends it" {
   mkdir -m 700 -- "$BATS_TEST_TMPDIR/locks"
   local lock="$BATS_TEST_TMPDIR/locks/image-upload.kernel"
-  : >"$lock"
-  (
-    exec 9>>"$lock"
-    flock 9
-    : >"$BATS_TEST_TMPDIR/held"
-    sleep 1
-    rm -- "$GW_KEYS/alice.pub"
-    sleep 1
-  ) 3>&- &
-  while [[ ! -e "$BATS_TEST_TMPDIR/held" ]]; do sleep 0.05; done
+  local reply="$W/reply" report="$W/report" notice='Waiting for another image upload to this host to finish'
+  local upload_pid deadline
   stream "$W/manifest.json" "$W/config.json" "$W/layer.tgz" >"$W/s"
-  upload "$W/s"
-  wait
+
+  exec 9>>"$lock"
+  flock -w 5 9
+  gateway "agent install-image $IMAGE" <"$W/s" >"$reply" 2>"$report" 9>&- 3>&- &
+  upload_pid=$!
+  deadline=$((SECONDS + 15))
+  while ! grep -Fq -- "$notice" "$report"; do
+    if ((SECONDS >= deadline)) || ! kill -0 "$upload_pid" 2>/dev/null; then
+      flock -u 9
+      wait "$upload_pid" || true
+      cat -- "$report" >&2
+      echo "the second upload did not report waiting for the lock" >&2
+      return 1
+    fi
+    sleep 0.05
+  done
+
+  rm -- "$GW_KEYS/alice.pub"
+  flock -u 9
+  exec 9>&-
+  status=0
+  wait "$upload_pid" || status=$?
+  output="$(<"$reply")"
+  stderr="$(<"$report")"
   assert_status 1
-  [[ "$stderr" == *'Waiting for another image upload to this host to finish'* ]]
   assert_reply_error "no SSH key for user 'alice' on this host"
   refute_called_load
 }

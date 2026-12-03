@@ -14,8 +14,8 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 REPO="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-# The base of the test image (test/helpers/Dockerfile)
-BASE=ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
+# shellcheck source=test/helpers/versions.bash
+source "$REPO/test/helpers/versions.bash"
 C=fnkcsh-it-install
 P=/opt/fnkc-ctl-sh
 
@@ -35,8 +35,8 @@ ping_version() {
 }
 
 cleanup
-step "container from $BASE"
-docker run -d --name "$C" -- "$BASE" sleep infinity >/dev/null
+step "container from $TEST_UBUNTU_IMAGE"
+docker run -d --name "$C" -- "$TEST_UBUNTU_IMAGE" sleep infinity >/dev/null
 cx bash -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
   openssh-server jq util-linux tar coreutils passwd >/dev/null'
 cx groupadd --system docker

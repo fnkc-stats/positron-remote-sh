@@ -164,6 +164,6 @@ positron-remote, которых здесь нет).
 
 | Workflow | Когда | Что делает |
 | --- | --- | --- |
-| `ci.yml` | каждый PR и push в main | `lint` (`./lint.sh`: shellcheck, shfmt, actionlint, gitleaks по всей истории, тесты bats), `integration` (каждый `test/integration/*.sh` с настоящим Docker), `extension` (typecheck, тесты, сборка `.vsix`), `client-windows` (тесты `fnkc` под Git Bash). |
+| `ci.yml` | каждый PR и push в main | `lint` (обязательная проверка результатов `lint-static` и `bats`), `lint-static` (`./lint.sh --static`: shellcheck, shfmt, actionlint, gitleaks по всей истории), `bats` (три параллельных задания в тестовом образе Linux), `integration` (каждый `test/integration/*.sh` с настоящим Docker), `extension` (typecheck, тесты, сборка `.vsix`), `client-windows` (тесты `fnkc` под Git Bash). |
 | `release.yml` | вручную из main | Сначала `ci.yml`, затем выпуск `fnkcsh-projects-v<версия>` ([Выпуски](admin-setup.md#выпуски)): только новейший коммит main, через черновик, сверенный после загрузки; «последним» становится только более новый. |
 | `checks.yml` | по понедельникам; вручную | `ci.yml` на main и проверка последнего выпуска так, как его скачивают пользователи: все файлы, контрольные суммы, файл совместимости, состав пакета сервера и аттестации. |

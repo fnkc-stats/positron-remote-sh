@@ -131,7 +131,11 @@ install: `docker run --rm -v "$PWD/extension:/w" -w /w node:$(cat extension/.nvm
 
 `.github/workflows/ci.yml` runs on every PR and push to main and finds its work in the tree, so tasks never edit it:
 
-- `lint`: `./lint.sh` on Ubuntu with bats (pinned) and flock installed, so the server tests run natively.
+- `lint`: required check for the static checks and all three Linux bats shards.
+- `lint-static`: `./lint.sh --static` runs syntax, style and secret checks on Ubuntu.
+- `bats (Linux shard <index>)`: three parallel jobs build the pinned Linux test image and partition the discovered
+  bats files. To reproduce a shard, run `./lint.sh --bats-shard <index> 3` with Docker. The jobs test missing
+  installer dependencies in that image and cap each test at 90 seconds.
 - `integration (<script>)`: one job per tracked `test/integration/*.sh`, run as `bash <script>` from the repository
   root on the runner's Docker. The script starts and removes its own disposable containers and exits non-zero on
   failure.
