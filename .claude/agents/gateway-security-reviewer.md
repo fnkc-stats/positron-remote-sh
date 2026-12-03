@@ -47,7 +47,7 @@ reference/lifecycle.md)
 7. **Secrets and logs**: keys, tokens, configs, repo URLs with credentials never logged or put in labels, env, argv
    (visible in `ps`) or error messages; `set -x` never on in privileged paths; backup encryption and key handling.
 8. **Privileged scripts** (`install.sh`, sudo paths): ownership and modes of installed files, sudoers scope, symlink
-   races in `/opt/fnkc-ctl`, rollback integrity via `MANIFEST`, `authorized_keys` rewrites atomic.
+   races in `/opt/fnkc-ctl-sh`, rollback integrity via `MANIFEST`, `authorized_keys` rewrites atomic.
 9. **Client side** (`client/`): host-key pinning cannot be downgraded; `StrictHostKeyChecking` and
    `UserKnownHostsFile` not bypassed; agent forwarding scoped to the clone only; SSH config entries written only for
    the caller's own projects.
