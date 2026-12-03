@@ -213,6 +213,16 @@ check_config() {
   done
 }
 
+@test "idle check interval and project count enforce inclusive upper bounds" {
+  refused '{"idleCheckSeconds":86401}' 'agent config: "idleCheckSeconds" must be a whole number, 0 to 86400 (one day)'
+  refused '{"maxProjectsPerUser":10001}' 'agent config: "maxProjectsPerUser" must be a whole number, 0 to 10000'
+  run load_conf '{"idleCheckSeconds":86400,"maxProjectsPerUser":10000}' /h \
+    CFG_IDLE_CHECK_SECONDS CFG_MAX_PROJECTS_PER_USER
+  assert_status 0
+  assert_output_contains 'CFG_IDLE_CHECK_SECONDS="86400"'
+  assert_output_contains 'CFG_MAX_PROJECTS_PER_USER="10000"'
+}
+
 @test "paths must be absolute and free text must be clean" {
   local k
   for k in keysDir imageStagingDir lockDir trustedRootFile verifiedDir; do
