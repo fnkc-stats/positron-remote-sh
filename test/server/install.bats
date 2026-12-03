@@ -294,6 +294,23 @@ missing() {
   refute test -e "$P/current"
 }
 
+@test "default-address-pools unset, empty or unreadable in daemon.json warns; set, it does not; the install goes on" {
+  run --separate-stderr install_sh
+  [ "$status" -eq 0 ]
+  [[ "$stderr" == *"default-address-pools is not set in $R/etc/docker/daemon.json"* ]]
+  mkdir -p -- "$R/etc/docker"
+  for bad in '{"default-address-pools": []}' '{"log-driver": "local"}' 'not json'; do
+    printf '%s\n' "$bad" >"$R/etc/docker/daemon.json"
+    run --separate-stderr install_sh
+    [ "$status" -eq 0 ]
+    [[ "$stderr" == *"default-address-pools is not set"* ]]
+  done
+  printf '%s\n' '{"default-address-pools": [{"base": "10.200.0.0/16", "size": 24}]}' >"$R/etc/docker/daemon.json"
+  run --separate-stderr install_sh
+  [ "$status" -eq 0 ]
+  [[ "$stderr" != *"default-address-pools"* ]]
+}
+
 @test "a bundle with a link or an odd file name is refused and nothing changes" {
   ln -s /etc/passwd "$BUNDLE/server/lib/evil.sh"
   run --separate-stderr install_sh

@@ -61,7 +61,7 @@ SSH — `fnkc-ctl agent <запрос> [аргументы]`. Ответ — о�
 | `image-missing` | закреплённого образа нет на хосте: клиент его присылает |
 | `checkout-pins` | рабочая копия закрепляет другой образ |
 | `quota` | превышены ограничения пользователя (`maxProjectsPerUser`, `maxMemoryPerUser`) |
-| `capacity` | не хватает памяти хоста (`reserveMemory`) или запуск запрещён (`maxProjectsPerUser: 0`) |
+| `capacity` | не хватает памяти хоста (`reserveMemory`), запуск запрещён (`maxProjectsPerUser: 0`) или у Docker кончились адреса для сетей проектов (`default-address-pools`) |
 | `busy` | блокировка не освободилась вовремя |
 | `image-rejected` | загруженный образ не совпал с дайджестом, размером, архитектурой или границами |
 | `provenance-refused` | аттестация образа не прошла проверку |
