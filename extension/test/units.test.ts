@@ -18,7 +18,7 @@ import { graphicalPinentry, pinentryProgram } from '../src/client/doctor.ts';
 import { decryptionApproved, keyFileFor, secretFingerprints } from '../src/client/decrypt.ts';
 import { fetchFailure, imageFromFile, projectSource } from '../src/client/project.ts';
 import { parseSshTarget, sshConfigEntry, writeSshConfig } from '../src/client/ssh.ts';
-import { LocalDockerUnsupported, SshTransport, transportFor } from '../src/client/transport.ts';
+import { LocalDockerUnsupported, NoAnswer, SshTransport, transportFor } from '../src/client/transport.ts';
 import { projectNames } from '../src/layout.ts';
 import { CAPABILITIES, CTL_VERSION, PROTOCOL_VERSION } from '../src/protocol.ts';
 import { tarOf } from '../src/tar.ts';
@@ -145,6 +145,20 @@ test('without a configured host every command that needs one says so, and nothin
   assert.deepEqual(await listProjects(cfg, quiet), []);
   assert.match(NO_HOSTS, /~\/\.config\/fnkc-ctl-sh\/config\.json/);
   assert.match(NO_HOSTS, /"hosts": \[\{ "name": "local" \}\]/);
+});
+
+test('automatic host selection reports only no-answer failures as unreachable', async (t) => {
+  const cfg = clientConfig({ hosts: [{ name: 'lab', ssh: 'u@lab.test' }] });
+  const answer = new Error("host 'lab': maintenance in progress");
+  const noAnswer = new NoAnswer('Connection refused');
+  const ping = t.mock.method(SshTransport.prototype, 'ping', async () => { throw answer; });
+  await assert.rejects(pickHost(cfg, 'auto', quiet), (e) => e === answer);
+
+  ping.mock.mockImplementation(async () => { throw noAnswer; });
+  await assert.rejects(pickHost(cfg, 'auto', quiet), {
+    message: "no host is reachable: 'lab' is unreachable (Connection refused)",
+  });
+  await assert.rejects(pickHost(cfg, 'lab', quiet), (e) => e === noAnswer);
 });
 
 test('background stop on every host: a host that could not be checked makes it fail (exit 1), the others are still stopped', { skip: process.platform === 'win32' }, () => {
