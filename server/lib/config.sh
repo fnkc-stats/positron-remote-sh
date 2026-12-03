@@ -10,6 +10,7 @@
 #                               gateway account's home for the defaults under "~" (default $HOME); admin commands
 #                               running as root pass the account's home (config_account_home).
 #   config_require [file] [home]  config_load or die with CONFIG_ERROR
+#   config_check_keys_dir <path> [create]   check the ownership and mode of the path, printing the reason on failure
 #   config_unknown_keys         after config_load: one warning line per key the file has that is not a setting, with
 #                               a suggestion when it looks like a typo (edit distance, as unknownConfigKeys)
 #   config_account_home <name>  the home directory of an account (getent passwd), or die
@@ -231,6 +232,48 @@ config_load() {
 
 config_require() {
   config_load "$@" || die "$CONFIG_ERROR"
+}
+
+# Check from the root down so a directory checked once cannot be replaced by the gateway account.
+# An absent directory is allowed when validating a config for a new installation.
+config_check_keys_dir() {
+  local path="$1" create="${2-}" dir='' part metadata
+  local -a parts
+  if [[ "$path" == */../* || "$path" == */.. ]]; then
+    printf 'keysDir: %s must not contain ".."\n' "$path"
+    return 1
+  fi
+  IFS=/ read -ra parts <<<"$path"
+  for part in / "${parts[@]}"; do
+    case "$part" in
+      /) dir=/ ;;
+      . | '') continue ;;
+      *) dir="${dir%/}/$part" ;;
+    esac
+    if [[ ! -e "$dir" && ! -L "$dir" ]]; then
+      [[ "$create" == create ]] || return 0
+      if ! mkdir -m 755 -- "$dir"; then
+        printf 'keysDir: cannot create %s\n' "$dir"
+        return 1
+      fi
+    fi
+    if [[ -L "$dir" || ! -d "$dir" ]]; then
+      printf 'keysDir: %s must be a directory without a symbolic link\n' "$dir"
+      return 1
+    fi
+    if ! metadata="$(stat -c '%u:%a' -- "$dir")"; then
+      printf 'keysDir: cannot read ownership and permissions of %s\n' "$dir"
+      return 1
+    fi
+    if [[ ! "$metadata" =~ ^0:[0-7]{3,4}$ ]] || ((8#${metadata#*:} & 0022)); then
+      printf 'keysDir: %s must be root-owned and not writable by group or others\n' "$dir"
+      return 1
+    fi
+    if [[ ! -x "$dir" ]]; then
+      printf 'keysDir: cannot search %s\n' "$dir"
+      return 1
+    fi
+  done
 }
 
 # _config_distance <a> <b>: Levenshtein distance, case-insensitive.

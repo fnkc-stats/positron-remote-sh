@@ -253,7 +253,7 @@ Kept unchanged, because they live inside a container or an image: container user
 | Key | Default | Validation | Status |
 | --- | --- | --- | --- |
 | `allowedImages` | `["ghcr.io/fnkc-stats/r-env"]` | non-empty list of exact repositories, each `^[a-z0-9][a-z0-9._/:-]*[a-z0-9]$` | kept |
-| `keysDir` | none (required by `serve`) | absolute path | changed (R4, R118): absolute path; `admin check-config` refuses a file without it; recommended `/etc/fnkc-ctl-sh/keys` |
+| `keysDir` | none (required by `serve`) | absolute path | changed (R4, R118, R54): `admin check-config` requires it; existing directories along the path must be root-owned, without group/other write or symlinks. No `..` components. Recommended: `/etc/fnkc-ctl-sh/keys` |
 | `limits.memory` | `4g` | `^[0-9]+[bkmgBKMG]?$`, > 0, at most 15 characters and 1048576g | changed (R118): at least 6m (Docker minimum), upper cap; the other sizes have the same cap | |
 | `limits.cpus` | `2` | number or string `^[0-9]+(\.[0-9]+)?$`, > 0 | kept |
 | `limits.pids` | `512` | positive integer | kept |
@@ -325,6 +325,8 @@ Implemented in R18: the dispatcher (`server/fnkc-ctl admin`, root checked there;
   account (`setpriv`), never as root, so a symlink or swapped temp file planted there gains nothing. Lines without
   our marker are kept as they are.
 - The account must exist (`getent passwd`), not be root, and have a plain absolute home.
+- Before writing a public key, `add-user` checks the same `keysDir` ownership and permissions as `check-config`.
+  It creates missing directories with mode 755 under the host lock (R54).
 - `remove-user` (R19, `server/lib/offboard.sh`): without `--lose-work`, and while the user still has a line or a key
   file, it first runs the removal inspection (`removal_inspect`, as `remove-check`) on each of the user's projects
   under its project lock, two at a time, each in its own subshell (a refusal there ends only that inspection and

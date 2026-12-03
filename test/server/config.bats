@@ -362,3 +362,35 @@ check_config() {
   run check_config "$CONF"
   assert_status 0
 }
+
+@test "check-config refuses keysDir with unsafe ownership or write permissions" {
+  local keys="$BATS_TEST_TMPDIR/keys" metadata
+  mkdir -- "$keys"
+  jq -n --arg k "$keys" '{keysDir: $k}' >"$CONF"
+  setup_fakes getent stat
+  fake_reply -o 'fnkcsh:x:999:999::/home/fnkcsh:/usr/sbin/nologin' -- getent passwd -- fnkcsh
+  local d
+  d="$(fake_dir stat)"
+  cat >"$d/run" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${!#}" == "$KEYS_STAT_PATH" ]]; then
+  printf '%s\n' "$KEYS_STAT"
+else
+  printf '%s\n' 0:755
+fi
+EOF
+  chmod +x -- "$d/run"
+
+  for metadata in 999:755 0:775 0:757; do
+    KEYS_STAT_PATH="$keys" KEYS_STAT="$metadata" run check_config "$CONF"
+    assert_status 1
+    assert_output_contains "keysDir: $keys must be root-owned and not writable by group or others"
+  done
+  KEYS_STAT_PATH="$BATS_TEST_TMPDIR" KEYS_STAT=0:775 run check_config "$CONF"
+  assert_status 1
+  assert_output_contains "keysDir: $BATS_TEST_TMPDIR must be root-owned and not writable by group or others"
+
+  KEYS_STAT_PATH="$keys" KEYS_STAT=0:755 run check_config "$CONF"
+  assert_status 0
+  [ "$(jq -r .keysDir <<<"$output")" = "$keys" ]
+}

@@ -18,10 +18,6 @@
 # The container is the user's own, so what it prints is untrusted: the idle file is read at most 4 KiB, only
 # "<key>=<1 to 9 digits>" lines count, and jq writes every value. Read-only, no lock (as positron-remote).
 source "$FNKC_LIB/request.sh"
-source "$FNKC_LIB/config.sh"
-config_file=''
-[[ ! -e "$FNKC_AGENT_CONFIG" ]] || config_file="$FNKC_AGENT_CONFIG"
-config_require "$config_file"
 source "$FNKC_LIB/docker.sh"
 
 # Cap on what is read of /run/fnkc-idle (a few short lines when the idle watch writes it).
