@@ -64,7 +64,7 @@ positron-remote-sh может стоять на одном сервере ряд
    - `provenanceRepository` и `provenanceWorkflow`: кто должен был подписать образ, по умолчанию
      `fnkc-stats/positron-remote` и `.github/workflows/positron.yml`;
    - `limits` (память, CPU, процессы на проект), `maxProjectsPerUser`, `maxMemoryPerUser`, `reserveMemory`;
-   - `idleMinutes`: в образце `0` (никогда не останавливать); поставьте `120`;
+   - `idleMinutes`: в образце `120` (2 часа простоя). Если поле отсутствует или равно `0`, остановка отключена;
    - `pullImages`: `true`, только если у сервера есть доступ к реестру.
 
 4. Проверяйте настройки после каждой правки (можно запустить без `sudo`):
