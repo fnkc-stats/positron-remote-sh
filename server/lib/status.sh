@@ -161,10 +161,10 @@ readonly _STATUS_JQ='
         created: ((.CreatedAt | strings | clean) // null)} | sized | with_entries(select(.value != null))) | sort_by(.name))}
   | if $brief == "" then .release = $rel[0] else del(.host) end'
 
-# _status_release_at <link>: the release <link> points to, each MANIFEST file checked (as install.sh complete):
+# _status_release_at <link>: the release <link> points to, with checksums and modes checked:
 # {id, files, problems}; a JSON string when the link is not to a release; nothing when there is no link.
 _status_release_at() {
-  local link="$1" target dir line sum f i
+  local link="$1" target dir line sum f i bad_modes
   local re='^([0-9a-f]{64}) [ *]((server|container)/[A-Za-z0-9_][A-Za-z0-9._/-]{0,254})$'
   local -a problems=() files=() sums=() present=()
   local -A actual=() listed=()
@@ -215,6 +215,17 @@ _status_release_at() {
       problems+=("${f//[^[:print:]]/?}: not in its MANIFEST")
     fi
   done <<<"$sum"
+  # Match install.sh complete(), including EXECUTABLES. Separate paths with NUL until newlines are sanitized.
+  bad_modes="$(cd -- "$dir" && find . \( -type d -perm /0022 -o -type f \( ! -perm 0644 ! -perm 0755 -o \
+    \( -path ./server/fnkc-ctl -o -path ./server/install.sh -o -path ./server/refresh-trust-root.sh \) ! -perm 0755 \) \) \
+    -printf '%04m %p\0' | LC_ALL=C sort -z | tr '\n' '?' | tr '\0' '\n')" ||
+    die "cannot read release ${target#releases/}"
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    f="${line#* }"
+    f="${f#./}"
+    problems+=("${f//[^[:print:]]/?}: unexpected mode ${line%% *}")
+  done <<<"$bad_modes"
   # One line per problem (control characters replaced above); none: no input at all.
   if ((${#problems[@]})); then printf '%s\n' "${problems[@]}"; fi |
     jq -Rn --arg id "${target#releases/}" --argjson n "${#files[@]}" '{id: $id, files: $n, problems: [inputs]}'
@@ -277,7 +288,7 @@ readonly _STATUS_TEXT_JQ='
     | if $m < 120 then "\($m) min ago" else ($m / 60 | round) as $h
       | if $h < 48 then "\($h) h ago" else "\($h / 24 | round) days ago" end end end;
   def one: if . == null then "none" else "\(.id) (\(.files) files, "
-    + (if (.problems | length) > 0 then "\(.problems | length) not matching its manifest"
+    + (if (.problems | length) > 0 then "\(.problems | length) problems"
        else "all match its manifest" end) + ")" end;
   def pair($c; $p): "\(if $c == "" then "none" else $c end)\(if $p != "" then " (previous \($p))" else "" end)";
   .host as $h

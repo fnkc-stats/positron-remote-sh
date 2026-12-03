@@ -1,6 +1,7 @@
 // Errors whose kind crosses the protocol: the agent sends `code` with the message (serve.ts), the client makes the
 // same class again (hostError), and callers branch on the class, never on the wording. Server and client run
 // different builds during server-first upgrades, so a reworded message must not change what a client does.
+import type { ImageMissing } from './protocol.ts';
 
 export type ErrorCode =
   | 'image-missing' // start: the host lacks the environment image (Reply.imageMissing)
@@ -51,6 +52,24 @@ export class ProvenanceRefused extends CodedError {
  */
 export class ReplacementNotReady extends CodedError {
   constructor(message: string) { super('replacement-not-ready', message); }
+}
+
+/** Thrown by start when the pinned image is not on the host: the client sends it (install-image), then retries. */
+export class EnvironmentImageMissing extends CodedError {
+  readonly missing: ImageMissing;
+  constructor(missing: ImageMissing) {
+    super('image-missing', `environment image ${missing.image} (${missing.arch}) is not on this host yet`);
+    this.missing = missing;
+  }
+}
+
+/** The existing checkout pins another environment than the request named: the client chooses again for this one. */
+export class CheckoutPinsOther extends CodedError {
+  readonly pinned: string;
+  constructor(pinned: string) {
+    super('checkout-pins', `the checkout on the host pins ${pinned}`);
+    this.pinned = pinned;
+  }
 }
 
 const CLASSES: Partial<Record<ErrorCode, new (message: string) => CodedError>> = {

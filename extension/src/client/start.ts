@@ -2,8 +2,7 @@
 // lacks the image, that the checkout pins another environment, or that it refuses the image's provenance. Every effect
 // comes in through StartDeps, so the tests drive each branch with fakes (test/start.test.ts); openProject (open.ts)
 // passes the real ones.
-import { CheckoutPinsOther, EnvironmentImageMissing } from '../image-store.ts';
-import { ImageRejected, ProvenanceRefused, ReplacementNotReady } from '../errors.ts';
+import { CheckoutPinsOther, EnvironmentImageMissing, ImageRejected, ProvenanceRefused, ReplacementNotReady } from '../errors.ts';
 import { Cancelled, throwIfCancelled } from '../exec.ts';
 import type { Logger } from '../log.ts';
 import type { CheckoutState, ImageMissing, StartRequest, StartResult } from '../protocol.ts';

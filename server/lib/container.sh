@@ -3,7 +3,7 @@
 # scripts copied into it (docs/spec.md «Lifecycle»; ported from positron-remote src/agent.ts createArgs,
 # ensureVolumes, startLocked, host, archOf and src/positron-server.ts checkPositron).
 #
-#   source "$FNKC_LIB/container.sh"     after config_load (config.sh); sources docker.sh, capacity.sh, grammar.sh
+#   source "$FNKC_LIB/container.sh"     after config_require; sources capacity.sh, grammar.sh, provenance.sh
 #
 #   container_host                      HOST_ARCH (x64|arm64), HOST_CPUS, HOST_MEMORY (bytes) from docker info
 #   image_arch <image-inspect-json>     x64 or arm64 of an image, or die
@@ -34,6 +34,8 @@ FNKC_CONTAINER_LOADED=1
 source "${FNKC_LIB:?FNKC_LIB is not set}/capacity.sh"
 # shellcheck source=server/lib/grammar.sh
 source "$FNKC_LIB/grammar.sh"
+# shellcheck source=server/lib/provenance.sh
+source "$FNKC_LIB/provenance.sh"
 
 # The container scripts (R9), next to server/ in the repository and in a release.
 : "${FNKC_CONTAINER_DIR:=$FNKC_LIB/../../container}"
@@ -45,7 +47,7 @@ readonly -a CONTAINER_CAPABILITIES=(AUDIT_WRITE CHOWN DAC_OVERRIDE FOWNER KILL N
 # Inside the image (layout.ts), unchanged from positron-remote.
 readonly CONTAINER_HOME=/home/analyst
 readonly SERVER_DATA_DIR="$CONTAINER_HOME/.positron-server" LIBRARY_DIR="$CONTAINER_HOME/.fnkc-library"
-readonly CONTAINER_BUSY_NOTICE_MINUTES=$((24 * 60)) CONTAINER_BUSY_STOP_MINUTES=$((3 * 24 * 60))
+readonly CONTAINER_BUSY_NOTICE_MINUTES=$((24 * 60))
 # Copied before every start of a stopped container: file in FNKC_CONTAINER_DIR, path in the container, mode.
 readonly -a CONTAINER_FILES=(
   'entrypoint.sh usr/local/bin/fnkc-entrypoint 755'
@@ -162,7 +164,7 @@ create_args() {
     --label "$LABEL_REPOSITORY=$repository" --restart no --platform "$platform")
   # Only where verification is required: the mark says that this image passed it under this policy (connect checks it).
   if [[ "$CFG_REQUIRE_PROVENANCE" == true ]]; then
-    CREATE_ARGS+=(--label "$LABEL_PROVENANCE=$image|$CFG_PROVENANCE_REPOSITORY|$CFG_PROVENANCE_WORKFLOW")
+    CREATE_ARGS+=(--label "$LABEL_PROVENANCE=$(provenance_container_mark "$image")")
   fi
   # No published port: connect reaches sshd through docker exec (sshd -i), never over the network (docs/spec.md
   # «connect»).
@@ -242,13 +244,29 @@ ensure_volumes() {
   done
 }
 
+# Docker's words for used-up address pools: "all predefined address pools have been fully subnetted" (older), or
+# "could not find an available, non-overlapping IPv4 address pool among the defaults to assign to the network".
+readonly _CONTAINER_POOLS_FULL='address pools have been fully subnetted|available, non-overlapping IPv[46] address pool'
+
 ensure_network() {
   local user="${1-}" project="${2-}" name json id
   name="$(project_network "$user" "$project")"
   json="$(own_object network "$user" "$project" "$name")"
   if [[ -z "$json" ]]; then
-    docker_ok -- network create --label "$LABEL_MANAGED=1" --label "$LABEL_USER=$user" \
-      --label "$LABEL_PROJECT=$project" -- "$name" >/dev/null
+    docker_capture -- network create --label "$LABEL_MANAGED=1" --label "$LABEL_USER=$user" \
+      --label "$LABEL_PROJECT=$project" -- "$name"
+    if ((DOCKER_STATUS != 0)); then
+      # Each project keeps its own bridge network while it exists (stopped too; start reuses the stopped container,
+      # which refers to it), and positron-remote's projects draw on the same pools: Docker's default ones hold about
+      # 30 networks (docs/admin-setup.md, default-address-pools). docker's stderr is only matched here, never shown:
+      # _docker_why records it in the request's journal line.
+      if [[ "$DOCKER_ERR" =~ $_CONTAINER_POOLS_FULL ]]; then
+        _docker_why >/dev/null
+        refuse --code capacity "host capacity reserved or exhausted: Docker has no free address range for the" \
+          "project's network (its address pools are used up); ask the administrator to set default-address-pools"
+      fi
+      refuse "docker network create: $(_docker_why)"
+    fi
     json="$(own_object network "$user" "$project" "$name")"
     [[ -n "$json" ]] || die "network $name was not created"
   fi

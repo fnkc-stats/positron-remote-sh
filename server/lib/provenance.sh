@@ -17,6 +17,7 @@
 #   provenance_root_refreshed            the trust root's mtime, ISO (UTC), or nothing when there is none
 #   provenance_accepted <image>          sets PROVENANCE_OK=true when requireProvenance is off, else as
 #                                        provenance_verified: <image> may run here under the active policy
+#   provenance_container_mark <image>    write <image>|<repository>|<workflow>; empty image yields the policy suffix
 #   provenance_container_marked <json>   sets PROVENANCE_OK=true when requireProvenance is off, or when the container
 #                                        (a `docker inspect` array) carries the current verified-image mark: its
 #                                        fnkcsh.provenance label is "<FNKC_IMAGE_DIGEST>|<repository>|<workflow>"
@@ -90,18 +91,21 @@ provenance_accepted() {
   provenance_verified "${1-}"
 }
 
+provenance_container_mark() {
+  printf '%s|%s|%s' "$1" "$CFG_PROVENANCE_REPOSITORY" "$CFG_PROVENANCE_WORKFLOW"
+}
+
 provenance_container_marked() {
   PROVENANCE_OK=false
   if [[ "$CFG_REQUIRE_PROVENANCE" != true ]]; then
     PROVENANCE_OK=true
     return 0
   fi
-  if jq -e --arg label "$LABEL_PROVENANCE" --arg repo "$CFG_PROVENANCE_REPOSITORY" \
-    --arg workflow "$CFG_PROVENANCE_WORKFLOW" '
+  if jq -e --arg label "$LABEL_PROVENANCE" --arg suffix "$(provenance_container_mark '')" '
       .[0] as $c
       | ([($c.Config.Env // [])[] | strings | select(startswith("FNKC_IMAGE_DIGEST="))
           | ltrimstr("FNKC_IMAGE_DIGEST=")][0] // "") as $image
-      | $image != "" and (($c.Config.Labels // {})[$label] == "\($image)|\($repo)|\($workflow)")' \
+      | $image != "" and (($c.Config.Labels // {})[$label] == ($image + $suffix))' \
     <<<"${1-}" >/dev/null 2>&1; then
     PROVENANCE_OK=true
   fi
@@ -187,8 +191,10 @@ _provenance_check() {
     if ((rc == 124)); then
       why="gh attestation verify did not finish within $PROVENANCE_TIMEOUT s"
     else
-      why="$(grep -v '^[[:space:]]*$' -- "$dir/gh.err" | tail -n 1 | head -c "$PROVENANCE_MAX_WHY" || true)"
-      why="$(LC_ALL=C && printf "%s" "${why//[[:cntrl:]]/?}")"
+      # Cut with a substring, not `| head -c`: head closing the pipe early made tail print
+      # "write error: Broken pipe" into the reply where SIGPIPE is ignored (R139).
+      why="$(grep -v '^[[:space:]]*$' -- "$dir/gh.err" | tail -n 1 || true)"
+      why="$(LC_ALL=C && why="${why:0:PROVENANCE_MAX_WHY}" && printf "%s" "${why//[[:cntrl:]]/?}")"
       [[ -n "$why" ]] || why='signature, image digest, signer, or source branch did not match policy'
     fi
     refreshed="$(provenance_root_refreshed || true)"

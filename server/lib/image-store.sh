@@ -77,12 +77,13 @@ _store_progress() {
 }
 
 # _store_take <size> <file>: exactly <size> bytes of stdin into <file> (PartReader.take). dd stops at the count, so
-# the next part stays in the stream; it runs in the background while the size of <file> is watched for the idle and
+# the next part stays in the stream; 64K blocks keep the file growing on slow links (a 1M block is written only once
+# full, so a link under 1M per idle period looked stalled); it runs in the background while the size of <file> is watched for the idle and
 # overall deadlines.
 _store_take() {
   local size="$1" file="$2" got=0 last=-1 since=$SECONDS nap=0.01 rc=0
   : >"$file"
-  dd bs=1M count="$size" iflag=count_bytes,fullblock "of=$file" status=none <&0 &
+  dd bs=64K count="$size" iflag=count_bytes,fullblock "of=$file" status=none <&0 &
   _STORE_PID=$!
   while kill -0 -- "$_STORE_PID" 2>/dev/null; do
     sleep "$nap"

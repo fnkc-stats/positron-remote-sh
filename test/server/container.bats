@@ -247,6 +247,20 @@ L='{"fnkcsh.managed":"1","fnkcsh.user":"alice","fnkcsh.project":"a.b"}'
   refute_called 'docker create'
 }
 
+@test "ensure_network: used-up address pools (both Docker wordings) are a capacity refusal that names the setting" {
+  local why
+  for why in 'Error response from daemon: all predefined address pools have been fully subnetted' \
+    'Error response from daemon: could not find an available, non-overlapping IPv4 address pool among the defaults to assign to the network'; do
+    fake_reply -o '' -e 'Error response from daemon: network fnkcsh-alice-a.b-net not found' -s 1 -- docker network inspect
+    fake_reply -o '' -e "$why" -s 1 -- docker network create
+    run lib 'ensure_network alice a.b'
+    assert_status 1
+    assert_output_contains 'host capacity reserved or exhausted: Docker has no free address range'
+    assert_output_contains 'default-address-pools'
+    refute_called 'docker create'
+  done
+}
+
 @test "create_container: setup and revision labels, the image and network IDs instead of names" {
   fake_reply -o "$CTR_ID" -- docker create
   run lib 'create_args alice a.b "$1" "$2" x64 "$3" "$4" 16; create_container "$5" "$6" "$7" "$8"' \

@@ -14,13 +14,6 @@ export interface ContainerJson {
   NetworkSettings: { Ports: Record<string, { HostIp: string; HostPort: string }[] | null> | null };
 }
 
-/**
- * The pinned image a project container runs (its FNKC_IMAGE_DIGEST), else Docker's name for it: containers are
- * created from the immutable image ID, older ones from the reference or an uploaded image's tag.
- */
-export const pinnedImageOf = (c: ContainerJson): string =>
-  c.Config.Env?.find((v) => v.startsWith('FNKC_IMAGE_DIGEST='))?.slice('FNKC_IMAGE_DIGEST='.length) ?? c.Config.Image;
-
 export interface ImageJson {
   Id: string;
   Architecture: string;
@@ -173,9 +166,4 @@ export class Docker {
 export function onlyMissing(stderr: string): boolean {
   const lines = stderr.split('\n').map((l) => l.trim()).filter(Boolean);
   return lines.length > 0 && lines.every((l) => /no such (object|container|image|volume)/i.test(l));
-}
-
-export function sshPortOf(c: ContainerJson): number | undefined {
-  const b = c.NetworkSettings.Ports?.['22/tcp']?.[0];
-  return b ? Number(b.HostPort) : undefined;
 }

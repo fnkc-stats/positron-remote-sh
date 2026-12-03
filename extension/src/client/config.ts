@@ -1,10 +1,8 @@
 // The user's settings: ~/.config/fnkc-ctl-sh/config.json (or FNKC_CTL_SH_CONFIG, or --config).
 // The extension will build the same object from its own settings.
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { readJsonFile } from '../agent-config.ts';
-import { memoryBytes } from '../capacity.ts';
 import { checkLimit } from '../validate.ts';
 import type { EngineSettings } from './engine.ts';
 
@@ -96,6 +94,28 @@ export function clientConfig(file: Record<string, unknown> = {}): ClientConfig {
     sshDir,
     imageCacheLimit: memoryBytes(checkLimit('memory', str('imageCacheLimit') ?? '20g')),
   };
+}
+
+/** Bytes of a size like "20g" (b, k, m, g; a bare number is bytes), as checkLimit accepts it. */
+function memoryBytes(value: string): number {
+  const units: Record<string, number> = { b: 1, k: 1024, m: 1024 ** 2, g: 1024 ** 3 };
+  return parseFloat(value) * (units[value.slice(-1).toLowerCase()] ?? 1);
+}
+
+function readJsonFile(path: string): Record<string, unknown> {
+  let text: string;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch (e) {
+    throw new Error(`cannot read ${path}: ${(e as Error).message}`);
+  }
+  try {
+    const v: unknown = JSON.parse(text);
+    if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new Error('expected a JSON object');
+    return v as Record<string, unknown>;
+  } catch (e) {
+    throw new Error(`${path}: ${(e as Error).message}`);
+  }
 }
 
 /** Where the config file is read from (and where Import Configuration puts it). */
