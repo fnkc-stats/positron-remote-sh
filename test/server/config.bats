@@ -123,6 +123,25 @@ check_config() {
   assert_output_contains "cannot read $BATS_TEST_TMPDIR/missing.json"
 }
 
+@test "a file larger than 64 KiB is refused before jq reads it" {
+  {
+    printf '{"a":"'
+    head -c 65536 /dev/zero | tr '\0' x
+    printf '"}\n'
+  } >"$CONF"
+  run bash -c 'source "$FNKC_LIB/config.sh"; config_load "$1" /home/fnkcsh || printf "%s\n" "$CONFIG_ERROR"' x "$CONF"
+  [ "$output" = "agent config: $CONF is larger than 64 KiB" ]
+  # exactly 64 KiB still loads
+  {
+    printf '{"x":"'
+    head -c $((65536 - 8)) /dev/zero | tr '\0' x
+    printf '"}'
+  } >"$CONF"
+  [ "$(wc -c <"$CONF" | tr -d ' ')" = 65536 ]
+  run bash -c 'source "$FNKC_LIB/config.sh"; config_load "$1" /home/fnkcsh && echo ok' x "$CONF"
+  [ "$output" = ok ]
+}
+
 @test "no file at the default path gives the defaults" {
   [ ! -e /etc/fnkc-ctl-sh/agent.json ] || skip "this machine has /etc/fnkc-ctl-sh/agent.json"
   run bash -c 'source "$FNKC_LIB/config.sh"; config_load "" /h && printf "%s|%s\n" "$CFG_FILE" "$CFG_LOCK_DIR"'
