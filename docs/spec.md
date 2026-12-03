@@ -438,7 +438,8 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
 - Checked before the switch (R104): the sshd `Include` with the other dependencies, then, once the release is
   staged, the account and `agent.json` set up, the staged `server/fnkc-ctl` executable, `docker info` as the account
   and the staged release's `admin check-config --account <account>` as the account. A failure there leaves `current`,
-  `previous-release` and both releases as they were. Old releases are pruned only after every later step has passed;
+  `previous-release` and both releases as they were, and removes the candidate unless one of the two links names it
+  (R132). Old releases are pruned only after every later step has passed;
   a failure after the switch prints `sudo /opt/fnkc-ctl-sh/install.sh --rollback` (with the versions).
 - `/etc/fnkc-ctl-sh` and `keys/` root-owned, mode 755; `agent.json` created once from `server/agent.example.json`.
   No settings migration and no re-enrolment of keys (clean start, decision 4).
