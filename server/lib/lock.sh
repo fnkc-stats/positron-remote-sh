@@ -14,8 +14,9 @@
 #
 # Lock names: host, image-upload, image-store, project-<user>-<project>, and restore-<name> (server/volume-backup.sh,
 # while it creates and fills the staging volume fnkcsh.restore.<name>). Each is the file <name>.kernel in
-# FNKC_LOCK_DIR (agent.json lockDir; default ~/.cache/fnkc-ctl/locks). The files are never deleted: unlinking a locked
-# inode would create a second lock domain, so two holders at once.
+# FNKC_LOCK_DIR, else CFG_LOCK_DIR (agent.json lockDir, config.sh loaded first; request.sh sets FNKC_LOCK_DIR for
+# every request, admin commands to the account's lockDir). Neither set: sourcing lock.sh dies. The files are never
+# deleted: unlinking a locked inode would create a second lock domain, so two holders at once.
 #
 # Root (admin commands, volume-backup.sh) takes the same locks inside the gateway account's directory, which that
 # account can change at any moment, so root never writes there: a missing lock file is created as the directory's
@@ -52,7 +53,11 @@ source "${FNKC_LIB:?FNKC_LIB is not set}/names.sh"
 
 readonly FNKC_BUSY_STATUS=75
 readonly FNKC_LOCK_TIMEOUT=120
-: "${FNKC_LOCK_DIR:=${HOME:?HOME is not set}/.cache/fnkc-ctl/locks}"
+# One default only: config.sh's lockDir. Set FNKC_LOCK_DIR or load config.sh before sourcing this file.
+if [[ -z "${FNKC_LOCK_DIR:-}" ]]; then
+  [[ -n "${CFG_LOCK_DIR:-}" ]] || die "lock.sh: no lock directory (set FNKC_LOCK_DIR or load config.sh first)"
+  FNKC_LOCK_DIR="$CFG_LOCK_DIR"
+fi
 
 # Descriptor of each lock this process holds, by name.
 declare -gA _FNKC_LOCK_FD=()

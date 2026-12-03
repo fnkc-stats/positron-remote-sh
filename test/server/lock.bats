@@ -82,6 +82,25 @@ release_holder() {
   [[ -f "$FNKC_LOCK_DIR/restore-anna-thesis-2026-11-23.kernel" ]]
 }
 
+@test "the lock directory: FNKC_LOCK_DIR, else config.sh's lockDir; neither is an error, not a default" {
+  local conf="$BATS_TEST_TMPDIR/agent.json" cfg="$BATS_TEST_TMPDIR/cfg-locks"
+  jq -n --arg l "$cfg" '{lockDir: $l}' >"$conf"
+  run env -u FNKC_LOCK_DIR bash -c 'source "$FNKC_LIB/config.sh"; config_require "$1"; source "$FNKC_LIB/lock.sh"
+    lock_acquire host' lock "$conf"
+  assert_status 0
+  [[ -f "$cfg/host.kernel" ]]
+  # FNKC_LOCK_DIR, when set, wins over the config.
+  run bash -c 'source "$FNKC_LIB/config.sh"; config_require "$1"; source "$FNKC_LIB/lock.sh"; lock_acquire host' \
+    lock "$conf"
+  assert_status 0
+  [[ -f "$FNKC_LOCK_DIR/host.kernel" ]]
+  # Neither: sourcing lock.sh dies, no lock under $HOME.
+  HOME="$BATS_TEST_TMPDIR/home" run env -u FNKC_LOCK_DIR bash -c 'source "$FNKC_LIB/lock.sh"; echo sourced'
+  assert_status 1
+  assert_output_contains 'lock.sh: no lock directory'
+  [[ "$output" != *sourced* && ! -e "$BATS_TEST_TMPDIR/home" ]]
+}
+
 @test "a bad timeout or a relative lock directory is refused" {
   run run_lock 'lock_acquire host -1'
   assert_status 1

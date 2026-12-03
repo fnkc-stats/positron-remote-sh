@@ -7,11 +7,11 @@
 #   FNKC_AGENT_CONFIG  the agent.json serve read (empty: none, all defaults)
 #   FNKC_STDIN_FILE    for requests with json stdin: the request document, at most 2 MiB, without NUL bytes
 #
-# request.sh loads that same agent.json with config.sh, so every CFG_* setting is set (a later config_require in the
-# file is a no-op), and names three of them:
+# request.sh loads that same agent.json with config.sh, so every CFG_* setting is set (request files do not load it
+# again), and names four of them (readonly):
 #
 #   FNKC_KEYS_DIR=$CFG_KEYS_DIR  FNKC_REQUIRE_PROVENANCE=$CFG_REQUIRE_PROVENANCE (true|false)
-#   FNKC_TRUSTED_ROOT_FILE=$CFG_TRUSTED_ROOT_FILE
+#   FNKC_TRUSTED_ROOT_FILE=$CFG_TRUSTED_ROOT_FILE  FNKC_LOCK_DIR=$CFG_LOCK_DIR (lock.sh takes its locks there)
 #
 # The result: one JSON value on stdout (written with jq), exit 0. A refusal: one of
 #
@@ -49,7 +49,7 @@ _FNKC_JOURNAL_DIR="$FNKC_REQ_DIR"
 config_require "${FNKC_AGENT_CONFIG-}"
 # shellcheck disable=SC2034 # for the request files that source this one
 readonly FNKC_KEYS_DIR="$CFG_KEYS_DIR" FNKC_REQUIRE_PROVENANCE="$CFG_REQUIRE_PROVENANCE" \
-  FNKC_TRUSTED_ROOT_FILE="$CFG_TRUSTED_ROOT_FILE"
+  FNKC_TRUSTED_ROOT_FILE="$CFG_TRUSTED_ROOT_FILE" FNKC_LOCK_DIR="$CFG_LOCK_DIR"
 
 # _request_error <json-object>: keep the first error and stop.
 _request_error() {

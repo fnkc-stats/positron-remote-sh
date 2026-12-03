@@ -9,10 +9,6 @@
 # references: the digests an image was pulled by and the upload tags it carries (pinsOf). Containers of other users
 # are only counted: their names stay private. Read-only, no lock.
 source "$FNKC_LIB/request.sh"
-source "$FNKC_LIB/config.sh"
-config_file=''
-[[ ! -e "$FNKC_AGENT_CONFIG" ]] || config_file="$FNKC_AGENT_CONFIG"
-config_require "$config_file"
 source "$FNKC_LIB/images.sh"
 
 images_list_json "$FNKC_USER"

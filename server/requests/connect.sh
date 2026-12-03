@@ -16,8 +16,6 @@
 # transports that are already open).
 
 source "$FNKC_LIB/request.sh"
-# shellcheck source=server/lib/config.sh
-source "$FNKC_LIB/config.sh"
 # shellcheck source=server/lib/docker.sh
 source "$FNKC_LIB/docker.sh"
 
@@ -28,7 +26,6 @@ is_match '[1-9][0-9]{0,2}' "$FNKC_CONNECT_RECHECK_SECONDS" 3 || die "connect: in
 
 project="${1-}"
 check_project "$project"
-config_require "$FNKC_AGENT_CONFIG"
 # shellcheck source=server/lib/provenance.sh
 source "$FNKC_LIB/provenance.sh"
 

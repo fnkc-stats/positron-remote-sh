@@ -55,14 +55,6 @@
 # image-provenance-v1: provenance_verify before any create or replacement (step 5).
 # fnkc-capabilities: explicit-snapshot-v1 project-locks-v1 discard-replacement-v1 image-provenance-v1 resumable-init-v1
 source "$FNKC_LIB/request.sh"
-# shellcheck source=server/lib/config.sh
-source "$FNKC_LIB/config.sh"
-config_file=''
-[[ ! -e "$FNKC_AGENT_CONFIG" ]] || config_file="$FNKC_AGENT_CONFIG"
-config_require "$config_file"
-# agent.json lockDir; read by lock.sh when it is sourced below (until R45 sets it for every request).
-# shellcheck disable=SC2034
-FNKC_LOCK_DIR="$CFG_LOCK_DIR"
 # shellcheck source=server/lib/lock.sh
 source "$FNKC_LIB/lock.sh"
 # shellcheck source=server/lib/images.sh
