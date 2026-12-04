@@ -9,8 +9,8 @@
 #   ./lint.sh --install-hook       run it before every commit (git config core.hooksPath .githooks)
 #
 # Tools: shellcheck, shfmt, actionlint, hadolint, gitleaks, bats-core (brew install shellcheck shfmt actionlint hadolint
-# gitleaks bats-core). If a tool is not installed, it runs from a Docker image pinned by digest; shfmt and shellcheck
-# run from their images unless the local one is exactly the pinned version (results differ between versions).
+# gitleaks bats-core). If a tool is not installed, it runs from a Docker image pinned by digest; shfmt, shellcheck
+# and gitleaks run from their images unless the local one is exactly the pinned version (results differ between versions).
 # Server tests run in a pinned Linux container (test/helpers/Dockerfile) unless this is Linux with bats and flock:
 # the server needs bash 5, flock and GNU tar, which macOS lacks.
 set -uo pipefail
@@ -41,16 +41,23 @@ SHELLCHECK_VERSION=0.11.0
 SHELLCHECK_IMAGE=koalaman/shellcheck:v$SHELLCHECK_VERSION@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d
 ACTIONLINT_IMAGE=rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
 HADOLINT_IMAGE=hadolint/hadolint:v2.14.0@sha256:27086352fd5e1907ea2b934eb1023f217c5ae087992eb59fde121dce9c9ff21e
-GITLEAKS_IMAGE=zricethezav/gitleaks:v8.21.2@sha256:0e99e8821643ea5b235718642b93bb32486af9c8162c8b8731f7cbdc951a7f46
+GITLEAKS_VERSION=8.21.2
+GITLEAKS_IMAGE=zricethezav/gitleaks:v$GITLEAKS_VERSION@sha256:0e99e8821643ea5b235718642b93bb32486af9c8162c8b8731f7cbdc951a7f46
 SHFMT_VERSION=v3.14.1
 SHFMT_IMAGE=mvdan/shfmt:$SHFMT_VERSION@sha256:8c06884a35683d8763fba6c0d9484d11a61a96da65f8d497d6f625825a6043f2
 # shfmt style: 2-space indent, indented case arms (also in .editorconfig for editors)
 SHFMT_ARGS=(-i 2 -ci)
 
-# local_ok <name>: the local binary exists (shellcheck: only if it is the pinned version, as results differ)
+# local_ok <name>: the local binary exists and any required version matches
 local_ok() {
+  local version
   command -v "$1" >/dev/null 2>&1 || return 1
-  [ "$1" != shellcheck ] || shellcheck --version 2>/dev/null | grep -qx "version: $SHELLCHECK_VERSION"
+  case "$1" in
+    shellcheck) shellcheck --version 2>/dev/null | grep -qx "version: $SHELLCHECK_VERSION" ;;
+    gitleaks)
+      version="$(gitleaks version 2>/dev/null)" && [ "${version#v}" = "$GITLEAKS_VERSION" ]
+      ;;
+  esac
 }
 
 # tool <name> <image> <args>: the local binary, or the same tool in Docker
@@ -191,7 +198,7 @@ fi
 secrets() {
   local args=(git --no-banner --redact --exit-code 1)
   [ -n "${FNKC_PRE_COMMIT:-}" ] && args+=(--pre-commit --staged)
-  if command -v gitleaks >/dev/null 2>&1; then
+  if local_ok gitleaks; then
     gitleaks "${args[@]}" .
   elif command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
     local common
@@ -200,7 +207,7 @@ secrets() {
       -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
       "$GITLEAKS_IMAGE" "${args[@]}" "$PWD"
   else
-    echo "  gitleaks is not installed and Docker is not running: brew install gitleaks" >&2
+    echo "  gitleaks $GITLEAKS_VERSION is not available locally and Docker is not running" >&2
     return 1
   fi
 }
