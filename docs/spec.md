@@ -367,6 +367,7 @@ Implemented in R18: the dispatcher (`server/fnkc-ctl admin`, root checked there;
   user too. With `--delete` it deletes under the same lock hold, right after the inspection (changed: positron-remote
   released the lock and compared fingerprints), unless work is not on Gitea (`not deleted: …`, exit 1) or
   `--lose-work` is given; journal `admin-remove-project` with `project`, `lostWork`, `removed` (only with `--delete`).
+  If Docker fails during deletion, stderr and the warning log list the objects already deleted (R89).
   `stop-all` lists `  <user>: <project> (since <start>)`, asks `[y/N]` (refuses without a terminal unless `--yes`),
   then stops each project under its lock (`stop_all`, shared with `remove-user`; the `stop` request shares
   `stop_container`); a failed stop is named, the others still stop, exit 1; journal `admin-stop-all` (`user=*` with

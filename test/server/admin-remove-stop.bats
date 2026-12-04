@@ -235,10 +235,12 @@ no_removal() { refute grep -qE '^docker (rm|volume rm|network rm) ' "$FAKE_DIR/c
 @test "remove-project: docker failures surface: a failing volume rm stops the deletion with docker's error" {
   project alice a
   echo 'Error response from daemon: volume is in use' >"$FAKE_DIR/fail.fnkcsh-alice-a-project"
-  run --separate-stderr admin remove-project alice a --delete
+  local warning='Deleting a stopped at fnkcsh-alice-a-project; deleted before: fnkcsh-alice-a'
+  FNKC_LOG=journal run --separate-stderr admin remove-project alice a --delete
   assert_status 1
   [[ "$stderr" == *'cannot delete fnkcsh-alice-a-project: Error response from daemon: volume is in use'* ]]
-  [[ "$stderr" == *'Deleting a stopped at fnkcsh-alice-a-project; deleted before: fnkcsh-alice-a'* ]]
+  [[ "$stderr" == *"$warning"* ]]
+  grep -Fq -- "user.warning $warning" "$FAKE_DIR/journal"
   refute grep -q '^docker network rm' "$FAKE_DIR/calls.log"
   grep -q 'command=admin-remove-project .*result=error' "$FAKE_DIR/journal"
   : >"$FAKE_DIR/fail.docker"
