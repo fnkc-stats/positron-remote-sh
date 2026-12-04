@@ -213,6 +213,16 @@ refute_docker_verb() {
   [ "$output" = "$ID_B" ]
 }
 
+@test "resolve-image works outside the gateway account with no lock directory" {
+  fake_reply -o "othergw:x:$(($(id -u) + 1)):$(id -g)::$BATS_TEST_TMPDIR/home:/usr/sbin/nologin" -- getent passwd -- othergw
+  pulled "$ID_A"
+
+  run --separate-stderr admin resolve-image --account othergw -- "$IMAGE"
+  assert_status 0
+  [ "$output" = "$ID_A" ]
+  [ ! -e "$BATS_TEST_TMPDIR/locks" ]
+}
+
 @test "resolve-image refuses a moved tag, an unrecorded or damaged upload and a missing image" {
   uploaded "$ID_A"
   record "$ID_B"
@@ -368,6 +378,7 @@ refute_docker_verb() {
     assert_status 1
   done
   refute_called docker
+  [ ! -e "$BATS_TEST_TMPDIR/locks" ]
   [ ! -s "$FAKE_DIR/journal" ]
 }
 

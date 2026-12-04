@@ -13,33 +13,22 @@
 # fnkcsh), never as root. Under the image-store lock, as uploads record. One journal line, command=admin-record-image.
 
 FNKC_LIB="${FNKC_LIB:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)}"
-# shellcheck source=server/lib/image-admin.sh
-source "$FNKC_LIB/image-admin.sh"
+# shellcheck source=server/lib/users.sh
+source "$FNKC_LIB/users.sh"
 
-image_admin_setup "usage: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin record-image [--account <name>] [--agent-config <file>] <repository@sha256:...>" "$@"
-image="$IMAGE_ADMIN_IMAGE"
+usage="usage: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin record-image [--account <name>] [--agent-config <file>] <repository@sha256:...>"
+users_setup --defer-lock --require-args 1 "$usage" '' "$@"
+# shellcheck source=server/lib/images.sh
+source "$FNKC_LIB/images.sh"
+image="${USERS_ARGS[0]}"
 images_check "$image"
-# The lock directory belongs to the account: created by root, the gateway could not take its locks.
-[[ -d "$FNKC_LOCK_DIR" ]] || image_admin_as_account mkdir -p -m 700 -- "$FNKC_LOCK_DIR" ||
-  die "cannot create lock directory $FNKC_LOCK_DIR as $IMAGE_ADMIN_ACCOUNT"
+users_lock_dir
 # Anyone but root or the account itself stops here, before the journal line.
-image_admin_as_account true
+users_as_account true
+IMAGES_RUN_AS=(users_as_account)
 
-# shellcheck source=server/lib/journal.sh
-source "$FNKC_LIB/journal.sh"
-if [[ -z "${FNKC_VERSION-}" && -f "$FNKC_LIB/../VERSION" ]]; then
-  FNKC_VERSION="$(head -c 64 -- "$FNKC_LIB/../VERSION")"
-  is_match '[0-9A-Za-z][0-9A-Za-z.+-]*' "$FNKC_VERSION" 64 || FNKC_VERSION=0.0.0-unknown
-fi
-journal_dir="$(mktemp -d)" || die "cannot create a temporary directory"
-# A die on the way (docker, lock busy, the record) still leaves its journal line.
-cleanup() {
-  [[ -z "${_FNKC_JOURNAL_DIR-}" ]] || journal_end error '' "failed (exit status $ON_EXIT_STATUS)"
-  rm -rf -- "$journal_dir"
-}
-on_exit cleanup
-journal_begin "$journal_dir"
-journal_set command admin-record-image by "$(image_admin_by)" image "$image"
+users_journal record-image
+journal_set image "$image"
 
 lock_acquire image-store
 images_record_existing "$image"
@@ -47,8 +36,7 @@ lock_release image-store
 
 case "$RECORD_STATE" in
   refused)
-    journal_end error '' "$RECORD_ERROR"
-    die "$RECORD_ERROR"
+    users_fail "$RECORD_ERROR"
     ;;
   ready)
     journal_set recorded false id "$IMAGE_ID"
