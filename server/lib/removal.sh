@@ -11,9 +11,10 @@
 #       on_exit handler removes. Sets REMOVAL_JSON (the RemovalCheck of src/protocol.ts, fingerprint
 #       included; volume sizes only with <sizes> 1), REMOVAL_CONTAINER_ID and REMOVAL_NETWORK_ID (the inspected IDs
 #       of the owned container and network, or empty). Returns 0; any refusal ends the process (see below).
-#   removal_delete              the caller still holds the lock of the inspection: delete what REMOVAL_JSON lists,
+#   removal_delete [--warn-stderr]   the caller still holds the lock of the inspection: delete what REMOVAL_JSON lists,
 #                               without force (container and network by their inspected IDs, volumes by name); sets
 #                               REMOVAL_REMOVED. A docker failure logs what was deleted before it and refuses.
+#                               With --warn-stderr, also show the warning to the admin when logging to the journal.
 #   removal_parse           stdin: the helper's output; stdout: {sizes, git?, content?} (parseRemovalOutput)
 #   removal_outside <project>   stdin: docker diff; stdout: outsideProject's sorted JSON array
 #
@@ -354,10 +355,10 @@ removal_inspect() {
   REMOVAL_JSON="$(jq -c --arg f "$fingerprint" '.check + {fingerprint: $f}' <"$dir/check")"
 }
 
-# _removal_delete_one <name in the result> -- <docker args...>: one deletion.
+# _removal_delete_one <warning output> <name in the result> -- <docker args...>: one deletion.
 _removal_delete_one() {
-  local shown="$1" why project
-  shift 2
+  local warning_output="$1" shown="$2" why project warning
+  shift 3
   docker_capture -- "$@"
   if ((DOCKER_STATUS == 0)); then
     REMOVAL_REMOVED+=("$shown")
@@ -365,22 +366,28 @@ _removal_delete_one() {
   fi
   why="$(_docker_why)"
   project="$(jq -r '.project' <<<"$REMOVAL_JSON")"
-  log warning "Deleting $project stopped at $shown; deleted before: ${REMOVAL_REMOVED[*]:-nothing}"
+  warning="Deleting $project stopped at $shown; deleted before: ${REMOVAL_REMOVED[*]:-nothing}"
+  if [[ "$warning_output" == --warn-stderr ]]; then
+    _fnkc_journal warning "$(_fnkc_oneline "$warning")" || true
+    FNKC_LOG=stderr log warning "$warning"
+  else
+    log warning "$warning"
+  fi
   refuse "cannot delete $shown: $why"
 }
 
 removal_delete() {
-  local container network names v
+  local warning_output="${1-}" container network names v
   local -a volumes=()
   [[ -n "$REMOVAL_JSON" ]] || die "removal_delete: nothing inspected"
   REMOVAL_REMOVED=()
   container="$(jq -r '.container // ""' <<<"$REMOVAL_JSON")"
-  [[ -z "$container" ]] || _removal_delete_one "$container" -- rm -- "$REMOVAL_CONTAINER_ID"
+  [[ -z "$container" ]] || _removal_delete_one "$warning_output" "$container" -- rm -- "$REMOVAL_CONTAINER_ID"
   names="$(jq -r '.volumes[].name' <<<"$REMOVAL_JSON")"
   [[ -z "$names" ]] || mapfile -t volumes <<<"$names"
   for v in "${volumes[@]}"; do
-    _removal_delete_one "$v" -- volume rm -- "$v"
+    _removal_delete_one "$warning_output" "$v" -- volume rm -- "$v"
   done
   network="$(jq -r '.network // ""' <<<"$REMOVAL_JSON")"
-  [[ -z "$network" ]] || _removal_delete_one "$network" -- network rm -- "$REMOVAL_NETWORK_ID"
+  [[ -z "$network" ]] || _removal_delete_one "$warning_output" "$network" -- network rm -- "$REMOVAL_NETWORK_ID"
 }
