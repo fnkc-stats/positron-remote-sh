@@ -21,6 +21,8 @@
 #                                     (recorded|ready|refused), RECORD_ERROR, RECORD_CONTAINERS
 #   images_pins_of                    stdin: one image inspect object; stdout: its pins in allowedImages, one a line
 #   images_list_json <user>           the `images` request's HostImage[]
+#   images_all_json                   every image on this Docker host, inspected, as one JSON array; dies when
+#                                     Docker fails or lists an unexpected image ID
 #   images_provenance_verified <image>   sets IMAGE_PROVENANCE_OK: the digest passed provenance verification here
 #   images_trusted_environment        the image ID to read a user's volumes with when the project has no container
 #                                     (trustedEnvironmentImage): the newest image with a pin in allowedImages that
@@ -105,12 +107,13 @@ readonly IMAGES_PINS_JQ='
 
 # isProjectContainer and containerPin (image-store.ts) on one container inspect object. Label values are checked
 # against the user and project patterns before the name is compared, so no name is built from an unchecked value.
+# The callers pass names.sh's patterns as $ure and $pre (jq --arg), so they are written only there.
 # shellcheck disable=SC2016 # a jq program, not shell
 readonly IMAGES_CONTAINER_JQ='
   def labels: (.Config.Labels | objects) // {};
   def is_project_container($prefix; $lu; $lp):
     labels as $l | ($l[$lu] | strings) as $u | ($l[$lp] | strings) as $p
-    | ($u | test("\\A[a-z][a-z0-9]{0,31}\\z")) and ($p | test("\\A[A-Za-z0-9][A-Za-z0-9_.-]{0,62}\\z"))
+    | ($u | test("\\A(" + $ure + ")\\z")) and ($p | test("\\A(" + $pre + ")\\z"))
       and ((.Name | strings | ltrimstr("/")) == "\($prefix)-\($u)-\($p)");
   def container_pin:
     first((.Config.Env // [])[] | strings | select(startswith("FNKC_IMAGE_DIGEST=")) | ltrimstr("FNKC_IMAGE_DIGEST="))
@@ -326,10 +329,10 @@ _images_ids() {
   done
 }
 
-# _images_all: every image on this Docker host, inspected; _images_managed_containers: every container with
-# fnkcsh.managed=1, inspected. Both as one JSON array.
+# images_all_json: every image on this Docker host, inspected (public, see the header); _images_managed_containers:
+# every container with fnkcsh.managed=1, inspected. Both as one JSON array.
 # Each step is its own assignment: a failure inside "$(...)" used as an argument, or in "< <(...)", would be lost.
-_images_all() {
+images_all_json() {
   local listing ids
   local -a list=()
   listing="$(docker_ok -- image ls -q --no-trunc)"
@@ -360,13 +363,13 @@ images_pins_of() {
 images_list_json() {
   local user="${1-}" imgs cs allowed
   check_user "$user"
-  imgs="$(_images_all)"
+  imgs="$(images_all_json)"
   cs="$(_images_managed_containers)"
   allowed="$(_images_allowed_json)"
   # Other users' containers are only counted: their names stay private.
   printf '%s\n%s\n' "$imgs" "$cs" | jq -cs --argjson allowed "$allowed" --arg user "$user" \
     --arg prefix "$FNKC_PREFIX" --arg lu "$LABEL_USER" --arg lp "$LABEL_PROJECT" \
-    "$IMAGES_PINS_JQ $IMAGES_CONTAINER_JQ"'
+    --arg ure "$FNKC_USER_RE" --arg pre "$FNKC_PROJECT_RE" "$IMAGES_PINS_JQ $IMAGES_CONTAINER_JQ"'
     .[1] as $cs
     | [.[0][] | objects | (.Id | strings) as $id | pins($allowed) as $refs | select($refs | length > 0)
       | [$cs[] | objects | select(.Image == $id)] as $users
@@ -413,7 +416,7 @@ images_record_existing() {
   # image the tag names now, at least one of them created from the tag or that image ID.
   found="$(_images_managed_containers | jq -c --arg pin "$pin" --arg id "$IMAGE_ID" --arg tag "$IMAGE_TAG" \
     --arg prefix "$FNKC_PREFIX" --arg lu "$LABEL_USER" --arg lp "$LABEL_PROJECT" --arg lm "$LABEL_MANAGED" \
-    "$IMAGES_CONTAINER_JQ"'
+    --arg ure "$FNKC_USER_RE" --arg pre "$FNKC_PROJECT_RE" "$IMAGES_CONTAINER_JQ"'
     [.[] | objects | select(labels[$lm] == "1" and is_project_container($prefix; $lu; $lp) and container_pin == $pin)
       | {name: (.Name | ltrimstr("/")), image: (.Image // ""), from: (.Config.Image // "")}] as $pinned
     | {pinned: ($pinned | map(.name)),
@@ -525,7 +528,7 @@ images_environment() {
 images_trusted_environment() {
   local imgs allowed pins pin out rc
   local -a list=()
-  imgs="$(_images_all)"
+  imgs="$(images_all_json)"
   allowed="$(_images_allowed_json)"
   # Newest first; equal times keep Docker's order (the source's stable sort).
   pins="$(jq -r --argjson allowed "$allowed" "$IMAGES_PINS_JQ"'

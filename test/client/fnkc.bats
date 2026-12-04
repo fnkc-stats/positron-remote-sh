@@ -48,6 +48,14 @@ ping_qualified() { reply "$1" ping "$(jq -c '.result.capabilities += ["qualified
 
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=4)
 
+@test "the client's PROJECT_RE is the server's project pattern, anchored" {
+  local client server
+  client="$(sed -n "s/^PROJECT_RE='\(.*\)'\$/\1/p" -- "$FNKC")"
+  server="$(bash -c 'source "$FNKC_LIB/names.sh"; printf "%s" "$FNKC_PROJECT_RE"')"
+  [ -n "$server" ]
+  [ "$client" = "^$server\$" ]
+}
+
 @test "help, version and usage errors" {
   run "$FNKC" --help
   assert_status 0

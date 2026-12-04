@@ -204,7 +204,7 @@ _store_load() {
     warn "$tag names $IMAGE_ID, $why; loading the checked upload again"
     docker_capture -- image rm --no-prune -- "$tag"
   fi
-  stored="$(_images_all | jq '[.[] | (.Size | numbers) // 0] | add // 0 | floor')"
+  stored="$(images_all_json | jq '[.[] | (.Size | numbers) // 0] | add // 0 | floor')"
   is_uint "$stored" || die "cannot add up the image sizes on this host"
   ((stored + unpacked <= STORE_MAX_STORED)) ||
     fail 'host image storage budget exhausted; remove unused images or raise the approved budget'

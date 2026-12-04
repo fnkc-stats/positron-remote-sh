@@ -92,6 +92,11 @@ host_containers() {
   run admit alice $((64 * G))
   assert_status 1
   [ "$output" = 'code=quota: concurrent project quota reached (2): stop another project (running: b.1, zz)' ]
+  # a project label outside names.sh's pattern counts but is never named
+  host_containers "$(ctr fnkcsh-alice-zz true $G alice zz)" "$(ctr x true $G alice '../x')"
+  run admit alice $((64 * G))
+  assert_status 1
+  [ "$output" = 'code=quota: concurrent project quota reached (2): stop another project (running: zz)' ]
   run admit bob $((64 * G))
   assert_status 0
 }
