@@ -91,7 +91,7 @@ positron-remote, которых здесь нет).
 | `pullImages` | `false` | Пробовать `docker pull` недостающего образа до загрузки с клиента. |
 | `imageStagingDir` | `~/.cache/fnkc-ctl/images` | Где принимаются и проверяются загруженные образы; в `loaded/` — ID каждого загруженного образа. |
 | `imageReserve`, `maxUnpackedImage`, `maxImageStorage` | `2g`, `64g`, `128g` | Свободное место, которое загрузка оставляет; наибольший распакованный образ; сколько места могут занимать образы. |
-| `lockDir` | `~/.cache/fnkc-ctl/locks` | Каталог блокировок; один на демон Docker. |
+| `lockDir` | `~/.cache/fnkc-ctl/locks` | Каталог блокировок, один на демон Docker. Владелец — служебная учётная запись, права — `0700`. |
 | `extraHosts` | `{}` | Имена хостов для контейнеров (`--add-host`), например только из DNS VPN. |
 | `cranMirror` | `https://mirror.truenetwork.ru/CRAN/` | Зеркало CRAN для пакетов, которых нет в образе. |
 | `requireProvenance` | `true`, если задан `keysDir` | Требовать GitHub Artifact Attestation образа перед созданием контейнера. |
