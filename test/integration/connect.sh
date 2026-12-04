@@ -212,7 +212,7 @@ docker stop -t 10 -- "$C" >/dev/null
 rc=0
 err="$("$work/proxy" "$work/agent.json" </dev/null 2>&1 >"$work/stdout")" || rc=$?
 ((rc == 1)) && [[ ! -s "$work/stdout" ]] || fail "stopped: status $rc"
-[[ "$err" == 'Error: project is not running' ]] || fail "stopped: $err"
+[[ "$err" == "Error: project '$PROJECT' is not running; reopen it from Positron and try again" ]] || fail "stopped: $err"
 echo "ok: $err"
 
 step "all connect checks passed"
