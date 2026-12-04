@@ -42,12 +42,13 @@ current_key() {
 enrolled="$(current_key)"
 [[ -n "$enrolled" ]] || fail "no SSH key for user '$FNKC_USER' on this host"
 
+not_running="project '$project' is not running; reopen it from Positron and try again"
 name="$(project_container "$FNKC_USER" "$project")"
 json="$(docker_inspect container "$name")"
-[[ -n "$json" ]] || fail 'project is not running'
+[[ -n "$json" ]] || fail "$not_running"
 is_owned container "$FNKC_USER" "$project" "$json" || fail "refusing container not owned by this user/project: $name"
 running="$(jq -r '.[0].State.Running == true' <<<"$json")"
-[[ "$running" == true ]] || fail 'project is not running'
+[[ "$running" == true ]] || fail "$not_running"
 
 # With requireProvenance, the image the container was created from (FNKC_IMAGE_DIGEST in its environment) and this
 # host's policy must be the ones its fnkcsh.provenance mark records (agent.ts createArgs sets both).
