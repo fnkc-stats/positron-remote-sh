@@ -322,7 +322,7 @@ clear error.
 | `projects <user> [--sizes] [--json]` | the same for one user, also after remove-user | `admin-status.ts` | R21 (done) |
 | `remove-project <user> <project> [--delete] [--lose-work]` | removal report; `--delete` deletes unless work is not on Gitea (`--lose-work` anyway) | `cli.ts` | R33 (done) |
 | `stop-all <user> \| --all-users [--yes]` | lists running projects, asks (`--yes` for scripts), stops each under its project lock | `cli.ts`, `agent.ts` `stopAll` | R33 (done) |
-| `support-export [--since <time>] [--identifiers] [--json]` | journal summary for a support ticket, identifiers left out unless asked | `journal.ts` | gap (no task yet) |
+| `support-export [--since <time>] [--identifiers] [--json]` | journal summary for a support ticket (last day by default); field and value allowlists unless `--identifiers` is given | `journal.ts` | R34 |
 
 Implemented in R18: the dispatcher (`server/fnkc-ctl admin`, root checked there; a command whose file is missing →
 `admin <sub>: no such command in this release`; `$SUDO_USER` is the only variable it keeps, for `by`), and
@@ -429,7 +429,7 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
 | `add-user`, `remove-user` (revoke and stop), `list-users` | kept; command line in `authorized_keys` without Node; files under the account's home written as the account | `admin.ts`, `cli.ts` | R18 | done (#14) |
 | `status`, `projects` | kept; changed: reserved memory counts every running container, as admission (see «Admin commands») | `admin-status.ts` | R21 | done |
 | `remove-project`, `stop-all` | kept; `remove-project --delete` deletes under the inspection's lock hold | `cli.ts`, `agent.ts` `stopAll` | R33 | done |
-| `support-export` | kept | `journal.ts` | gap | todo |
+| `support-export` | kept | `journal.ts` | R34 | done: reads `fnkc-ctl-sh` journal entries for the selected period, exports redacted text or JSON; `--identifiers` retains message fields and warns on stderr |
 | `install.sh`: releases with `MANIFEST`, one `current` link, rollback, switch recovery, installer lock | kept, changed (see below); checks bash ≥ 5, docker, OpenSSH, flock, setpriv, getent, GNU tar, gzip, jq, gh instead of Node | `ctl/server/install.sh` | R20, R68, R120 | done (`server/install.sh`) |
 | `volume-backup.sh`, `render-reviewed.py` | kept, changed (see below) | `ctl/server/` | R22 | done (`server/volume-backup.sh`, `server/render-reviewed.py`) |
 | Node runtime on the host | dropped (plan) | — | R20 | done |
