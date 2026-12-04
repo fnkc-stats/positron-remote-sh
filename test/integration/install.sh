@@ -38,7 +38,7 @@ cleanup
 step "container from $TEST_UBUNTU_IMAGE"
 docker run -d --name "$C" -- "$TEST_UBUNTU_IMAGE" sleep infinity >/dev/null
 cx bash -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-  openssh-server jq util-linux tar coreutils passwd >/dev/null'
+  openssh-server jq util-linux tar gzip coreutils passwd >/dev/null'
 cx groupadd --system docker
 cx mkdir -p /run/sshd
 cx sh -c 'printf "#!/bin/sh\nexit 0\n" >/usr/local/bin/docker && printf "#!/bin/sh\nexit 0\n" >/usr/local/bin/gh &&
@@ -54,6 +54,8 @@ first="$(cx readlink "$P/current")"
 [[ "$first" =~ ^releases/[A-Za-z0-9.+-]+-[0-9a-f]{12}$ ]] || fail "current: $first"
 cx sh -c "cd $P/$first && sha256sum --quiet --strict -c MANIFEST" || fail "MANIFEST does not verify"
 [[ "$(cx stat -c '%U %a' /etc/fnkc-ctl-sh/keys)" == "root 755" ]] || fail "keys dir owner/mode"
+lock_dir="$(cx "$P/fnkc-ctl" admin check-config | jq -er .lockDir)"
+[[ "$(cx stat -c '%U %a' -- "$lock_dir")" == "fnkcsh 700" ]] || fail "lock dir owner/mode"
 # Output captured first: grep -q quits early, and the broken pipe would fail docker exec under pipefail
 groups="$(cx id -nG fnkcsh)"
 grep -qw docker <<<"$groups" || fail "fnkcsh is not in group docker"

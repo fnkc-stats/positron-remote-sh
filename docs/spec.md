@@ -313,7 +313,7 @@ clear error.
 | `add-user <name> <key file \| "key">` | writes `<keysDir>/<name>.pub` and the `authorized_keys` line, atomically (temp file, owner `fnkcsh`, mode 600), under lock `host`; replaces an existing line of that user and prints a notice to stderr when replacing the public key | `admin.ts` `addUser` | R18 |
 | `remove-user <name> [--lose-work]` | unpushed-work check of every project (refuses and exits 1 if any), then removes the key under lock `host`, then stops the user's running projects; volumes kept; `--lose-work` skips the check | `cli.ts`, `offboard.ts` | R18 (revoke), R19 (check) |
 | `list-users` | users with a marked line in `authorized_keys` | `admin.ts` `listUsers` | R18 |
-| `status [--sizes] [--json]` | every user's projects, host memory against limits, installed releases, restore volumes | `admin-status.ts` | R21 (done) |
+| `status [--sizes] [--json]` | every user's projects, host memory against limits, installed releases, restore volumes; warns on stderr if restic 0.17+ is unavailable | `admin-status.ts` | R21 (done) |
 | `projects <user> [--sizes] [--json]` | the same for one user, also after remove-user | `admin-status.ts` | R21 (done) |
 | `remove-project <user> <project> [--delete] [--lose-work]` | removal report; `--delete` deletes unless work is not on Gitea (`--lose-work` anyway) | `cli.ts` | R33 (done) |
 | `stop-all <user> \| --all-users [--yes]` | lists running projects, asks (`--yes` for scripts), stops each under its project lock | `cli.ts`, `agent.ts` `stopAll` | R33 (done) |
@@ -425,7 +425,7 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
 | `status`, `projects` | kept; changed: reserved memory counts every running container, as admission (see «Admin commands») | `admin-status.ts` | R21 | done |
 | `remove-project`, `stop-all` | kept; `remove-project --delete` deletes under the inspection's lock hold | `cli.ts`, `agent.ts` `stopAll` | R33 | done |
 | `support-export` | kept | `journal.ts` | gap | todo |
-| `install.sh`: releases with `MANIFEST`, one `current` link, rollback, switch recovery, installer lock | kept, changed (see below); checks bash ≥ 5, docker, OpenSSH, flock, setpriv, getent, GNU tar, jq, gh instead of Node | `ctl/server/install.sh` | R20, R68, R120 | done (`server/install.sh`) |
+| `install.sh`: releases with `MANIFEST`, one `current` link, rollback, switch recovery, installer lock | kept, changed (see below); checks bash ≥ 5, docker, OpenSSH, flock, setpriv, getent, GNU tar, gzip, jq, gh instead of Node | `ctl/server/install.sh` | R20, R68, R120 | done (`server/install.sh`) |
 | `volume-backup.sh`, `render-reviewed.py` | kept, changed (see below) | `ctl/server/` | R22 | done (`server/volume-backup.sh`, `server/render-reviewed.py`) |
 | Node runtime on the host | dropped (plan) | — | R20 | done |
 
@@ -443,13 +443,15 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
   staged, the account and `agent.json` set up, the staged `server/fnkc-ctl` executable, `docker info` as the account
   and the staged release's `admin check-config --account <account>` as the account. A failure there leaves `current`,
   `previous-release` and both releases as they were, and removes the candidate unless one of the two links names it
-  (R132). Old releases are pruned only after every later step has passed;
+  (R132). Before switching, the installer also creates a missing configured `lockDir` as `fnkcsh` and verifies
+  that it is owned by that account with mode 0700 (R46). Old releases are pruned only after every later step has passed;
   a failure after the switch prints `sudo /opt/fnkc-ctl-sh/install.sh --rollback` (with the versions).
 - `/etc/fnkc-ctl-sh` and `keys/` root-owned, mode 755; `agent.json` created once from `server/agent.example.json`.
   No settings migration and no re-enrolment of keys (clean start, decision 4).
 - sshd drop-in `00-fnkc-ctl-sh.conf` (`Match User fnkcsh`, no forwarding, no TTY); when `sshd -t` refuses it, the
   previous drop-in is put back. Without systemd it asks the admin to reload sshd instead of failing. R120 removes
   the installer's `--account` option and refuses to replace an older drop-in for a custom gateway account.
+- An absent or older-than-0.17 restic warns on stderr without blocking install or `admin status` (R87).
 - R120 journals completed installs, rollbacks and switch recoveries through `logger -t fnkc-ctl-sh`. A logging
   failure warns and leaves the operation's result in place.
 - Trust root (R68): every run fetches `/etc/fnkc-ctl-sh/trusted-root.jsonl` with
@@ -492,7 +494,7 @@ environment would drop restic's settings). Changed from `ctl/server/`:
 | Behaviour | Status | Source | Task | Done |
 | --- | --- | --- | --- | --- |
 | Positron extension (sidebar, Images panel, Open/Stop/Delete, self-update) with `SshTransport` | kept, in `extension/` with its node:test suite (CI job `extension`); Stop This Project and Close the Window runs `dist/background-stop.cjs` instead of the Node CLI; positron-remote's host halves (`image-store.ts`, `capacity.ts`, `agent-config.ts`, the host names of `layout.ts`) are gone from `extension/src` (R114) | `extension.ts`, `sidebar.ts`, `images-view.ts`, `client/*` | R23 | done |
-| Parity: the extension's `SshTransport` against the bash server | kept (plan Decision 7: the transport doubles as the parity test): `test/integration/parity.sh` installs the server with `server/install.sh` in a disposable Ubuntu container (runner's Docker socket), and `test/integration/parity/driver.mts` (Node of `.nvmrc`, type stripping, no build) drives `transport.ts` unchanged over real SSH through ping, list, checkout, busy, keep, start (with `positronImage`, twice), stop (absent, qualified other repository, stopped, already stopped), remove-check and remove; each reply is checked field for field against `protocol.ts` (no extra fields, no `null`) and its outcome against positron-remote's | `client/transport.ts`, `protocol.ts` | R26 | done (#PR) |
+| Parity: the extension's `SshTransport` against the bash server | kept (plan Decision 7: the transport doubles as the parity test): `test/integration/parity.sh` installs the server with `server/install.sh` in a disposable Ubuntu container (runner's Docker socket), pulls the project template's base environment and its published Positron build by digest (R144), and `test/integration/parity/driver.mts` (Node of `.nvmrc`, type stripping, no build) drives `transport.ts` unchanged over real SSH through ping, list, checkout, busy, keep, start (with `positronImage`, twice), stop (absent, qualified other repository, stopped, already stopped), remove-check and remove; each reply is checked field for field against `protocol.ts` (no extra fields, no `null`) and its outcome against positron-remote's | `client/transport.ts`, `protocol.ts` | R26 | done (#PR) |
 | Packaged extension smoke test and Windows SSH handoff | CI installs the built VSIX into the minimum VS Code from `engines.vscode` and checks activation and commands. The extension suite also runs on Windows and checks the Remote SSH alias, quoted paths and remote folder URI. The Docker connect fixture runs on native x64 and arm64. | `.github/workflows/ci.yml`, `extension/test/`, `test/integration/connect.sh` | R115 | done |
 | Check Setup server diagnostics | changed: report missing required capabilities and protocol mismatch on an answered ping, point an unenrolled SSH key to the administrator, and give network advice for SSH connection failures | `client/doctor.ts`, `protocol.ts` | R111 | done |
 | Gateway words `fnkc-ctl agent <request>` and the ProxyCommand `… fnkc-ctl agent connect <project>` | kept | `client/transport.ts`, `client/ssh.ts` | R23 | done |
