@@ -13,7 +13,8 @@
 # warning). image: the pin the container was created from (FNKC_IMAGE_DIGEST), else its Config.Image.
 # sshPort: 22 for running containers, matching start and the sshd stream used by connect.
 # Idle fields: only where the idle watch runs (idleMinutes > 0), from /run/fnkc-idle of each running container
-# (container/idle-watch.sh), at most 10 s each; a failed read leaves them out.
+# (container/idle-watch.sh), read in parallel with at most eight readers and a 10 s timeout per read.
+# A failed read leaves that container's idle fields out.
 #
 # The container is the user's own, so what it prints is untrusted: the idle file is read at most 4 KiB, only
 # "<key>=<1 to 9 digits>" lines count, and jq writes every value. Read-only, no lock (as positron-remote).
@@ -21,7 +22,7 @@ source "$FNKC_LIB/request.sh"
 source "$FNKC_LIB/docker.sh"
 
 # Cap on what is read of /run/fnkc-idle (a few short lines when the idle watch writes it).
-IDLE_FILE_BYTES=4096
+readonly IDLE_FILE_BYTES=4096 IDLE_READERS=8
 
 owned="$(find_owned container "$FNKC_USER")"
 projects="$(jq -c --arg prefix "$FNKC_PREFIX-$FNKC_USER-" --arg p "$LABEL_PROJECT" \
@@ -40,20 +41,41 @@ if ((${#running[@]})); then
   ((DOCKER_STATUS == 0)) || warn "memory use not shown: $(_docker_why)"
 fi
 
-# What the idle watch last wrote, by container name (only where it runs: idleMinutes on this host).
-idle='{}'
-if ((CFG_IDLE_MINUTES > 0)); then
-  for name in "${running[@]}"; do
+# Each worker reads its share of the containers and writes one JSON record per successful read.
+read_idle_files() {
+  local worker="$1" workers="$2" i name
+  for ((i = worker; i < ${#running[@]}; i += workers)); do
+    name="${running[i]}"
     docker_capture -t 10 -- exec -- "$name" head -c "$IDLE_FILE_BYTES" -- /run/fnkc-idle
-    ((DOCKER_STATUS == 0)) || continue
-    idle="$(jq -c --arg n "$name" --arg t "$DOCKER_OUT" '. + {($n): $t}' <<<"$idle")"
+    if ((DOCKER_STATUS == 0)); then
+      jq -cn --arg n "$name" --arg t "$DOCKER_OUT" '{($n): $t}'
+    fi
   done
+}
+
+# Write worker output separately so two reads cannot interleave their JSON.
+idle_file=/dev/null
+if ((CFG_IDLE_MINUTES > 0 && ${#running[@]} > 0)); then
+  workers="${#running[@]}"
+  if ((workers > IDLE_READERS)); then workers="$IDLE_READERS"; fi
+  idle_partials=() idle_pids=()
+  for ((worker = 0; worker < workers; worker++)); do
+    partial="$FNKC_REQ_DIR/idle-$worker"
+    read_idle_files "$worker" "$workers" >"$partial" &
+    idle_partials+=("$partial")
+    idle_pids+=("$!")
+  done
+  read_error=0
+  for pid in "${idle_pids[@]}"; do wait "$pid" || read_error=1; done
+  ((read_error == 0)) || die "list: could not collect idle files"
+  idle_file="$FNKC_REQ_DIR/idle"
+  cat -- "${idle_partials[@]}" >"$idle_file"
 fi
 
 now_ms="$(date -u +%s%3N)"
 is_uint "$now_ms" || die "list: cannot read the clock"
 
-jq -c --argjson idle "$idle" --arg stats "$stats" --argjson now "$now_ms" \
+jq -c --slurpfile idle "$idle_file" --arg stats "$stats" --argjson now "$now_ms" \
   --argjson interval "${CFG_IDLE_CHECK_SECONDS:-60}" --arg lp "$LABEL_PROJECT" --arg lr "$LABEL_REPOSITORY" '
   # Milliseconds since the epoch as Date.toISOString; null outside years 1970 to 9999 (the field is left out).
   def iso($ms):
@@ -79,6 +101,7 @@ jq -c --argjson idle "$idle" --arg stats "$stats" --argjson now "$now_ms" \
   ($stats | split("\n") | map(split("\t") | select(length >= 2 and .[0] != "" and .[1] != ""
       and (.[1] | length <= 64 and (test("[[:cntrl:]]") | not))))
     | map({(.[0]): .[1]}) | add // {}) as $memory
+  | ($idle | add // {}) as $idle_by_name
   | map((.Name | ltrimstr("/")) as $n
     | (.Config.Labels // {}) as $l
     | {memory: $memory[$n], project: ($l[$lp] // ""), repository: (($l[$lr] | strings) // null),
@@ -86,5 +109,5 @@ jq -c --argjson idle "$idle" --arg stats "$stats" --argjson now "$now_ms" \
         image: (((.Config.Env // []) | map(strings | select(startswith("FNKC_IMAGE_DIGEST="))) | first
             | ltrimstr("FNKC_IMAGE_DIGEST=")) // (.Config.Image | strings) // ""),
         sshPort: (if .State.Running == true then 22 else null end)}
-      + (if $idle | has($n) then idle_state($idle[$n]) else {} end)
+      + (if $idle_by_name | has($n) then idle_state($idle_by_name[$n]) else {} end)
     | with_entries(select(.value != null)))' <<<"$projects"
