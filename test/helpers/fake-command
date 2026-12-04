@@ -17,7 +17,8 @@
 #      capture-stdin   if present, stdin is saved to $FAKE_DIR/stdin.<call number>
 #    No scenario: a message on stderr and exit 99, so an unexpected call fails the test instead of passing quietly.
 set -euo pipefail
-shopt -s inherit_errexit
+# macOS ships Bash 3.2, which has no inherit_errexit option.
+shopt -s inherit_errexit 2>/dev/null || true
 
 name="${1:?fake-command: missing command name}"
 shift
