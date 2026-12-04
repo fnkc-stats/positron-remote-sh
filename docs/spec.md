@@ -374,6 +374,9 @@ Implemented in R18: the dispatcher (`server/fnkc-ctl admin`, root checked there;
   `--all-users`, `stopped=<user>/<project>,…`, `failed`), written only once confirmed. Users for `--all-users` are
   found from the `fnkcsh.user` label of running managed containers, then each user's own containers by ownership
   (`find_owned`): a recovery container or a container under a user's name with other labels is never stopped.
+  R74/R95: `--all-users` also removes leftover helper containers after confirmation, or immediately if no projects
+  are running. The sweep skips projects whose lock is held and rechecks the helper's name and labels before
+  removing it by immutable ID under that lock.
 - Messages go to the terminal (stderr), not to the journal; the journal gets the one `admin-<sub>` line, also when the
   command dies midway (`error="failed (exit status N)"`).
 
@@ -414,6 +417,9 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
 | `removeImage` (local Images panel) | dropped: local mode (never on the gateway) | `agent.ts` `removeImage` | — | — |
 
 ### Removal
+
+Helper stdout and stderr independently accept at most 8 MiB each (R74, `server/lib/docker.sh`). The Docker CLI
+writes to private, size-limited files. Excess output is refused before parsing and the helper is removed.
 
 | Behaviour | Status | Source | Task | Done |
 | --- | --- | --- | --- | --- |
