@@ -14,8 +14,9 @@
 #                                           "refusing <kind> not owned by this user/project: <name>"
 #   find_owned <kind> <user> [project]      JSON array of the user's (project's) objects that pass is_owned
 #   run_helper [-o file] [-e file] <kind> <user> <project> <secs> <exited> -- <args...>
-#                                           a helper container; sets HELPER_STATUS (124: timed out), returns 0
+#                                           a helper container; sets HELPER_STATUS (124: timed out), refuses on overflow
 #   remove_helpers <user> <project>         remove this project's leftover helper containers
+#   sweep_helpers                           remove leftover labelled helpers of unlocked projects (requires lock.sh)
 #
 # Kinds are container, volume and network. Every docker call has a deadline (FNKC_DOCKER_TIMEOUT, default 120 s,
 # as exec.ts): `timeout` sends TERM, then KILL 5 s later. A killed docker CLI may leave its container running, which
@@ -39,6 +40,7 @@ DOCKER_OUT="" DOCKER_ERR="" DOCKER_STATUS=0 HELPER_STATUS=0
 # limits, and any capability it needs back.
 readonly -a HELPER_OPTIONS=(--init --log-driver none --read-only --stop-timeout 1 --network none
   --security-opt no-new-privileges --cap-drop ALL --cpus 1)
+readonly HELPER_OUTPUT_MAX=$((8 * 1024 * 1024))
 
 # _docker_secs <secs>: a positive whole number of seconds or die.
 _docker_secs() {
@@ -225,6 +227,49 @@ remove_helpers() {
   done
 }
 
+# Recheck the listed helper's immutable ID, exact name and labels under its project lock.
+_sweep_helper() {
+  local id="$1" name="$2" kind="$3" user="$4" project="$5"
+  docker_capture -t 30 -- container inspect -- "$id"
+  if ((DOCKER_STATUS != 0)); then
+    _docker_only_missing || log warning "could not inspect leftover helper $id: $(_docker_why)"
+    return 0
+  fi
+  if jq -e --arg id "$id" --arg name "/$name" --arg k "$HELPER_LABEL_KIND" --arg kind "$kind" \
+    --arg u "$HELPER_LABEL_USER" --arg user "$user" --arg p "$HELPER_LABEL_PROJECT" --arg project "$project" '
+      length == 1 and (.[0] | .Id == $id and .Name == $name
+        and (.Config.Labels | .[$k] == $kind and .[$u] == $user and .[$p] == $project))
+    ' <<<"$DOCKER_OUT" >/dev/null 2>&1; then
+    _helper_remove "$id"
+  fi
+}
+
+sweep_helpers() {
+  local id name extra rest kind user project rc
+  docker_capture -t 30 -- ps -a --no-trunc --filter "label=$HELPER_LABEL_KIND" --format '{{.ID}} {{.Names}}'
+  if ((DOCKER_STATUS != 0)); then
+    log warning "could not list leftover helper containers: $(_docker_why)"
+    return 0
+  fi
+  while IFS=' ' read -r id name extra; do
+    [[ -z "$extra" ]] && is_match '[0-9a-f]{64}' "$id" 64 || continue
+    rest="${name#"$FNKC_PREFIX."}"
+    kind="${rest%%.*}" rest="${rest#*.}"
+    user="${rest%%.*}" rest="${rest#*.}"
+    project="${rest%.*}"
+    is_helper_of "$user" "$project" "$name" || continue
+    rc=0
+    (
+      lock_acquire "$(project_lock "$user" "$project")" 0 2>/dev/null
+      _sweep_helper "$id" "$name" "$kind" "$user" "$project"
+    ) &
+    wait "$!" || rc=$?
+    if ((rc != 0 && rc != FNKC_BUSY_STATUS)); then
+      log warning "could not check leftover helper $id under its project lock (exit status $rc)"
+    fi
+  done <<<"$DOCKER_OUT"
+}
+
 # _helper_id: 12 random hex digits.
 _helper_id() {
   local id
@@ -237,9 +282,10 @@ _helper_id() {
 # run_helper: the caller holds the project's lock, so no other helper of this project runs and leftovers (from a
 # gateway that died while its helper ran) are removed first. <exited> lists the exit codes, space-separated, that mean
 # the container ran to its end and --rm removed it; after any other outcome it is removed by name. Output goes to
-# -o/-e files when given, else to this process's stdout/stderr.
+# -o/-e files when given, else to this process's stdout/stderr. Oversized output is never forwarded.
 run_helper() {
   local out=/dev/stdout err=/dev/stderr kind user project secs exited name code clean=0
+  local capture stdout_size stderr_size too_large=0 capture_failed=0
   local -a codes=()
   while [[ "${1-}" == -o || "${1-}" == -e ]]; do
     [[ -n "${2-}" ]] || die "run_helper: $1 needs a file"
@@ -254,10 +300,30 @@ run_helper() {
   _docker_secs "$secs"
   name="$(helper_container "$kind" "$user" "$project" "$(_helper_id)")"
   remove_helpers "$user" "$project"
+  capture="$(mktemp -d -- "${FNKC_REQ_DIR:-${TMPDIR:-/tmp}}/helper.XXXXXX")" ||
+    refuse 'cannot create helper output files'
   HELPER_STATUS=0
-  timeout -k 5 -- "$secs" docker run --rm --name "$name" \
-    --label "$HELPER_LABEL_KIND=$kind" --label "$HELPER_LABEL_USER=$user" --label "$HELPER_LABEL_PROJECT=$project" \
-    "${HELPER_OPTIONS[@]}" "$@" >"$out" 2>"$err" || HELPER_STATUS=$?
+  (
+    # Bash uses KiB outside POSIX mode. Allow one extra block to distinguish overflow from an exact fit.
+    set +o posix
+    ulimit -f "$((HELPER_OUTPUT_MAX / 1024 + 1))" || exit 125
+    exec timeout -k 5 -- "$secs" docker run --rm --name "$name" \
+      --label "$HELPER_LABEL_KIND=$kind" --label "$HELPER_LABEL_USER=$user" --label "$HELPER_LABEL_PROJECT=$project" \
+      "${HELPER_OPTIONS[@]}" "$@"
+  ) >"$capture/out" 2>"$capture/err" || HELPER_STATUS=$?
+  if ! stdout_size="$(stat -c '%s' -- "$capture/out")" || ! stderr_size="$(stat -c '%s' -- "$capture/err")"; then
+    capture_failed=1
+  elif ((stdout_size > HELPER_OUTPUT_MAX || stderr_size > HELPER_OUTPUT_MAX)); then
+    too_large=1
+  elif ! cat -- "$capture/out" >"$out" || ! cat -- "$capture/err" >"$err"; then
+    capture_failed=1
+  fi
+  rm -rf -- "$capture" || capture_failed=1
+  if ((too_large || capture_failed)); then
+    _helper_remove "$name"
+    ((! too_large)) || refuse "helper output exceeded $HELPER_OUTPUT_MAX bytes"
+    refuse 'could not capture helper output'
+  fi
   if ((HELPER_STATUS == 137)); then HELPER_STATUS=124; fi
   read -ra codes <<<"$exited"
   for code in "${codes[@]}"; do

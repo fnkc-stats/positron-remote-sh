@@ -6,7 +6,8 @@
 # rather than wait. Each project stops under its project lock, as a stop of the user's own would (server/lib/stop.sh
 # stop_all), so a start in progress finishes first. Volumes are kept. A project that could not be stopped is named and
 # the command exits 1; the others are still stopped. Journalled as admin-stop-all (user "*" with --all-users) once
-# it was confirmed; listing nothing, or a "no", changes nothing and writes no line.
+# it was confirmed. A confirmed host-wide stop also sweeps leftover helpers of unlocked projects; with no running
+# projects, this sweep happens without a prompt or an admin-stop-all journal line.
 # Ported from positron-remote src/cli.ts (admin stop-all) and src/agent.ts stopAll.
 
 FNKC_LIB="${FNKC_LIB:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)}"
@@ -53,6 +54,7 @@ for u in "${users[@]}"; do
 done
 if ((count == 0)); then
   printf 'no project is running\n'
+  if ((all)); then sweep_helpers; fi
   exit 0
 fi
 printf '%s\n' "${shown[@]}"
@@ -81,6 +83,7 @@ for u in "${users[@]}"; do
   for p in "${STOP_STOPPED[@]}"; do stopped+=("$u/$p"); done
   for f in "${STOP_FAILED[@]}"; do failures+=("$u: $f"); done
 done
+if ((all)); then sweep_helpers; fi
 for f in "${failures[@]}"; do printf '%s: warning: could not stop %s\n' "$FNKC_LOG_TAG" "$f" >&2; done
 journal_set stopped "$(joined "${stopped[@]}")" failed "$(joined "${failures[@]}")"
 if ((${#failures[@]})); then
