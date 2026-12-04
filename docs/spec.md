@@ -498,8 +498,9 @@ environment would drop restic's settings). Changed from `ctl/server/`:
   `fnkcsh.report.<id>` and `fnkcsh.report.<id>.work` (a namespace no project can match; positron-remote's
   `fnkc-report-<id>` was a valid project container name of a user `report`). Python 3 is needed only on the host that
   renders reports.
-- Not yet: an integration test against real Docker and restic (positron-remote's `backup-integration.py`).
-  `admin status` lists the `fnkcsh.restore.*` volumes (R21).
+- `test/integration/backup.sh` (R85) uses Docker and restic in CI to check snapshot creation, restore metadata and
+  hard links, stripped set-ID bits, target refusal, failed restore cleanup and retry, and rejection of untrusted helper
+  images. `admin status` lists the `fnkcsh.restore.*` volumes (R21).
 
 ### Extension and client
 
