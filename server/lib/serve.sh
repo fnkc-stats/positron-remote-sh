@@ -6,6 +6,8 @@
 # its own process (request.sh). One reply line on stdout (connect: none), one journal line, exit 0 or 1.
 
 source "$FNKC_LIB/grammar.sh"
+# shellcheck source=server/lib/keys.sh
+source "$FNKC_LIB/keys.sh"
 source "$FNKC_LIB/reply.sh"
 source "$FNKC_LIB/journal.sh"
 # shellcheck source=server/lib/config.sh
@@ -99,12 +101,7 @@ _serve_words() {
 
 # _serve_key <user>: the user's key is still enrolled (src/agent.ts authorized): a revoked user gets nothing more.
 _serve_key() {
-  local file="$CFG_KEYS_DIR/$1.pub" key
-  [[ -f "$file" && -r "$file" ]] || _serve_answer_error "no SSH key for user '$1' on this host"
-  key="$(head -c 16385 -- "$file")" || _serve_answer_error "no SSH key for user '$1' on this host"
-  key="${key#"${key%%[![:space:]]*}"}"
-  key="${key%"${key##*[![:space:]]}"}"
-  grammar_value sshkey "$key" || _serve_answer_error "$GRAMMAR_ERROR"
+  enrolled_key "$CFG_KEYS_DIR" "$1" || _serve_answer_error "$GRAMMAR_ERROR"
 }
 
 # _serve_stdin <request>: the bounded request document (src/serve.ts readStdin) into $FNKC_STDIN_FILE.

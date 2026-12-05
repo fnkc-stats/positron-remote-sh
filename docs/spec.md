@@ -51,7 +51,8 @@ tests; like `--agent-config` it is in the authorized_keys command line, so a cli
    must be `agent`, the rest are the request words. Otherwise stderr `Error: unsupported command: …`, exit 1, no
    JSON reply (as positron-remote: the failure happens before a request exists).
 4. Rechecks the user's key on every request (`<keysDir>/<user>.pub` exists and is a valid key, `authorized()` in
-   `src/agent.ts`): a revoked user's open SSH transport gets nothing more.
+   `src/agent.ts`): a revoked user's open SSH transport gets nothing more. `server/lib/keys.sh` also handles the
+   key reads at start and under the host lock just before admission (R75).
 5. Runs the request, writes one [reply](#reply-envelope) line to stdout, one [journal line](#journal), exits 0 (ok)
    or 1 (error). Progress messages go to stderr.
 
@@ -218,8 +219,9 @@ One line per request and per admin command through `logger -t fnkc-ctl-sh -p use
 `key=value` pairs (`src/journal.ts` `formatLine`: values with spaces, quotes, `=` or non-printable characters are
 JSON-quoted, at most 1000 characters). Fields: `user`, `from` (first word of `SSH_CONNECTION`), `command`,
 `project` or `image`, for `start` also `revision`, `image`, `positron`, `client`, `running`, `created`,
-`updatePending`; then `ms`, `result` (`ok`/`error`), `code`, `error`, `warnings` (joined by ` | `; also
-`docker: <stderr>` of each failed docker call, see «Reply envelope»), `ctl` (version).
+`updatePending`; then `ms`, `result` (`ok`/`error`), `code`, `error`, `warnings`, `ctl` (version). Warnings are joined
+by ` | ` and include `docker: <stderr>` for failed Docker calls (see «Reply envelope») and image resolution warnings
+from `start` (R76).
 Admin lines: `command=admin-<sub>`, `by` (`$SUDO_USER`), and the fields `src/cli.ts` sets per command. A host
 without `logger` loses the line, never the request. Task: R3 (requests), R18 (admin).
 
