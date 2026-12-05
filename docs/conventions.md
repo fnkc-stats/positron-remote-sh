@@ -31,7 +31,7 @@ source "$FNKC_LIB/core.sh" # strict mode: set -euo pipefail, inherit_errexit
 
 `server/lib/core.sh` provides:
 
-- `log <priority> <message>`: one line to journald through `logger -t fnkc-ctl` (stderr if there is no `/dev/log`,
+- `log <priority> <message>`: one line to journald through `logger -t fnkc-ctl-sh` (stderr if there is no `/dev/log`,
   `logger` fails or `FNKC_LOG=stderr`); priorities `debug info notice warning err crit`. Control characters in the
   message become `?`, so input cannot forge log lines.
 - `die <message>` / `die_status <n> <message>`: `fnkc-ctl: <message>` on stderr, logged at `err`, exit 1 or `n`.

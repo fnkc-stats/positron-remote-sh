@@ -41,7 +41,7 @@ script() {
   FNKC_LOG=journal run "$SCRIPT"
   assert_status 1
   [ "$output" = "fnkc-ctl: project is busy" ]
-  assert_called logger -t fnkc-ctl -p user.err -- "project is busy"
+  assert_called logger -t fnkc-ctl-sh -p user.err -- "project is busy"
 }
 
 @test "die_status: explicit status; out-of-range status falls back to 1" {
@@ -86,7 +86,7 @@ script() {
 @test "log: an unknown priority becomes err" {
   script 'log bogus "x"'
   FNKC_LOG=journal run "$SCRIPT"
-  assert_called logger -t fnkc-ctl -p user.err -- x
+  assert_called logger -t fnkc-ctl-sh -p user.err -- x
 }
 
 @test "log: newlines and control characters cannot forge extra lines" {
