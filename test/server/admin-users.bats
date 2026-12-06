@@ -199,6 +199,68 @@ $(line_of alice ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOfakeKeyForTestsOnly)"
   grep -q 'user.warning user=alice command=admin-remove-user .*result=error error="failed (exit status 1)"' "$FAKE_DIR/journal"
 }
 
+# keys_stat: config_check_keys_dir's stat says root-owned 755 for every directory, $KEYS_STAT for $KEYS_STAT_PATH;
+# every other stat (the lock directory) is the real one. The root-only keysDir check runs as this user too.
+keys_stat() {
+  setup_fakes getent logger stat
+  local d
+  d="$(fake_dir stat)"
+  cat >"$d/run" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$1 $2 $3" != '-c %u:%a --' ]]; then exec /usr/bin/stat "$@"; fi
+if [[ "$4" == "${KEYS_STAT_PATH-}" ]]; then printf '%s\n' "$KEYS_STAT"; else printf '%s\n' 0:755; fi
+EOF
+  chmod +x -- "$d/run"
+  export FNKC_USERS_TEST_KEYS_CHECK=1
+}
+
+@test "remove-user with an unsafe keysDir removes the line and stops projects, keeps the key file, and fails" {
+  admin add-user alice "$KEY"
+  keys_stat
+  : >"$FAKE_DIR/journal"
+  fake_reply -o id1 -- docker ps -aq --no-trunc
+  fake_reply -o "[$(cobj fnkcsh-alice-a "$L" true)]" -- docker container inspect
+  fake_reply -o fnkcsh-alice-a -- docker stop
+  KEYS_STAT_PATH="$KEYS" KEYS_STAT=999:755 run --separate-stderr admin remove-user alice --lose-work
+  assert_status 1
+  [[ "$stderr" == *"keysDir: $KEYS must be root-owned and not writable by group or others; $KEYS/alice.pub will not be read or removed"* ]]
+  [[ "$stderr" == *"alice's authorized_keys line is removed and the running projects are stopped, but $KEYS/alice.pub is not"* ]]
+  [ ! -s "$AUTH" ] && [ -f "$KEYS/alice.pub" ]
+  assert_called docker stop --time 90 -- fnkcsh-alice-a
+  run cat "$FAKE_DIR/journal"
+  [[ "$output" == *"command=admin-remove-user keysDir=unsafe lostWork=true stopped=a "*"result=error"* ]]
+  [[ "$output" != *key=* ]]
+
+  # Once keysDir is fixed, a second run finishes the revocation; the key file still asks for the project check.
+  : >"$FAKE_DIR/journal"
+  fake_reply -o '' -- docker ps
+  fake_reply -o '' -- docker ps -aq --no-trunc
+  fake_reply -o '' -- docker volume ls -q
+  KEYS_STAT_PATH="$KEYS" KEYS_STAT=0:755 run --separate-stderr admin remove-user alice
+  assert_status 0
+  [ ! -e "$KEYS/alice.pub" ]
+  assert_called docker volume ls -q
+  grep -q "key=$FP .*result=ok" "$FAKE_DIR/journal"
+}
+
+@test "remove-user never reads or removes through a symlinked keysDir, and still checks the projects first" {
+  admin add-user alice "$KEY"
+  mv -- "$KEYS" "$BATS_TEST_TMPDIR/real-keys"
+  ln -s -- "$BATS_TEST_TMPDIR/real-keys" "$KEYS"
+  keys_stat
+  : >"$FAKE_DIR/journal"
+  fake_reply -o '' -- docker ps
+  fake_reply -o '' -- docker ps -aq --no-trunc
+  fake_reply -o '' -- docker volume ls -q
+  run --separate-stderr admin remove-user alice
+  assert_status 1
+  [[ "$stderr" == *"keysDir: $KEYS must be a directory without a symbolic link"* ]]
+  [ ! -s "$AUTH" ] && [ -f "$BATS_TEST_TMPDIR/real-keys/alice.pub" ]
+  assert_called docker volume ls -q
+  run cat "$FAKE_DIR/journal"
+  [[ "$output" == *"keysDir=unsafe"*"result=error"* && "$output" != *key=* ]]
+}
+
 @test "add-user replaces a symlinked authorized_keys instead of writing through it" {
   mkdir -p -- "$HOME_DIR/.ssh"
   printf 'secret\n' >"$BATS_TEST_TMPDIR/elsewhere"
