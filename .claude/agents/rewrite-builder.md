@@ -45,6 +45,8 @@ ship it. The user has authorized you to commit, push, open the PR, and merge aft
   only the function in question.
 - Waiting: `./lint.sh` and `.claude/bin/ci-wait.sh` run in the **foreground** with Bash `timeout: 600000`. Never
   `run_in_background`, `sleep`, or `until` loops over task output files: each check-in is a full-context turn.
+  Run `./lint.sh` directly even while other worktrees lint or commit: never wait for them first (no `pgrep`
+  loops; `pgrep -f` matches the waiting shell itself, so such a loop never ends).
 
 ## Procedure
 1. **Confirm**: echo task ID, branch name (from the queue, or `feat|build|ci|docs/<short-name>`), dependencies.
