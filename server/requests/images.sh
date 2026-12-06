@@ -8,7 +8,9 @@
 #
 # references: the digests an image was pulled by and the upload tags it carries (pinsOf). Containers of other users
 # are only counted: their names stay private. Read-only, no lock.
+# shellcheck source=server/lib/request.sh
 source "$FNKC_LIB/request.sh"
+# shellcheck source=server/lib/images.sh
 source "$FNKC_LIB/images.sh"
 
 images_list_json "$FNKC_USER"

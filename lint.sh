@@ -13,6 +13,8 @@
 # and gitleaks run from their images unless the local one is exactly the pinned version (results differ between versions).
 # Server tests run in a pinned Linux container (test/helpers/Dockerfile) unless this is Linux with bats and flock:
 # the server needs bash 5, flock and GNU tar, which macOS lacks.
+# Checks run side by side and print in order. Shellcheck uses every CPU of this machine; Docker-backed server tests
+# run as one shard per CPU Docker has (colima: `colima start --cpu N`). FNKC_LINT_JOBS=N caps both.
 set -uo pipefail
 cd "$(dirname "$0")" || exit 2
 
@@ -74,12 +76,50 @@ tool() {
   fi
 }
 
+# Checks run side by side (static ones on this machine's CPUs, bats in Docker's); each one's output is kept in a file
+# and shown in order once it has ended.
+JOBS_DIR="$(mktemp -d)" || exit 2
+trap 'rm -rf "$JOBS_DIR"' EXIT
+job_titles=()
+job_pids=()
 failed=""
 check() { # check <title> <command...>
-  local title="$1"
+  local title="$1" n="${#job_titles[@]}"
   shift
-  printf '\033[1;34m==>\033[0m %s\n' "$title"
-  if ! "$@"; then failed="$failed $title;"; fi
+  "$@" >"$JOBS_DIR/check-$n" 2>&1 &
+  job_pids+=("$!")
+  job_titles+=("$title")
+}
+report() {
+  local i
+  for i in "${!job_pids[@]}"; do
+    printf '\033[1;34m==>\033[0m %s\n' "${job_titles[$i]}"
+    if wait "${job_pids[$i]}"; then cat "$JOBS_DIR/check-$i"; else
+      cat "$JOBS_DIR/check-$i"
+      failed="$failed ${job_titles[$i]};"
+    fi
+  done
+}
+
+# jobs_count <cpus> <items>: how many to run at once: FNKC_LINT_JOBS if set, otherwise the CPUs, at most the items
+jobs_count() {
+  local n="${FNKC_LINT_JOBS:-$1}"
+  [[ "$n" =~ ^[1-9][0-9]?$ ]] || n=1
+  ((n <= $2)) || n="$2"
+  ((n >= 1)) || n=1
+  echo "$n"
+}
+HOST_CPUS="$(getconf _NPROCESSORS_ONLN 2>/dev/null)" || HOST_CPUS=1
+
+# shard_of <index> <total> <files...>: every total-th file from index (zero-based) into SHARD; CI uses the same split
+shard_of() {
+  local index="$1" total="$2" i=0 f
+  shift 2
+  SHARD=()
+  for f in "$@"; do
+    if ((i % total == index)); then SHARD+=("$f"); fi
+    i=$((i + 1))
+  done
 }
 
 # Files known to git (tracked and new, minus ignored): exactly what ends up in the repository
@@ -166,29 +206,39 @@ bats_run() {
 
 # Unit tests (bats-core), test/**/*.bats with fakes on PATH (test/helpers/): server tests on Linux, client tests on
 # this machine (they must also pass on macOS and Git Bash), or in the Linux container when bats is not installed.
+# In Docker they run as shards in parallel containers, one per CPU Docker has (FNKC_LINT_JOBS overrides).
 server_tests() {
   if [ "$(uname -s)" = Linux ] && command -v bats >/dev/null 2>&1 && command -v flock >/dev/null 2>&1; then
     bats_run native "${BATS_SERVER[@]}"
-  else
-    bats_run linux "${BATS_SERVER[@]}"
+    return
   fi
+  docker_ok || {
+    echo "  Docker is not running: the server tests need the Linux test container" >&2
+    return 1
+  }
+  test_image || return 1
+  local total i rc=0 pids=()
+  total="$(jobs_count "$(docker info --format '{{.NCPU}}' 2>/dev/null)" "${#BATS_SERVER[@]}")"
+  for ((i = 0; i < total; i++)); do
+    shard_of "$i" "$total" "${BATS_SERVER[@]}"
+    bats_run linux "${SHARD[@]}" >"$JOBS_DIR/server-$i" 2>&1 &
+    pids+=("$!")
+  done
+  for i in "${!pids[@]}"; do
+    wait "${pids[$i]}" || rc=1
+    cat "$JOBS_DIR/server-$i"
+  done
+  return $rc
 }
 client_tests() {
   if command -v bats >/dev/null 2>&1; then bats_run native "${BATS_CLIENT[@]}"; else bats_run linux "${BATS_CLIENT[@]}"; fi
 }
 
 if [ "$mode" = --bats-shard ]; then
-  shard_index="$2"
-  shard_total="$3"
-  shard=()
-  index=0
-  for f in "${BATS_FILES[@]}"; do
-    if ((index % shard_total == shard_index)); then shard+=("$f"); fi
-    index=$((index + 1))
-  done
-  if [ "${#shard[@]}" -ne 0 ]; then
-    printf 'Bats shard %s of %s (%s files)\n' "$shard_index" "$shard_total" "${#shard[@]}"
-    bats_run linux "${shard[@]}"
+  shard_of "$2" "$3" "${BATS_FILES[@]}"
+  if [ "${#SHARD[@]}" -ne 0 ]; then
+    printf 'Bats shard %s of %s (%s files)\n' "$2" "$3" "${#SHARD[@]}"
+    bats_run linux "${SHARD[@]}"
   fi
   exit $?
 fi
@@ -212,6 +262,17 @@ secrets() {
   fi
 }
 
+# The pinned local shellcheck runs one process per file on every CPU (each follows its sources on its own,
+# so one slow file no longer holds up the rest); each file's report is printed whole. Otherwise the pinned image.
+shellcheck_check() {
+  if local_ok shellcheck; then
+    printf '%s\0' "$@" | xargs -0 -n 1 -P "$(jobs_count "$HOST_CPUS" "$#")" bash -c \
+      'out="$(shellcheck -x -S warning -- "$1" 2>&1)" || { printf "%s\n" "$out"; exit 1; }' shellcheck
+  else
+    tool shellcheck "$SHELLCHECK_IMAGE" -x -S warning "$@"
+  fi
+}
+
 syntax() {
   local f rc=0
   for f in "${SHELL_FILES[@]}"; do
@@ -232,16 +293,19 @@ english_only() {
 }
 
 [ ${#SHELL_FILES[@]} -eq 0 ] || check "shell syntax (${#SHELL_FILES[@]})" syntax
-[ ${#SHELL_FILES[@]} -eq 0 ] || check "shellcheck" tool shellcheck "$SHELLCHECK_IMAGE" -x -S warning "${SHELL_FILES[@]}"
+[ ${#SHELL_FILES[@]} -eq 0 ] || check "shellcheck" shellcheck_check "${SHELL_FILES[@]}"
 [ ${#SHELL_FILES[@]} -eq 0 ] || check "shfmt $SHFMT_VERSION" shfmt_check "${SHELL_FILES[@]}"
 [ ${#WORKFLOWS[@]} -eq 0 ] || check "actionlint (${#WORKFLOWS[@]})" tool actionlint "$ACTIONLINT_IMAGE" "${WORKFLOWS[@]}"
 [ ${#DOCKERFILES[@]} -eq 0 ] || check "hadolint (${#DOCKERFILES[@]})" tool hadolint "$HADOLINT_IMAGE" "${DOCKERFILES[@]}"
 [ ${#NON_MD[@]} -eq 0 ] || check "English only outside *.md (${#NON_MD[@]})" english_only "${NON_MD[@]}"
 check "secrets (gitleaks)" secrets
 if [ "$mode" != --static ]; then
+  # Build the test image once, before the test checks start side by side (they report a failure themselves).
+  [ ${#BATS_FILES[@]} -eq 0 ] || ! docker_ok || test_image 2>/dev/null || true
   [ ${#BATS_SERVER[@]} -eq 0 ] || check "server tests (bats, ${#BATS_SERVER[@]} files)" server_tests
   [ ${#BATS_CLIENT[@]} -eq 0 ] || check "client tests (bats, ${#BATS_CLIENT[@]} files)" client_tests
 fi
+report
 
 if [ -n "$failed" ]; then
   printf '\033[1;31mFailed checks:\033[0m%s\n' "$failed" >&2

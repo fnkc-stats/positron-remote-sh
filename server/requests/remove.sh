@@ -8,7 +8,9 @@
 # fingerprint recomputed: a project opened, changed or grown a recovery container since is refused, so nothing is lost
 # that the user did not see. Deletion is without force: Docker refuses a running container and a volume any container
 # still uses. The container and network are removed by their inspected IDs, volumes by name (a volume's ID).
+# shellcheck source=server/lib/request.sh
 source "$FNKC_LIB/request.sh"
+# shellcheck source=server/lib/removal.sh
 source "$FNKC_LIB/removal.sh"
 
 project="$1"
