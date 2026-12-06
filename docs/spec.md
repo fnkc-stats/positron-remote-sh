@@ -51,7 +51,8 @@ tests; like `--agent-config` it is in the authorized_keys command line, so a cli
    must be `agent`, the rest are the request words. Otherwise stderr `Error: unsupported command: …`, exit 1, no
    JSON reply (as positron-remote: the failure happens before a request exists).
 4. Rechecks the user's key on every request (`<keysDir>/<user>.pub` exists and is a valid key, `authorized()` in
-   `src/agent.ts`): a revoked user's open SSH transport gets nothing more.
+   `src/agent.ts`): a revoked user's open SSH transport gets nothing more. `server/lib/keys.sh` also handles the
+   key reads at start and under the host lock just before admission (R75).
 5. Runs the request, writes one [reply](#reply-envelope) line to stdout, one [journal line](#journal), exits 0 (ok)
    or 1 (error). Progress messages go to stderr.
 
@@ -218,8 +219,9 @@ One line per request and per admin command through `logger -t fnkc-ctl-sh -p use
 `key=value` pairs (`src/journal.ts` `formatLine`: values with spaces, quotes, `=` or non-printable characters are
 JSON-quoted, at most 1000 characters). Fields: `user`, `from` (first word of `SSH_CONNECTION`), `command`,
 `project` or `image`, for `start` also `revision`, `image`, `positron`, `client`, `running`, `created`,
-`updatePending`; then `ms`, `result` (`ok`/`error`), `code`, `error`, `warnings` (joined by ` | `; also
-`docker: <stderr>` of each failed docker call, see «Reply envelope»), `ctl` (version).
+`updatePending`; then `ms`, `result` (`ok`/`error`), `code`, `error`, `warnings`, `ctl` (version). Warnings are joined
+by ` | ` and include `docker: <stderr>` for failed Docker calls (see «Reply envelope») and image resolution warnings
+from `start` (R76).
 Admin lines: `command=admin-<sub>`, `by` (`$SUDO_USER`), and the fields `src/cli.ts` sets per command. A host
 without `logger` loses the line, never the request. Task: R3 (requests), R18 (admin).
 
@@ -527,6 +529,7 @@ environment would drop restic's settings). Changed from `ctl/server/`:
 | Release on every change of `ctl/` in main | changed: started by hand (`release.yml`, `workflow_dispatch` on main); automatic release is a follow-up | `extension.yml` | R28 | changed (#PR) |
 | Build checks that the staged server serves the bundled extension and `fnkc` | The build runs the staged gateway's `ping` before packaging and checks its reply against both clients' requirements | `.github/scripts/build-release.sh` | R107 | done |
 | The published `fnkc` reports the release version | The build stamps `client/fnkc` before hashing it. Verification checks `fnkc --version`. | `.github/scripts/build-release.sh`, `.github/scripts/verify-release.sh` | R116 | done |
+| Install and upgrade from the built server archive | The CI fixture checks the archive checksums, extracts two builds, and tests fresh install, upgrade, rollback and switch recovery in Ubuntu. | `test/integration/install.sh`, `.github/scripts/build-release.sh` | R84 | done |
 | CI unit tests | Static lint and three Linux bats shards run in parallel. The shards build the same pinned test image used by local Docker-backed lint and cover missing installer dependencies. Windows Git Bash uses the same bats revision. | `.github/workflows/ci.yml`, `lint.sh`, `test/helpers/` | R125 | done |
 | Local client tests | With bats installed, `./lint.sh` runs the client tests natively, including on macOS with BSD chmod and Bash 3.2. | `lint.sh`, `test/helpers/` | R77 | done |
 | Scheduled checks | changed: weekly `checks.yml` runs the whole CI on main and checks the latest release as users download it (assets, checksums, layout, `server/VERSION`, `fnkc --version`, attestations); the provenance check of the template pin's image comes with R16 | `ctl-checks.yml` | R28 | done (#PR) |
