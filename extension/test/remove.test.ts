@@ -3,7 +3,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { partialDeleteNote, stillThereNote } from '../src/client/remove.ts';
+import { lostWork, partialDeleteNote, stillThereNote } from '../src/client/remove.ts';
 import type { RemovalCheck } from '../src/protocol.ts';
 import { sshAlias } from '../src/layout.ts';
 import { addSshInclude, connectionOfAlias, INCLUDE_MARKER, pruneSshConfig, removeProjectSshEntries, removeSshConfig, removeSshSetup, sshIncludePresent, withSshEntries, writeSshConfig } from '../src/client/ssh.ts';
@@ -209,4 +209,11 @@ test('a partial delete reported by a newer host needs no second look', () => {
   assert.equal(stillThereNote(full, 'cannot delete v2: docker failed; deleted before: c1, v1'), ' Still there: v2, n1.');
   assert.equal(stillThereNote(full, 'cannot delete c1: docker failed; deleted before: nothing'), ' Still there: c1, v1, v2, n1.');
   assert.equal(stillThereNote(full, 'cannot delete c1: docker failed with exit code 1 (details in the server journal)'), undefined);
+});
+
+test('Delete: an edited home file outside the project (C ~/.bashrc) is lost work, so Delete asks the local-work confirmation', () => {
+  const clean = { unpushedCount: 0, unpushed: [], stashes: [], changed: [], untracked: [], ignored: [], regenerable: [], auxiliary: [] };
+  const check = { project: 'study', container: 'c1', volumes: [], git: clean, outside: ['.bashrc'] } as unknown as RemovalCheck;
+  assert.deepEqual(lostWork(check), ['1 file or folder in the container’s home, outside the project folder']);
+  assert.deepEqual(lostWork({ ...check, outside: [] }), []);
 });

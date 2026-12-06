@@ -147,7 +147,9 @@ readonly REMOVAL_PARSE_JQ='
      end) as $git
   | {sizes: $sizes} + (if $git then {git: $git} else {} end) + (if $content then {content: $content} else {} end)'
 
-# outsideProject (removal-inspection.ts): GENERATED_HOME_ENTRIES and INIT_LOCK are the source's.
+# outsideProject (removal-inspection.ts): GENERATED_HOME_ENTRIES and INIT_LOCK are the source's. Diverges on
+# purpose (R158): a changed (C) top-level entry is reported too, so an edited ~/.bashrc counts as work, unless the
+# diff lists a path below it (docker marks a directory C when only a child changed); the children then decide.
 # shellcheck disable=SC2016 # a jq program, not shell
 readonly REMOVAL_OUTSIDE_JQ='
   [".positron-server/", ".fnkc-library/", ".ssh/authorized_keys", ".cache/", ".local/share/jupyter/runtime/",
@@ -157,14 +159,16 @@ readonly REMOVAL_OUTSIDE_JQ='
       or any($gen[]; . as $g | if endswith("/") then $p == .[:-1] or ($p | startswith($g)) else $p == . end);
     def holds_generated: . as $p | any($gen[]; startswith($p + "/"));
   ($home + "/") as $h
-  | reduce (split("\n")[] | sub("\\A\\s+"; "") | sub("\\s+\\z"; "")
-      | capture("\\A(?<k>[AC]) (?<p>.+)\\z") // empty | select(.p | startswith($h))) as $m ({};
-      ($m.p | ltrimstr($h) | sub("/+\\z"; "")) as $path
-      | ($path | split("/")) as $parts
-      | if $parts[0] == "" or $parts[0] == $project or ($path | generated) or ($path | holds_generated) then .
+  | [split("\n")[] | sub("\\A\\s+"; "") | sub("\\s+\\z"; "")
+      | capture("\\A(?<k>[ACD]) (?<p>.+)\\z") // empty | select(.p | startswith($h))
+      | (.p | ltrimstr($h) | sub("/+\\z"; "")) as $path | {k, path: $path, parts: ($path | split("/"))}] as $all
+  | ([$all[] | select(.parts | length > 1) | {key: .parts[0], value: true}] | from_entries) as $parents
+  | reduce ($all[] | select(.k != "D")) as $m ({};
+      $m.parts as $parts
+      | if $parts[0] == "" or $parts[0] == $project or ($m.path | generated) or ($m.path | holds_generated) then .
         elif ($parts | length) > 1 then .[$parts[0]] = true
-        elif $m.k == "A" and (has($parts[0]) | not) then .[$parts[0]] = false
-        else . end)
+        elif $parents | has($parts[0]) then .
+        else .[$parts[0]] = (.[$parts[0]] // false) end)
   | to_entries | map(if .value then .key + "/" else .key end) | sort'
 
 # _removal_docker <what> -- <args...>: docker_capture, refusing with "<what>: <why>" on a failure (_docker_why: in a
