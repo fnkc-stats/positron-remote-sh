@@ -21,7 +21,10 @@
 #   fail_checkout_pins <message> <image>         code checkout-pins with checkoutPins
 #
 #   refuse [--code <code>] <message...>         (core.sh) the same seam for library code: fail_code with a code,
-#                                                else fail
+#                                                else fail; code busy (lock.sh) instead keeps the message as
+#                                                $FNKC_REQ_DIR/busy and exits with status 75: serve answers code
+#                                                busy only when the request itself ends with 75, so a caller that
+#                                                catches the busy status is not affected
 #
 # They record the error and exit 1; they work inside subshells and command substitutions too (the first one counts).
 # A check whose refusal the caller handles itself (a background job it reads the stderr of, a subshell whose failure
@@ -84,6 +87,10 @@ refuse() {
   if [[ "${1-}" == --code ]]; then
     code="${2-}"
     shift 2 || shift
+  fi
+  if [[ "$code" == busy ]]; then
+    [[ "${FNKC_REFUSE_DIES-}" == 1 ]] || printf '%s\n' "$(_fnkc_oneline "$*")" >"$FNKC_REQ_DIR/busy" || true
+    die_status "$FNKC_BUSY_STATUS" "$@"
   fi
   [[ "${FNKC_REFUSE_DIES-}" != 1 ]] || die "$@"
   [[ -z "$code" ]] || fail_code "$code" "$*"

@@ -23,12 +23,18 @@
 # owner (setpriv; a root-owned directory is refused), and every lock file is opened read-only (no create, no truncate)
 # and must then be the regular file at its path. A planted or swapped-in symlink makes root neither create, truncate
 # nor chown anything. As root a missing lock directory is refused (callers create it as the account first).
+# The open itself has FNKC_LOCK_OPEN_SECONDS: a FIFO swapped in after the checks would block a read-only open until
+# someone writes to it, so admin commands and backups would hang. A timer sends SIGALRM; bash retries an interrupted
+# open only after running the trap, and the trap refuses. (CAP_SYS_PTRACE is not assumed, so root cannot take the
+# descriptor from a helper running as the account; a device swapped in is opened read-only for that moment, then
+# refused by the regular-file check.)
 #
-# Busy: when the lock is not free within the timeout, the process ends with exit status FNKC_BUSY_STATUS (75) and
-# "fnkc-ctl: operation is busy; timed out waiting for <file>" on stderr. Inside a gateway request (request.sh loaded)
-# the message is also kept as $FNKC_REQ_DIR/busy, and serve answers a request that ends with status 75 with code
-# "busy" and that message. A caller that catches the busy status (checkout reads it from stderr) is not affected: the
-# file counts only when the request itself ends with 75. Any other flock failure dies with status 1.
+# Busy: when the lock is not free within the timeout, the process ends through `refuse --code busy` (core.sh) with
+# exit status FNKC_BUSY_STATUS (75) and "fnkc-ctl-sh: operation is busy; timed out waiting for <file>" on stderr.
+# Inside a gateway request (request.sh loaded) the message is also kept as $FNKC_REQ_DIR/busy, and serve answers a
+# request that ends with status 75 with code "busy" and that message. A caller that catches the busy status (checkout
+# reads it from stderr) is not affected: the file counts only when the request itself ends with 75. Any other flock
+# failure dies with status 1.
 #
 # Release: the lock belongs to the open file description, so the kernel drops it when the last process holding the
 # descriptor ends, however it ends (exit, die, a signal, kill -9); no trap is needed and none could catch kill -9.
@@ -51,8 +57,9 @@ FNKC_LOCK_LOADED=1
 # shellcheck source=server/lib/names.sh
 source "${FNKC_LIB:?FNKC_LIB is not set}/names.sh"
 
-readonly FNKC_BUSY_STATUS=75
 readonly FNKC_LOCK_TIMEOUT=120
+# How long opening a lock file may take (see «Root» above).
+readonly FNKC_LOCK_OPEN_SECONDS=10
 # One default only: config.sh's lockDir. Set FNKC_LOCK_DIR or load config.sh before sourcing this file.
 if [[ -z "${FNKC_LOCK_DIR:-}" ]]; then
   [[ -n "${CFG_LOCK_DIR:-}" ]] || die "lock.sh: no lock directory (set FNKC_LOCK_DIR or load config.sh first)"
@@ -88,6 +95,38 @@ _lock_rank() {
 
 is_lock_held() {
   [[ -n "${_FNKC_LOCK_FD[${1:-}]+x}" ]]
+}
+
+# _lock_open_timeout: the SIGALRM trap of _lock_open; it refuses only while an open is in progress.
+_lock_open_timeout() {
+  [[ -z "${_FNKC_LOCK_OPENING-}" ]] || die "cannot open lock file $_FNKC_LOCK_OPENING within $_FNKC_LOCK_OPEN_WAIT s"
+}
+
+# _lock_open <path> [seconds]: open the lock file read-only within <seconds> (default FNKC_LOCK_OPEN_SECONDS);
+# LOCK_OPEN_FD is the descriptor. See «Root» above.
+_lock_open() {
+  local path="$1" seconds="${2:-$FNKC_LOCK_OPEN_SECONDS}" fd='' me="$BASHPID" timer held
+  LOCK_OPEN_FD=''
+  _FNKC_LOCK_OPEN_WAIT="$seconds"
+  trap _lock_open_timeout ALRM
+  # The timer closes the descriptors of locks already held, so it never keeps one of them after this process ends. It
+  # waits with the read builtin on a pipe it holds both ends of (no child process, no EOF) and is ended with SIGKILL:
+  # a caught signal could run the caller's traps in it while it starts (its on_exit handlers, say), KILL runs none.
+  (
+    trap - EXIT
+    for held in "${_FNKC_LOCK_FD[@]}"; do exec {held}<&-; done
+    read -r -t "$seconds" _ <> <(:) || true
+    kill -ALRM -- "$me" 2>/dev/null
+  ) </dev/null >/dev/null 2>&1 &
+  timer=$!
+  _FNKC_LOCK_OPENING="$path"
+  exec {fd}<"$path" || fd=''
+  _FNKC_LOCK_OPENING=''
+  kill -KILL -- "$timer" 2>/dev/null || true
+  wait "$timer" 2>/dev/null || true
+  trap - ALRM
+  [[ -n "$fd" ]] || die "cannot open lock file $path"
+  LOCK_OPEN_FD="$fd"
 }
 
 # _lock_create <euid> <dir> <path>: make the empty lock file, mode 600, as the owner of the lock directory. As root
@@ -140,9 +179,8 @@ lock_acquire() {
   # Read-only: the open neither creates nor truncates anything, even when a symlink is swapped in after the checks
   # above (flock needs no write access). Then the descriptor must be the regular file now at the path.
   local fd opened here
-  if ! exec {fd}<"$path"; then
-    die "cannot open lock file $path"
-  fi
+  _lock_open "$path"
+  fd="$LOCK_OPEN_FD"
   if ! opened="$(stat -L -c '%d:%i:%F' -- "/dev/fd/$fd")" || ! here="$(stat -c '%d:%i:%F' -- "$path")" ||
     [[ "$opened" != "$here" || "$opened" != *:regular* ]]; then
     exec {fd}>&-
@@ -159,14 +197,8 @@ lock_acquire() {
   fi
   if ((rc != 0)); then
     exec {fd}>&-
-    if ((rc == FNKC_BUSY_STATUS)); then
-      local busy="operation is busy; timed out waiting for $path"
-      # For serve's busy reply (see «Busy» above); outside a request there is no FNKC_REQ_DIR.
-      if declare -F fail_code >/dev/null && [[ -n "${FNKC_REQ_DIR-}" ]]; then
-        printf '%s\n' "$(_fnkc_oneline "$busy")" >"$FNKC_REQ_DIR/busy" || true
-      fi
-      die_status "$FNKC_BUSY_STATUS" "$busy"
-    fi
+    # Status 75, and in a request serve's busy reply (see «Busy» above).
+    ((rc != FNKC_BUSY_STATUS)) || refuse --code busy "operation is busy; timed out waiting for $path"
     die "cannot lock $path (flock status $rc)"
   fi
   _FNKC_LOCK_FD["$name"]="$fd"
