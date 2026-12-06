@@ -121,10 +121,20 @@ readiness_log() {
   printf '; last lines of its readiness log:\n%s' "$text"
 }
 
+# ready_checks <key status> <key stderr> <health status> <health stderr>: what the last failed checks said, for the
+# readiness log: the container's own messages, Docker's errors through docker_exec_why (journal only, R99). Run once
+# when readiness ends, so that a Docker error is journaled once, not on every check.
+ready_checks() {
+  local checks=''
+  if (($1 != 0)); then checks="$(docker_exec_why "$1" "$2")"; fi
+  if (($3 != 0)); then checks+="${checks:+$'\n'}$(docker_exec_why "$3" "$4")"; fi
+  printf '%s' "$checks"
+}
+
 # ready_check: wait until the container $id serves SSH; sets HOST_KEY, else READY_ERR to what failed with the
 # readiness log (agent.ts ready, NotReady). Returns 0 either way, so that errexit stays on inside.
 ready_check() {
-  local i json running cur key_out checks='' why
+  local i json running cur key_out key_status=0 key_err='' health_status=0 health_err=''
   HOST_KEY='' READY_ERR=''
   for ((i = 0; i < READY_CHECKS; i++)); do
     json="$(own_object container "$FNKC_USER" "$project" "$name")"
@@ -135,26 +145,23 @@ ready_check() {
     fi
     # Another container under the name (replaced meanwhile) counts as not running: it is never the one checked.
     if [[ "$running" != true || "$cur" != "$id" ]]; then
-      READY_ERR="container failed to start: $name$(readiness_log "$checks")"
+      READY_ERR="container failed to start: $name$(readiness_log "$(ready_checks "$key_status" "$key_err" "$health_status" "$health_err")")"
       return 0
     fi
     docker_capture -- exec -- "$id" cat /etc/ssh/ssh_host_ed25519_key.pub
-    local key_status=$DOCKER_STATUS
-    key_out="$DOCKER_OUT" why="$DOCKER_ERR"
+    key_status=$DOCKER_STATUS key_out="$DOCKER_OUT" key_err="$DOCKER_ERR"
     docker_capture -- exec -- "$id" sh -c "$READY_HEALTH"
-    if ((key_status == 0 && DOCKER_STATUS == 0)); then
+    health_status=$DOCKER_STATUS health_err="$DOCKER_ERR"
+    if ((key_status == 0 && health_status == 0)); then
       key_out="${key_out#"${key_out%%[![:space:]]*}"}"
       key_out="${key_out%"${key_out##*[![:space:]]}"}"
       check_value sshkey "$key_out"
       HOST_KEY="$key_out"
       return 0
     fi
-    checks=''
-    ((key_status == 0)) || checks="$why"
-    if ((DOCKER_STATUS != 0)); then checks+="${checks:+$'\n'}$DOCKER_ERR"; fi
     sleep "$READY_POLL_SECONDS"
   done
-  READY_ERR="container host key was not initialized: $name$(readiness_log "$checks")"
+  READY_ERR="container host key was not initialized: $name$(readiness_log "$(ready_checks "$key_status" "$key_err" "$health_status" "$health_err")")"
 }
 
 # ready: ready_check, or the request fails with its error; a replacement (its predecessor waits under the recovery
