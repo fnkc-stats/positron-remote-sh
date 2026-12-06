@@ -175,11 +175,15 @@ n="$(state_value sessions "$out")"
 [[ "$n" =~ ^[1-9][0-9]*$ ]] || fail "open session not counted: $out"
 [[ "$(state_value idle "$out")" == 0 ]] || fail "idle counted with a session: $out"
 echo "ok: sessions=$n"
-kill "$session" 2>/dev/null || true
+# End the session from inside: the remote command exits and sshd closes the session. Killing $session alone
+# only ends the subshell running project_ssh, not ssh, the proxy or the remote command.
+docker exec -u root -- "$C" pkill -u analyst -x sleep || fail "cannot end the session's sleep"
 wait "$session" 2>/dev/null || true
 gone=0
 for _ in $(seq 20); do
-  if ! docker exec -- "$C" ps -u analyst -o comm= | grep -qE '^sshd(-session)?$'; then
+  # All processes, as idle-watch counts them (ps -u exits 1 on an empty selection)
+  procs="$(docker exec -- "$C" ps -e -o user=,comm=)" || fail "ps failed in the container"
+  if ! grep -qE '^[[:space:]]*analyst[[:space:]]+sshd(-session)?[[:space:]]*$' <<<"$procs"; then
     gone=1
     break
   fi
