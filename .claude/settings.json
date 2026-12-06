@@ -1,0 +1,26 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(./lint.sh *)",
+      "Bash(./lint.sh)",
+      "Bash(bats *)",
+      "Bash(gh pr merge *)",
+      "Bash(git fetch *)",
+      "Bash(git fetch)",
+      "Bash(shellcheck *)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/bin/hook-no-wait-loops.sh"
+          }
+        ]
+      }
+    ]
+  }
+}
