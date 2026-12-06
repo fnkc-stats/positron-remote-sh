@@ -383,6 +383,62 @@ refute_removed() {
   refute_removed
 }
 
+# fake_timeout: a timeout on the gateway's PATH that logs "<secs> <argv after it>" of each docker cp to
+# $FAKE_DIR/timeout.log; with $FAKE_DIR/cp.slow the first cp sleeps 2 s, with $FAKE_DIR/cp.expire every cp ends with
+# the status written there (as timeout does past its deadline); otherwise the real timeout runs.
+fake_timeout() {
+  local real
+  real="$(PATH=/usr/bin:/bin command -v timeout)"
+  {
+    printf '#!/bin/bash\nexport FAKE_DIR=%q\nreal=%q\n' "$FAKE_DIR" "$real"
+    cat <<'EOF'
+if [[ "$1 $2 $3 $5 $6" == '-k 5 -- docker cp' ]]; then
+  printf '%s\n' "$4 ${*:5}" >>"$FAKE_DIR/timeout.log"
+  if [[ -e "$FAKE_DIR/cp.slow" ]]; then
+    rm -- "$FAKE_DIR/cp.slow"
+    sleep 2
+  fi
+  [[ ! -e "$FAKE_DIR/cp.expire" ]] || exit "$(<"$FAKE_DIR/cp.expire")"
+fi
+exec "$real" "$@"
+EOF
+  } >"$BATS_TEST_TMPDIR/gw-bin/timeout"
+  chmod +x -- "$BATS_TEST_TMPDIR/gw-bin/timeout"
+}
+
+@test "remove-check: all docker cp of the writable layer share one 600 s budget" {
+  project
+  fake_timeout
+  : >"$FAKE_DIR/cp.slow"
+  check
+  [[ "$(wc -l <"$FAKE_DIR/timeout.log")" -eq 5 ]]
+  [[ "$(head -1 -- "$FAKE_DIR/timeout.log")" == "600 docker cp -- $CID:/home/analyst/.Rhistory -" ]]
+  local secs
+  secs="$(tail -1 -- "$FAKE_DIR/timeout.log")"
+  secs="${secs%% *}"
+  ((secs > 0 && secs <= 598))
+}
+
+@test "remove-check: docker cp past the budget refuses the whole inspection, nothing is removed" {
+  project
+  fake_timeout
+  local status want
+  want="cannot read the container's changes: copying its changed files took longer than 600 s; deletion is unavailable"
+  for status in 124 137; do
+    printf '%s' "$status" >"$FAKE_DIR/cp.expire"
+    : >"$FAKE_DIR/timeout.log"
+    run --separate-stderr gateway 'agent remove-check proj'
+    assert_status 1
+    [[ "$(field .error)" == "$want" ]]
+    [[ "$(field 'has("result")')" == false ]]
+    [[ "$(wc -l <"$FAKE_DIR/timeout.log")" -eq 1 ]]
+    run --separate-stderr gateway "agent remove proj $HEX"
+    assert_status 1
+    [[ "$(field .error)" == "$want" ]]
+    refute_removed
+  done
+}
+
 @test "remove-check: docker diff output of exactly 8 MiB is read whole" {
   project
   {
