@@ -15,7 +15,8 @@
 #   removal_delete [--warn-stderr]   the caller still holds the lock of the inspection: delete the stale container
 #                               and what REMOVAL_JSON lists, without force (containers and network by their inspected
 #                               IDs, volumes by name); sets
-#                               REMOVAL_REMOVED. A docker failure logs what was deleted before it and refuses.
+#                               REMOVAL_REMOVED. A docker failure logs what was deleted before it and refuses
+#                               with that list in the error ("cannot delete x: why; deleted before: a, b").
 #                               With --warn-stderr, also show the warning to the admin when logging to the journal.
 #   removal_parse           stdin: the helper's output; stdout: {sizes, git?, content?} (parseRemovalOutput)
 #   removal_outside <project>   stdin: docker diff; stdout: outsideProject's sorted JSON array
@@ -393,7 +394,7 @@ removal_inspect() {
 
 # _removal_delete_one <warning output> <name in the result> -- <docker args...>: one deletion.
 _removal_delete_one() {
-  local warning_output="$1" shown="$2" why project warning
+  local warning_output="$1" shown="$2" why project warning before
   shift 3
   docker_capture -- "$@"
   if ((DOCKER_STATUS == 0)); then
@@ -402,14 +403,20 @@ _removal_delete_one() {
   fi
   why="$(_docker_why)"
   project="$(jq -r '.project' <<<"$REMOVAL_JSON")"
-  warning="Deleting $project stopped at $shown; deleted before: ${REMOVAL_REMOVED[*]:-nothing}"
+  # ", "-separated: Docker names hold no comma or space, so the client can split the list it gets in the error.
+  before="$(
+    IFS=,
+    printf '%s' "${REMOVAL_REMOVED[*]:-nothing}"
+  )"
+  before="${before//,/, }"
+  warning="Deleting $project stopped at $shown; deleted before: $before"
   if [[ "$warning_output" == --warn-stderr ]]; then
     _fnkc_journal warning "$(_fnkc_oneline "$warning")" || true
     FNKC_LOG=stderr log warning "$warning"
   else
     log warning "$warning"
   fi
-  refuse "cannot delete $shown: $why"
+  refuse "cannot delete $shown: $why; deleted before: $before"
 }
 
 removal_delete() {

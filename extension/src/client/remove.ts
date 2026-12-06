@@ -46,11 +46,28 @@ export function partialDeleteNote(before: RemovalCheck, after: RemovalCheck): st
 }
 
 /**
+ * What a delete still left, from the host's own "; deleted before: a, b" list (newer servers; Docker names hold no
+ * comma or space); undefined when the error does not carry it (older servers).
+ */
+export function stillThereNote(check: RemovalCheck, message: string): string | undefined {
+  const m = /; deleted before: ([^;]*)$/.exec(message);
+  if (!m) return undefined;
+  const gone = new Set(m[1] === 'nothing' ? [] : m[1].split(', '));
+  return ` Still there: ${objectNames(check).filter((n) => !gone.has(n)).join(', ') || 'nothing'}.`;
+}
+
+/**
  * A delete that stopped part-way (the host names the object it could not delete): says which of the listed objects
- * are already gone and which remain, by looking again; if the host cannot be asked, the error stays as it was.
+ * are already gone and which remain, from the host's list or, from an older host, by looking again; if the host
+ * cannot be asked, the error stays as it was.
  */
 async function explainPartialDelete(e: unknown, cfg: ClientConfig, check: RemovalCheck, host: string, log: Logger): Promise<unknown> {
   if (!(e instanceof Error) || !/^cannot delete /.test(e.message)) return e;
+  const note = stillThereNote(check, e.message);
+  if (note !== undefined) {
+    e.message += note;
+    return e;
+  }
   try {
     e.message += partialDeleteNote(check, await checkRemoval(cfg, check.project, host, log));
   } catch { /* the original error says enough */ }

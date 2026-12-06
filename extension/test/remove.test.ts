@@ -3,7 +3,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { partialDeleteNote } from '../src/client/remove.ts';
+import { partialDeleteNote, stillThereNote } from '../src/client/remove.ts';
 import type { RemovalCheck } from '../src/protocol.ts';
 import { sshAlias } from '../src/layout.ts';
 import { addSshInclude, connectionOfAlias, INCLUDE_MARKER, pruneSshConfig, removeProjectSshEntries, removeSshConfig, removeSshSetup, sshIncludePresent, withSshEntries, writeSshConfig } from '../src/client/ssh.ts';
@@ -202,4 +202,11 @@ test('a partial delete says what is already gone and what is still there', () =>
   const none = { project: 'study', volumes: [] } as unknown as RemovalCheck;
   assert.equal(partialDeleteNote(full, full), ' Already deleted: nothing. Still there: c1, v1, v2, n1.');
   assert.equal(partialDeleteNote(full, none), ' Already deleted: c1, v1, v2, n1. Still there: nothing.');
+});
+
+test('a partial delete reported by a newer host needs no second look', () => {
+  const full = { project: 'study', container: 'c1', volumes: [{ name: 'v1' }, { name: 'v2' }], network: 'n1' } as unknown as RemovalCheck;
+  assert.equal(stillThereNote(full, 'cannot delete v2: docker failed; deleted before: c1, v1'), ' Still there: v2, n1.');
+  assert.equal(stillThereNote(full, 'cannot delete c1: docker failed; deleted before: nothing'), ' Still there: c1, v1, v2, n1.');
+  assert.equal(stillThereNote(full, 'cannot delete c1: docker failed with exit code 1 (details in the server journal)'), undefined);
 });
