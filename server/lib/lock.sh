@@ -25,9 +25,15 @@
 # nor chown anything. As root a missing lock directory is refused (callers create it as the account first).
 # The open itself has FNKC_LOCK_OPEN_SECONDS: a FIFO swapped in after the checks would block a read-only open until
 # someone writes to it, so admin commands and backups would hang. A timer sends SIGALRM; bash retries an interrupted
-# open only after running the trap, and the trap refuses. (CAP_SYS_PTRACE is not assumed, so root cannot take the
-# descriptor from a helper running as the account; a device swapped in is opened read-only for that moment, then
-# refused by the regular-file check.)
+# open only after running the trap, and the trap refuses.
+# Accepted residual risk (R152): a device swapped in after the checks (a symlink to /dev/watchdog, say) is opened
+# read-only for a moment as root, with whatever that open does, then refused by the regular-file check. bash has no
+# O_NOFOLLOW or O_NONBLOCK, and root cannot take the descriptor from a helper running as the account without
+# CAP_SYS_PTRACE. Moving the locks out of the account's reach does not work either: its requests create project locks
+# on demand, so the directory must stay writable by it (a root-owned one would need world write and a sticky bit).
+# Kept because only the account can swap anything in, and the account is in group docker, so it can already do
+# anything as root on this host; the swap gives it nothing new. It cannot make device nodes (no CAP_MKNOD), and the
+# kernel's protected_hardlinks refuses hard links to root's devices, so a symlink in that window is the only way in.
 #
 # Busy: when the lock is not free within the timeout, the process ends through `refuse --code busy` (core.sh) with
 # exit status FNKC_BUSY_STATUS (75) and "fnkc-ctl-sh: operation is busy; timed out waiting for <file>" on stderr.
