@@ -40,7 +40,7 @@ script() {
   script 'die "project is busy"; echo "not reached"'
   FNKC_LOG=journal run "$SCRIPT"
   assert_status 1
-  [ "$output" = "fnkc-ctl: project is busy" ]
+  [ "$output" = "fnkc-ctl-sh: project is busy" ]
   assert_called logger -t fnkc-ctl-sh -p user.err -- "project is busy"
 }
 
@@ -60,12 +60,12 @@ script() {
   script 'refuse --code quota "per-user memory budget exceeded"; echo "not reached"'
   FNKC_LOG=journal run "$SCRIPT"
   assert_status 1
-  [ "$output" = "fnkc-ctl: per-user memory budget exceeded" ]
-  assert_called logger -t fnkc-ctl -p user.err -- "per-user memory budget exceeded"
+  [ "$output" = "fnkc-ctl-sh: per-user memory budget exceeded" ]
+  assert_called logger -t fnkc-ctl-sh -p user.err -- "per-user memory budget exceeded"
   script 'v="$(refuse "inner")"; echo "not reached $v"'
   FNKC_LOG=stderr run "$SCRIPT"
   assert_status 1
-  [ "$output" = "fnkc-ctl: inner" ]
+  [ "$output" = "fnkc-ctl-sh: inner" ]
 }
 
 @test "die inside a command substitution stops the caller too" {
@@ -93,7 +93,7 @@ script() {
   script 'log warning "$(printf "a\nfnkc-ctl[crit]: forged\033[0m")"'
   FNKC_LOG=stderr run "$SCRIPT"
   [ "${#lines[@]}" -eq 1 ]
-  [ "$output" = "fnkc-ctl[warning]: a?fnkc-ctl[crit]: forged?[0m" ]
+  [ "$output" = "fnkc-ctl-sh[warning]: a?fnkc-ctl[crit]: forged?[0m" ]
 }
 
 @test "log: falls back to stderr when logger fails" {
@@ -101,13 +101,13 @@ script() {
   script 'log notice "hello"'
   FNKC_LOG=journal run "$SCRIPT"
   assert_status 0
-  [ "$output" = "fnkc-ctl[notice]: hello" ]
+  [ "$output" = "fnkc-ctl-sh[notice]: hello" ]
 }
 
 @test "log: FNKC_LOG=stderr never calls logger" {
   script 'log info "hello"'
   FNKC_LOG=stderr run "$SCRIPT"
-  [ "$output" = "fnkc-ctl[info]: hello" ]
+  [ "$output" = "fnkc-ctl-sh[info]: hello" ]
   refute_called logger
 }
 
@@ -182,7 +182,7 @@ matches() { (source "$FNKC_LIB/core.sh" && is_match "$@"); }
   [ "$output" = "ok abc" ]
   FNKC_LOG=stderr run "$SCRIPT" 'x;id'
   assert_status 1
-  [ "$output" = "fnkc-ctl: invalid project" ]
+  [ "$output" = "fnkc-ctl-sh: invalid project" ]
 }
 
 @test "require_match: refused before any docker call" {

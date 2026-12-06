@@ -278,8 +278,8 @@ check_config() {
   [ "$(head -2 <<<"$output")" = "$(printf '{\n  "allowedImages": [')" ]
   # shellcheck disable=SC2154 # set by bats run --separate-stderr
   local err="$stderr"
-  [[ "$err" == *'fnkc-ctl: warning: "idleMinute" is not a setting and is ignored (did you mean "idleMinutes"?)'* ]]
-  [[ "$err" == *'fnkc-ctl: warning: "docker" is not a setting and is ignored'$'\n'* ]]
+  [[ "$err" == *'fnkc-ctl-sh: warning: "idleMinute" is not a setting and is ignored (did you mean "idleMinutes"?)'* ]]
+  [[ "$err" == *'fnkc-ctl-sh: warning: "docker" is not a setting and is ignored'$'\n'* ]]
   [[ "$err" == *'"limits.memroy" is not a setting and is ignored (did you mean "limits.memory"?)'* ]]
   # a hostile key is shown escaped, never as raw control characters
   [[ "$err" == *'"x\u001b[2Jy" is not a setting and is ignored'* ]]
@@ -304,7 +304,7 @@ check_config() {
   printf '%s\n' '{"idleMinutes":-1}' >"$CONF"
   run check_config "$CONF"
   assert_status 1
-  assert_output_contains 'fnkc-ctl: agent config: "idleMinutes" must be a whole number, 0 or more'
+  assert_output_contains 'fnkc-ctl-sh: agent config: "idleMinutes" must be a whole number, 0 or more'
   run check_config a.json b.json
   assert_status 1
   assert_output_contains 'usage: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin check-config'
@@ -349,7 +349,7 @@ check_config() {
 }
 
 @test "check-config refuses a config without keysDir, since serve would refuse every request" {
-  local msg='fnkc-ctl: agent config: "keysDir" is required: serve refuses every request without it'
+  local msg='fnkc-ctl-sh: agent config: "keysDir" is required: serve refuses every request without it'
   printf '%s\n' '{}' >"$CONF"
   run check_config "$CONF"
   assert_status 1

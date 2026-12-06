@@ -5,7 +5,7 @@
 #
 # It turns on strict mode and provides:
 #   log <priority> <message...>   one line to journald via logger, or to stderr (see FNKC_LOG)
-#   die <message...>              log at err, print "fnkc-ctl: <message>" to stderr, exit 1
+#   die <message...>              log at err, print "fnkc-ctl-sh: <message>" to stderr, exit 1
 #   die_status <status> <msg...>  the same with an explicit exit status (1-125)
 #   refuse [--code <code>] <message...>   a refusal written for the user: here it dies like die; in a gateway
 #                                 request, request.sh makes it the request's error reply (message and code)

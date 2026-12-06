@@ -34,7 +34,7 @@ source "$FNKC_LIB/core.sh" # strict mode: set -euo pipefail, inherit_errexit
 - `log <priority> <message>`: one line to journald through `logger -t fnkc-ctl-sh` (stderr if there is no `/dev/log`,
   `logger` fails or `FNKC_LOG=stderr`); priorities `debug info notice warning err crit`. Control characters in the
   message become `?`, so input cannot forge log lines.
-- `die <message>` / `die_status <n> <message>`: `fnkc-ctl: <message>` on stderr, logged at `err`, exit 1 or `n`.
+- `die <message>` / `die_status <n> <message>`: `fnkc-ctl-sh: <message>` on stderr, logged at `err`, exit 1 or `n`.
   Gateway requests answer with the JSON error envelope from `reply.sh` instead; `die` is for internal failures and
   admin commands.
 - `is_match <pattern> <value> [max]`, `require_match <what> <pattern> <value> [max]`, `is_uint <value>`. The pattern
