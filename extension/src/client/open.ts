@@ -25,9 +25,10 @@ export interface OpenOptions {
   host?: string;
   /**
    * Decrypt the project's data if it is encrypted and still locked: true (fail if it cannot), false, or a question
-   * to the user, asked only when decryption is possible on the host (a failure is then reported, not thrown).
+   * to the user, asked only when decryption is possible on the host (a failure is then reported, not thrown). The
+   * question gets the Open's signal; a Cancel while it is open sends no key.
    */
-  unlock?: boolean | ((host: string) => Promise<boolean>);
+  unlock?: boolean | ((host: string, signal?: AbortSignal) => Promise<boolean>);
   /** The Positron client; found automatically if not given. */
   positron?: PositronClient;
   /**
@@ -153,7 +154,7 @@ export async function openProject(cfg: ClientConfig, projectArg: string, opts: O
   log.info(`Using ${started.image} for checkout ${started.revision}`);
   await prepareContainer(cfg, c, src, t.host.name, started.revision, log, signal);
   await verifyCheckout(c, src.name, started, signal);
-  const { data, decryptError } = await decryptData(cfg, c, src.name, t.host, opts.unlock, log);
+  const { data, decryptError } = await decryptData(cfg, c, src.name, t.host, opts.unlock, log, signal);
   return { project: src.name, host: t.host.name, alias, folder: projectFolder(src.name), container: started.container,
     data, decryptError, updatePending: started.updatePending };
   }, undefined, undefined, signal);
@@ -235,21 +236,25 @@ export function checkoutMatches(manifest: string, project: string, started: Pick
   if (pinned !== (started.pinnedImage ?? started.image)) throw new Error('checkout environment changed during Open; reopen to resolve it');
 }
 
-/** Decrypts the project data if it is locked, decryption is approved on this host, and the user wants it. */
-async function decryptData(cfg: ClientConfig, c: ContainerSsh, project: string, host: HostConfig, unlock: OpenOptions['unlock'], log: Logger):
-  Promise<{ data: DataState; decryptError?: string }> {
-  let data = await dataState(c, project);
+/**
+ * Decrypts the project data if it is locked, decryption is approved on this host, and the user wants it. A Cancel
+ * (`signal`) up to the moment the key is sent throws Cancelled; after that the unlock's real outcome is returned.
+ */
+export async function decryptData(cfg: ClientConfig, c: ContainerSsh, project: string, host: HostConfig, unlock: OpenOptions['unlock'],
+  log: Logger, signal?: AbortSignal): Promise<{ data: DataState; decryptError?: string }> {
+  let data = await dataState(c, project, signal);
   let decryptError: string | undefined;
   if (data === 'locked') {
     const approved = decryptionApproved(cfg, host);
-    const wanted = approved && (typeof unlock === 'function' ? await unlock(host.name) : !!unlock);
+    const wanted = approved && (typeof unlock === 'function' ? await unlock(host.name, signal) : !!unlock);
+    throwIfCancelled(signal);
     if (wanted) {
       log.info('Decrypting the project data');
       try {
-        await unlockProject(cfg, c, project);
+        await unlockProject(cfg, c, project, signal);
         data = 'unlocked';
       } catch (e) {
-        if (unlock === true) throw e;
+        if (unlock === true || e instanceof Cancelled) throw e;
         decryptError = (e as Error).message;
         log.warn(`The data stays encrypted: ${decryptError}`);
       }
