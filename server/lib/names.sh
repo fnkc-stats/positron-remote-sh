@@ -44,6 +44,10 @@ readonly FNKC_COMMIT_RE='[0-9a-f]{40}' FNKC_COMMIT_MAX=40
 readonly FNKC_ARCH_RE='x64|arm64'
 readonly FNKC_HELPER_KIND_RE='read|ext'
 readonly FNKC_HELPER_ID_RE='[0-9a-f]{12}'
+# The messages for a refused user or project name (validate.ts); %s is the value. The only copy: grammar.sh's
+# FNKC_INVALID takes them from here.
+readonly FNKC_USER_INVALID="invalid user name: '%s' (lowercase letters and digits, starting with a letter)"
+readonly FNKC_PROJECT_INVALID="invalid project name: '%s'"
 
 # Labels (layout.ts LABEL, HELPER_LABEL). LABEL_RESTORE: on a volume an archive was restored into, never read,
 # mounted or deleted as a project's, whatever its name. Helpers carry their own labels, not fnkcsh.user and
@@ -58,11 +62,19 @@ is_user() { is_match "$FNKC_USER_RE" "${1-}" "$FNKC_USER_MAX"; }
 is_project() { is_match "$FNKC_PROJECT_RE" "${1-}" "$FNKC_PROJECT_MAX"; }
 
 check_user() {
-  is_user "${1-}" || die "invalid user name: '${1:0:64}' (lowercase letters and digits, starting with a letter)"
+  local msg
+  is_user "${1-}" && return 0
+  # shellcheck disable=SC2059 # the format is the fixed message above
+  printf -v msg "$FNKC_USER_INVALID" "${1:0:64}"
+  die "$msg"
 }
 
 check_project() {
-  is_project "${1-}" || die "invalid project name: '${1:0:64}'"
+  local msg
+  is_project "${1-}" && return 0
+  # shellcheck disable=SC2059 # the format is the fixed message above
+  printf -v msg "$FNKC_PROJECT_INVALID" "${1:0:64}"
+  die "$msg"
 }
 
 _names_check() { # _names_check <user> <project>

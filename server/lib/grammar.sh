@@ -66,8 +66,8 @@ declare -A FNKC_MAX=(
 
 # Messages for a refused value (src/validate.ts, src/repository.ts); %s is the value.
 declare -A FNKC_INVALID=(
-  [project]="invalid project name: '%s'"
-  [user]="invalid user name: '%s' (lowercase letters and digits, starting with a letter)"
+  [project]="$FNKC_PROJECT_INVALID"
+  [user]="$FNKC_USER_INVALID"
   [fingerprint]='remove: expected <project> <fingerprint from remove-check>'
   [image]='image must be pinned as repository@sha256:<64 lowercase hex digits>: %s'
   [repository]='repository must be an SSH or HTTPS URL without embedded credentials or shell syntax'

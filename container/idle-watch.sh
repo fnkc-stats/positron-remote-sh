@@ -59,12 +59,15 @@ cpu_usec() {
 }
 
 # sessions: SSH sessions of the user, one "sshd" (or "sshd-session" in newer OpenSSH) process per connection.
+# All processes are listed, not "ps -u analyst": procps exits 1 when the selection is empty, so with no
+# window open that would read as a failure. The list always holds ps itself, so empty output is a failure too.
 # If ps fails, the count is unknown: it prints nothing.
 sessions() {
   local out line n=0
-  out="$(ps -u analyst -o comm=)" || return 0
+  out="$(ps -e -o user=,comm=)" || return 0
+  [[ -n "$out" ]] || return 0
   while IFS= read -r line; do
-    if [[ "$line" =~ ^sshd(-session)?$ ]]; then n=$((n + 1)); fi
+    if [[ "$line" =~ ^[[:space:]]*analyst[[:space:]]+sshd(-session)?[[:space:]]*$ ]]; then n=$((n + 1)); fi
   done <<<"$out"
   printf '%s\n' "$n"
 }

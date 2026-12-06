@@ -13,6 +13,11 @@
 # stopped here was opened after the check ("opened after the check"); a start checks the key again under the host
 # lock, so none starts after the revocation. Volumes are kept. Journalled as admin-remove-user. Last, each of
 # <name>'s remaining projects is listed with its state and volumes (server/lib/status.sh; later: admin projects).
+# keysDir is checked first, as add-user and check-config check it (config_check_keys_dir): when it is unsafe for root
+# (not root-owned, writable by group or others, a symbolic link on the way), nothing in it is read or removed. The
+# revocation still goes as far as it safely can: the authorized_keys line goes (it lives in the account's home and is
+# written as the account), the running projects stop, then it fails: the key file is left, so a connection still open
+# passes serve's key recheck until keysDir is fixed and this is run again.
 # Ported from positron-remote src/admin.ts removeUser, src/cli.ts (admin remove-user), src/offboard.ts and
 # src/agent.ts stopAll.
 
@@ -41,7 +46,17 @@ joined() {
 
 users_journal remove-user "$user"
 key_file="$USERS_KEYS_DIR/$user.pub"
-if [[ -f "$key_file" ]]; then
+# Root only: the gateway account (the unprivileged tests) gains nothing from the check; FNKC_USERS_TEST_KEYS_CHECK=1
+# (tests only, dropped by the dispatcher's sudo) runs it there too.
+keys_problem=''
+if ((EUID == 0)) || [[ "${FNKC_USERS_TEST_KEYS_CHECK-}" == 1 ]]; then
+  keys_problem="$(config_check_keys_dir "$USERS_KEYS_DIR")" || [[ -n "$keys_problem" ]] ||
+    keys_problem="keysDir: $USERS_KEYS_DIR is not safe"
+fi
+if [[ -n "$keys_problem" ]]; then
+  journal_set keysDir unsafe
+  printf '%s: warning: %s; %s will not be read or removed\n' "$FNKC_LOG_TAG" "$keys_problem" "$key_file" >&2
+elif [[ -f "$key_file" ]]; then
   journal_set key "$(users_fingerprint "$(head -c 16385 -- "$key_file" | head -n 1)")"
 fi
 checked=0
@@ -51,7 +66,8 @@ if [[ "$USERS_FLAGS" == *" lose-work "* ]]; then
     "$FNKC_LOG_TAG" "$user" "$user" >&2
 else
   listed="$(users_list)"
-  if [[ -f "$key_file" || $'\n'"$listed"$'\n' == *$'\n'"$user"$'\n'* ]]; then checked=1; fi
+  # With keysDir unsafe the key file cannot be looked at: check as if it were there.
+  if [[ -n "$keys_problem" || -f "$key_file" || $'\n'"$listed"$'\n' == *$'\n'"$user"$'\n'* ]]; then checked=1; fi
 fi
 if ((checked)); then
   listing="$(offboard_projects "$user")"
@@ -81,7 +97,7 @@ revoke() {
     [[ "$u" != "$user" ]] || had=1
   done <<<"$list"
   users_write_without "$user"
-  rm -f -- "$key_file" || users_fail "cannot remove $key_file"
+  [[ -n "$keys_problem" ]] || rm -f -- "$key_file" || users_fail "cannot remove $key_file"
   ((had)) || printf '%s had no key in %s\n' "$user" "$USERS_AUTH" >&2
 }
 with_lock host "$FNKC_LOCK_TIMEOUT" -- revoke
@@ -100,6 +116,9 @@ fi
 if ((${#failed[@]})); then
   for f in "${failed[@]}"; do printf '%s: warning: could not stop %s\n' "$FNKC_LOG_TAG" "$f" >&2; done
   users_fail "$user is revoked, but ${#failed[@]} container(s) still run: stop them with docker stop after inspection"
+fi
+if [[ -n "$keys_problem" ]]; then
+  users_fail "$user's authorized_keys line is removed and the running projects are stopped, but $key_file is not: an open connection still passes the key recheck; fix keysDir (sudo /opt/fnkc-ctl-sh/fnkc-ctl admin check-config), then run this again"
 fi
 journal_end ok
 printf '%s revoked; containers stopped, volumes kept for you to decide\n' "$user"

@@ -90,7 +90,10 @@ against the interface.
 
 Anchored regexes, from `src/validate.ts` and `src/repository.ts`. In bash: `[[ $v =~ $re ]]` with the regex in a
 variable, after checking the value has no newline or NUL. The project, user and commit patterns and their length caps
-are written once, in `server/lib/names.sh`; `server/lib/grammar.sh` takes them from there (R43).
+are written once, in `server/lib/names.sh`; `server/lib/grammar.sh` takes them from there (R43), and so do the jq
+programs of `images.sh` and `capacity.sh` (`jq --arg`). The messages for a refused user or project name are written
+once there too (`FNKC_USER_INVALID`, `FNKC_PROJECT_INVALID`); `client/fnkc`'s `PROJECT_RE` is the same pattern,
+anchored, and a test keeps them equal (R97).
 
 | Value | Regex | Extra rule |
 | --- | --- | --- |
@@ -262,7 +265,7 @@ Kept unchanged, because they live inside a container or an image: container user
 | Key | Default | Validation | Status |
 | --- | --- | --- | --- |
 | `allowedImages` | `["ghcr.io/fnkc-stats/r-env"]` | non-empty list of exact repositories, each `^[a-z0-9][a-z0-9._/:-]*[a-z0-9]$` | kept |
-| `keysDir` | none (required by `serve`) | absolute path | changed (R4, R118, R54): `admin check-config` requires it; existing directories along the path must be root-owned, without group/other write or symlinks. No `..` components. Recommended: `/etc/fnkc-ctl-sh/keys` |
+| `keysDir` | none (required by `serve`) | absolute path | changed (R4, R118, R54, R146): `admin check-config` requires it; existing directories along the path must be root-owned, without group/other write or symlinks. No `..` components. Recommended: `/etc/fnkc-ctl-sh/keys` |
 | `limits.memory` | `4g` | `^[0-9]+[bkmgBKMG]?$`, > 0, at most 15 characters and 1048576g | changed (R118): at least 6m (Docker minimum), upper cap; the other sizes have the same cap | |
 | `limits.cpus` | `2` | number or string `^[0-9]+(\.[0-9]+)?$`, > 0 | kept |
 | `limits.pids` | `512` | positive integer | kept |
@@ -336,6 +339,10 @@ Implemented in R18: the dispatcher (`server/fnkc-ctl admin`, root checked there;
 - The account must exist (`getent passwd`), not be root, and have a plain absolute home.
 - Before writing a public key, `add-user` checks the same `keysDir` ownership and permissions as `check-config`.
   It creates missing directories with mode 755 under the host lock (R54).
+- `remove-user` checks `keysDir` the same way (root only) before reading or removing `<user>.pub` (R146). When it is
+  unsafe it reads and removes nothing there, still removes the `authorized_keys` line and stops the running projects
+  (the project check runs as if the key file were there), then fails: `<user>'s authorized_keys line is removed and
+  the running projects are stopped, but <file> is not …`; journal `keysDir=unsafe`, `result=error`.
 - `remove-user` (R19, `server/lib/offboard.sh`): without `--lose-work`, and while the user still has a line or a key
   file, it first runs the removal inspection (`removal_inspect`, as `remove-check`) on each of the user's projects
   under its project lock, two at a time, each in its own subshell (a refusal there ends only that inspection and

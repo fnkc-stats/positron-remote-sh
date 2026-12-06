@@ -80,6 +80,7 @@ containers() {
 }
 
 C1="$(printf '1%.0s' {1..64})" C2="$(printf '2%.0s' {1..64})" C3="$(printf '3%.0s' {1..64})"
+C4="$(printf '4%.0s' {1..64})" C5="$(printf '5%.0s' {1..64})"
 
 # call <function> [arg...]: an images.sh function in a fresh strict-mode bash after config_require.
 call() {
@@ -350,7 +351,10 @@ refute_docker_verb() {
   ctr "$C1" fnkcsh-alice-proj alice proj "$ID_A" "$REPO:latest"
   ctr "$C2" fnkcsh.recovery.alice.proj alice proj "$ID_A" "$TAG"
   ctr "$C3" fnkcsh-bob-proj alice proj "$ID_A" "$TAG"
-  containers "$C1" "$C2" "$C3"
+  # labels outside names.sh's user and project patterns, even with the matching name
+  ctr "$C4" fnkcsh-alice-.x alice .x "$ID_A" "$TAG"
+  ctr "$C5" fnkcsh-Alice-proj Alice proj "$ID_A" "$TAG"
+  containers "$C1" "$C2" "$C3" "$C4" "$C5"
   run --separate-stderr admin record-image "$IMAGE"
   assert_status 1
   [[ "$stderr" == *"fnkcsh-alice-proj was not created from $TAG or $ID_A; nothing recorded"* ]]
@@ -423,7 +427,9 @@ refute_docker_verb() {
   ctr "$C1" fnkcsh-alice-proj alice proj "$ID_A" "$TAG"
   ctr "$C2" fnkcsh-bob-secret bob secret "$ID_A" "$TAG" "$PIN" false
   ctr "$C3" fnkcsh.recovery.alice.old alice old "$ID_A" "$TAG"
-  containers "$C1" "$C2" "$C3"
+  # a project label outside names.sh's pattern is no project, even with the matching name
+  ctr "$C4" fnkcsh-alice-.x alice .x "$ID_A" "$TAG"
+  containers "$C1" "$C2" "$C3" "$C4"
   run --separate-stderr gateway 'agent images'
   assert_status 0
   [ "$(reply_field '.result | map(.id)')" = "[\"$ID_B\",\"$ID_A\"]" ]
@@ -431,7 +437,7 @@ refute_docker_verb() {
   [ "$(reply_field '.result[1].references')" = "[\"$PIN\",\"$REPO@sha256:$h2\"]" ]
   [ "$(reply_field '.result[1].labels')" = '{"r-env.r":"4.5.1","positron.version":"2026.07.1-5"}' ]
   [ "$(reply_field '.result[1] | [.containers, .running, .projects, .size, .architecture, .created]')" = \
-    '[3,2,["proj"],100,"amd64","2026-01-01T00:00:00Z"]' ]
+    '[4,3,["proj"],100,"amd64","2026-01-01T00:00:00Z"]' ]
   [ "$(reply_field '.result[0] | [.containers, .running, .projects]')" = '[0,0,[]]' ]
   [[ "$output" != *secret* ]]
 }
