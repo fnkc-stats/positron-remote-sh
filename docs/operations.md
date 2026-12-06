@@ -363,9 +363,9 @@ JSON, длиннее 1000 знаков обрезаются:
   `updatePending`; для `install-image` — `image`.
 - Для команд администратора: `by` (кто выполнил через sudo); `add-user` и `remove-user` — `key` (отпечаток SHA256
   ключа, тот же, что sshd пишет в `Accepted publickey for fnkcsh … SHA256:…`); `remove-user` — `unverified`,
-  `lostWork`, `stopped`, `failed`; `remove-project` — `project`, `lostWork`, `removed`; `stop-all` — `stopped`,
-  `failed` (`user=*` с `--all-users`); `record-image` — `image`, `recorded`, `id`. Команда, прерванная на середине,
-  тоже пишет строку (`error="failed (exit status N)"`).
+  `lostWork`, `stopped`, `failed`, `keysDir=unsafe`; `remove-project` — `project`, `lostWork`, `removed`;
+  `stop-all` — `stopped`, `failed` (`user=*` с `--all-users`); `record-image` — `image`, `recorded`, `id`. Команда,
+  прерванная на середине, тоже пишет строку (`error="failed (exit status N)"`).
 - `ms`, `result` (`ok` или `error`), `code` (класс ошибки, см. [справочник](reference.md#коды-ошибок)), `error` (текст,
   который увидел пользователь), `warnings` (через ` | `), `ctl` (версия fnkc-ctl на сервере).
 
@@ -449,5 +449,12 @@ admin stop-all anna`) и повторите команду. `--lose-work` отз
 с `--lose-work` — всё равно). Если Docker прерывает удаление, команда перечисляет уже удалённые объекты в stderr
 («deleted before»). Отзыв доступа не может вернуть данные или ключи, уже скопированные куда-то ещё; при
 необходимости смените учётные данные затронутых проектов.
+
+Перед отзывом команда проверяет `keysDir` так же, как `check-config` и `add-user`. Если каталог небезопасен (не
+принадлежит root, доступен на запись группе или остальным, в пути есть символическая ссылка), команда ничего в нём не
+читает и не удаляет, но всё равно удаляет строку из `authorized_keys` и останавливает работающие проекты, а затем
+завершается с ошибкой («… but /etc/fnkc-ctl-sh/keys/anna.pub is not»): файл ключа остаётся, и открытое соединение
+по-прежнему проходит перепроверку ключа. Исправьте каталог (`sudo /opt/fnkc-ctl-sh/fnkc-ctl admin check-config`
+называет проблему) и повторите команду. В журнале у такой строки `keysDir=unsafe`.
 
 После изменений шлюза или OpenSSH повторяйте тесты доступа с двумя пользователями.
