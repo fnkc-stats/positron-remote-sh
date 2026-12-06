@@ -615,11 +615,20 @@ stale() {
   : >"$FAKE_DIR/fail.volume"
   run --separate-stderr gateway "agent remove proj $FP"
   assert_status 1
-  [[ "$(field .error)" == "cannot delete $B-data: docker failed with exit code 1 (details in the server journal)" ]]
+  [[ "$(field .error)" == "cannot delete $B-data: docker failed with exit code 1 (details in the server journal); deleted before: $B" ]]
   [[ "$output$stderr" != *'volume is in use'* ]]
   journal_lines | tail -1 | grep -qF 'docker: Error: volume is in use'
   assert_called docker rm -- "$CID"
   refute grep -q '^docker network rm ' "$FAKE_DIR/calls.log"
+}
+
+@test "remove: a failing docker network rm names everything deleted before it" {
+  project
+  check
+  : >"$FAKE_DIR/fail.network"
+  run --separate-stderr gateway "agent remove proj $FP"
+  assert_status 1
+  [[ "$(field .error)" == "cannot delete $B-net: docker failed with exit code 1 (details in the server journal); deleted before: $B, $B-data, $B-library, $B-project" ]]
 }
 
 @test "ping: advertises content-removal-v1" {
