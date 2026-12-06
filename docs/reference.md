@@ -144,7 +144,7 @@ positron-remote, которых здесь нет).
 | Метки | `fnkcsh.managed=1`, `fnkcsh.user`, `fnkcsh.project`, …; тома восстановления — `fnkcsh.restore`; вспомогательные — `fnkcsh.helper*` |
 | Тома восстановления | `fnkcsh.restore.<имя>` |
 | Блокировки | `<lockDir>/{host,project-<user>-<project>,image-upload,image-store,restore-<имя>}.kernel` |
-| Загруженные образы | тег `<repository>:sha256-<digest>`, запись `<imageStagingDir>/loaded/<digest>` |
+| Загруженные образы | собственный тег `fnkcsh.local/<registry>/<path>:sha256-<digest>` (не общий с positron-remote `<repository>:sha256-<digest>`), запись `<imageStagingDir>/loaded/<digest>` |
 | Журнал | `journalctl -t fnkc-ctl-sh` |
 
 ## Скрипты

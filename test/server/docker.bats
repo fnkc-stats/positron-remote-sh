@@ -42,7 +42,7 @@ sleeper() {
   fake_reply -s 1 -e 'Cannot connect to the Docker daemon' -- docker ps
   run call docker_ok -- ps -aq
   assert_status 1
-  [ "$output" = "fnkc-ctl: docker ps: Cannot connect to the Docker daemon" ]
+  [ "$output" = "fnkc-ctl-sh: docker ps: Cannot connect to the Docker daemon" ]
   run script 'x="$(docker_ok -- ps -aq)"; echo "not reached $x"'
   assert_status 1
   [[ "$output" != *"not reached"* ]]
@@ -133,7 +133,7 @@ sleeper() {
     fake_reply -o "[$(cobj fnkcsh-alice-a "$l")]" -- docker container inspect -- fnkcsh-alice-a
     run call own_object container alice a fnkcsh-alice-a
     assert_status 1
-    [ "$output" = "fnkc-ctl: refusing container not owned by this user/project: fnkcsh-alice-a" ]
+    [ "$output" = "fnkc-ctl-sh: refusing container not owned by this user/project: fnkcsh-alice-a" ]
   done
 }
 

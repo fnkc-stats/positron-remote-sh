@@ -278,7 +278,8 @@ test('a setting in both config.json and Settings: the Settings section names the
     assert.deepEqual(line('sshKey'), { label: '$(settings-gear) sshKey', description: join(home, '.ssh', 'id_setting'),
       detail: `from Positron user settings; overrides config.json at ${to}`, check: undefined });
     assert.equal(line('hosts')?.detail, `from config.json at ${to}`);
-    assert.equal(line('localEngine')?.detail, 'from the built-in default');
+    assert.equal(line('envRepository')?.detail, 'from the built-in default');
+    for (const k of ['localEngine', 'wslDistro', 'idleMinutes']) assert.equal(line(k), undefined, `${k} is listed`);
     // Selecting a setting line does nothing: nothing to fix
     user('sshKey');
     await checkSetup();
@@ -348,11 +349,13 @@ test('Import Configuration: a broken file is refused with the reason; a differen
     assert.equal(readFileSync(`${to}.bak`, 'utf8'), '{"hosts":[{"name":"old","ssh":"fnkc@old.test"}]}');
     assert.match(asked.at(-1)!.message, /The previous one is in config\.json\.bak\./);
 
-    // A file without a server is imported only when the user says so
+    // A file without a server is refused (no Docker on this computer in v1): it points to the team's configuration
+    const before = asked.length;
     pick(JSON.stringify({ hosts: [{ name: 'local' }] }));
     await vscode.commands.executeCommand('fnkcshProjects.importConfig');
-    assert.match(asked.at(-1)!.message, /names no server/);
-    assert.deepEqual(JSON.parse(readFileSync(to, 'utf8')), SERVER_CONFIG, 'not imported without Import Anyway');
+    assert.match(vscode.ui.shown.at(-1)!.message, /^picked-\d+\.json was not imported: it names no server .*ask your administrator for the config\.json that names them\.$/);
+    assert.equal(asked.length, before, 'no Import Anyway question');
+    assert.deepEqual(JSON.parse(readFileSync(to, 'utf8')), SERVER_CONFIG, 'the configuration is unchanged');
   });
 });
 

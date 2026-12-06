@@ -11,7 +11,8 @@
 #   images_check <image>              checkImage: pinned form and repository in allowedImages, or die
 #   images_repository <image>         the repository: the part before "@", minus a ":tag"
 #   images_pin <image>                <repository>@sha256:<hex>, as project containers are pinned (pinOf)
-#   images_uploaded_tag <image>       <repository>:sha256-<hex>, the tag an upload is loaded under (uploadedTag)
+#   images_uploaded_tag <image>       fnkcsh.local/<registry>/<path>:sha256-<hex>, the tag an upload is loaded under
+#                                     (uploadedTag, in a name space only fnkc-ctl uses; see IMAGES_UPLOAD_NS)
 #   images_loaded_record <image>      <imageStagingDir>/loaded/<hex>, this host's record of loading the upload
 #   image_inspect <reference>         one image's inspect object, or nothing when Docker has no such image
 #   image_on_host <image>             how the host holds the pinned image (imageOnHost); sets IMAGE_STATE, see below
@@ -83,6 +84,12 @@ readonly IMAGES_ID_RE='sha256:[0-9a-f]{64}'
 readonly IMAGES_REF_RE='[a-z0-9][a-z0-9._/:-]*(@sha256:[0-9a-f]{64}|:sha256-[0-9a-f]{64})'
 # Docker inspects at most this many objects per call (docker.ts images).
 readonly IMAGES_INSPECT_CHUNK=200
+# Uploads are loaded under fnkcsh.local/<registry>/<path>:sha256-<hex>, never under positron-remote's shared
+# <repository>:sha256-<hex>: on the containerd image store a load writes its own manifest, so two tools loading one
+# upload get different image IDs, and a shared tag would look moved to each (docs/plan.md decision 9). ".local" is the
+# mDNS name space (RFC 6762), never a public registry, and nothing is ever pushed to or pulled from this name. Layers
+# stay shared, so the own tag costs no space.
+readonly IMAGES_UPLOAD_NS=fnkcsh.local
 
 declare -a IMAGES_RUN_AS=()
 IMAGE_STATE='' IMAGE_ID='' IMAGE_TAG='' IMAGE_RECORDED='' IMAGE_STRAY_ID=''
@@ -90,17 +97,19 @@ IMAGE_PROVENANCE_OK=false
 ENV_ID='' ENV_TRUSTED=false
 RECORD_STATE='' RECORD_ERROR='' RECORD_CONTAINERS=''
 
-# pinsOf on one inspect object: the digests it was pulled by and the upload tags it carries, both only in the
-# allowed repositories, as repository@sha256:<hex>, sorted and unique. $allowed: the allowedImages array.
+# pinsOf on one inspect object: the digests it was pulled by and our upload tags it carries, both only in the
+# allowed repositories, as repository@sha256:<hex>, sorted and unique. $allowed: _images_allowed_json, {repos: the
+# allowedImages array, tags: {<upload tag repository>: <allowed repository>}}. positron-remote's shared upload tags
+# (<repository>:sha256-<hex>) are no pins here: this host neither trusts, lists nor removes them.
 # shellcheck disable=SC2016 # a jq program, not shell
 readonly IMAGES_PINS_JQ='
   def pins($allowed):
     ([(.RepoDigests // [])[] | strings
-      | capture("\\A(?<r>[^@]+)@(?<d>sha256:[0-9a-f]{64})\\z") | select(.r as $r | any($allowed[]; . == $r))
+      | capture("\\A(?<r>[^@]+)@(?<d>sha256:[0-9a-f]{64})\\z") | select(.r as $r | any($allowed.repos[]; . == $r))
       | "\(.r)@\(.d)"]
      + [(.RepoTags // [])[] | strings
-      | capture("\\A(?<r>.+):sha256-(?<h>[0-9a-f]{64})\\z") | select(.r as $r | any($allowed[]; . == $r))
-      | "\(.r)@sha256:\(.h)"])
+      | capture("\\A(?<t>.+):sha256-(?<h>[0-9a-f]{64})\\z") | select(.t as $t | $allowed.tags | has($t))
+      | "\($allowed.tags[.t])@sha256:\(.h)"])
     | unique;'
 
 # isProjectContainer and containerPin (image-store.ts) on one container inspect object. Label values are checked
@@ -141,9 +150,23 @@ images_pin() {
   printf '%s@%s\n' "$(images_repository "$1")" "${1##*@}"
 }
 
+# _images_upload_repo <repository>: the repository part of its upload tag, fnkcsh.local/<registry>/<path>. The first
+# component is the registry when Docker reads it as one (a "/" follows it and it has a "." or ":" or is localhost),
+# else docker.io. A registry port's ":" becomes "_", which no allowed repository has (images_check), so two
+# repositories never share an upload tag.
+_images_upload_repo() {
+  local repository="$1" first
+  first="${repository%%/*}"
+  if [[ "$repository" == */* && ("$first" == *[.:]* || "$first" == localhost) ]]; then
+    printf '%s/%s%s\n' "$IMAGES_UPLOAD_NS" "${first//:/_}" "${repository#"$first"}"
+  else
+    printf '%s/docker.io/%s\n' "$IMAGES_UPLOAD_NS" "$repository"
+  fi
+}
+
 images_uploaded_tag() {
   local digest="${1##*@}"
-  printf '%s:sha256-%s\n' "$(images_repository "$1")" "${digest#sha256:}"
+  printf '%s:sha256-%s\n' "$(_images_upload_repo "$(images_repository "$1")")" "${digest#sha256:}"
 }
 
 images_loaded_record() {
@@ -347,8 +370,15 @@ _images_managed_containers() {
   _images_inspect_all container "${list[@]}"
 }
 
+# _images_allowed_json: {repos: allowedImages, tags: {<upload tag repository>: <allowed repository>}}; when two
+# spellings of one Docker repository (r-env, docker.io/r-env) share an upload tag repository, the first listed wins.
 _images_allowed_json() {
-  jq -c '.allowedImages' <<<"$CFG_JSON"
+  local a
+  local -a pairs=()
+  for a in "${CFG_ALLOWED_IMAGES[@]}"; do pairs+=("$a" "$(_images_upload_repo "$a")"); done
+  jq -cn '$ARGS.positional as $p | {repos: [$p[range(0; $p | length; 2)]],
+    tags: ([range(0; $p | length; 2) as $i | {key: $p[$i + 1], value: $p[$i]}] | reverse | from_entries)}' \
+    --args "${pairs[@]}" # allowedImages entries start with [a-z0-9] (config.sh), never read as options
 }
 
 images_pins_of() {

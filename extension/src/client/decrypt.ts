@@ -21,9 +21,9 @@ export async function dataState(c: ContainerSsh, folder: string): Promise<DataSt
   return r.code === 0 && (s === 'none' || s === 'locked' || s === 'unlocked') ? s : 'unknown';
 }
 
-/** Decryption on this computer's own Docker is always allowed; on a server only if decryptionHosts names it. */
+/** Decryption on a server only if decryptionHosts names it (there is no Docker on this computer in v1). */
 export function decryptionApproved(cfg: ClientConfig, host: HostConfig): boolean {
-  return !host.ssh || cfg.decryptionHosts.includes(host.name);
+  return cfg.decryptionHosts.includes(host.name);
 }
 
 /** Fingerprints of the secret keys in `gpg --list-secret-keys --with-colons` (primary keys and subkeys). */

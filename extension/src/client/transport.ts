@@ -40,12 +40,6 @@ export interface Transport {
   installImage(m: ImageMissing, u: ImageUpload): Promise<unknown>;
 }
 
-/**
- * Local project containers stop after this many idle minutes (no Positron window connected, little CPU), so
- * closing Positron does not leave them running; FNKC's Colima profile then stops in turn (engine.ts).
- */
-export const LOCAL_IDLE_MINUTES = 30;
-
 export class SshTransport implements Transport {
   readonly host: HostConfig;
   readonly jump: SshTarget;
@@ -154,7 +148,7 @@ export const QUALIFIED_STOP = 'qualified-stop-v1';
 export class QualifiedStopUnsupported extends Error {
   constructor(host: string) {
     super(`'${host}' runs an older fnkc-ctl that cannot check which repository its container belongs to: nothing was ` +
-      'stopped there. Stop it by the project name alone with --host, or after the server update');
+      'stopped there. Stop it by the project name alone (without the repository), or after the server update');
   }
 }
 
@@ -171,7 +165,8 @@ export class OlderHost extends Error {
 /** A host without an SSH address is Docker on this computer, which this version does not run projects on. */
 export class LocalDockerUnsupported extends Error {
   constructor(host: string) {
-    super(`'${host}' is Docker on this computer, which this version does not support: give the host an ssh address (user@host) in the settings`);
+    super(`'${host}' is Docker on this computer, which this version does not support: projects run on the team's servers. ` +
+      'Import the config.json from your administrator (FNKC Projects SH: Import Configuration…)');
   }
 }
 

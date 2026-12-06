@@ -4,33 +4,28 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { checkLimit } from '../validate.ts';
-import type { EngineSettings } from './engine.ts';
 
 export interface HostConfig {
-  /** Shown to the user and used in --host. */
+  /** Shown to the user (Projects panel, Check Setup). */
   name: string;
-  /** user@host[:port] of the server's fnkc account; none for Docker on this computer. */
+  /** user@host[:port] of the server's gateway account. A host without one is refused (transportFor): no local Docker in v1. */
   ssh?: string;
 }
 
 export interface ClientConfig {
-  /** Automatic uses the first configured host. None until configured: this computer is a host only by choice. */
+  /** Automatic uses the first configured host. None until configured. */
   hosts: HostConfig[];
   /** Bases of project repositories, e.g. "git@gitea.example.lan:stats"; /<project>.git is appended. */
   gitRemotes: string[];
   /** Private key for logging in to containers; its .pub is put into new containers. */
   sshKey?: string;
-  /** git-crypt key for open --unlock. */
+  /** git-crypt key for decrypting project data on Open. */
   gitCryptKey?: string;
   decryptionHosts: string[];
-  /** GitHub repository (owner/name) whose env-image workflow builds environment images (fnkc-ctl build). */
+  /** GitHub repository (owner/name) whose env-image workflow builds environment images (Build Environment). */
   envRepository: string;
   /** Gitea repository of each R series' project template; {series} is replaced (Images panel). */
   templateRepository: string;
-  /** Agent settings for Docker on this computer (allowedImages, limits, ...; see agent-config.ts). */
-  local: Record<string, unknown>;
-  /** Which Docker this computer has and how to start it (localEngine, wslDistro in the file). */
-  engine: EngineSettings;
   cacheDir: string;
   sshDir: string;
   /** Most bytes downloaded environment images may take in cacheDir; the least recently used go first. */
@@ -72,24 +67,14 @@ export function clientConfig(file: Record<string, unknown> = {}): ClientConfig {
   if (!sshKey) {
     sshKey = ['id_ed25519', 'id_ecdsa', 'id_rsa'].map((k) => join(sshDir, k)).find((k) => existsSync(`${k}.pub`));
   }
-  const local = file.local ?? {};
-  if (!local || typeof local !== 'object' || Array.isArray(local)) throw new Error('config: "local" must be an object');
-
-  const engine = str('localEngine') ?? 'auto';
-  if (!['auto', 'colima', 'docker-desktop', 'wsl', 'system'].includes(engine)) {
-    throw new Error(`config: "localEngine" must be auto, colima, docker-desktop, wsl or system, not '${engine}'`);
-  }
-
   return {
     hosts,
-    engine: { engine: engine as EngineSettings['engine'], wslDistro: str('wslDistro') },
     gitRemotes: list('gitRemotes'),
     sshKey,
     gitCryptKey: str('gitCryptKey'),
     decryptionHosts: list('decryptionHosts'),
     envRepository: str('envRepository') ?? 'fnkc-stats/positron-remote',
     templateRepository: str('templateRepository') ?? 'template-r-{series}',
-    local: local as Record<string, unknown>,
     cacheDir: str('cacheDir') ?? join(homedir(), '.cache', 'fnkc-ctl-sh'),
     sshDir,
     imageCacheLimit: memoryBytes(checkLimit('memory', str('imageCacheLimit') ?? '20g')),
@@ -134,19 +119,18 @@ export function readClientConfigFile(path?: string): Record<string, unknown> {
  * Positron settings (fnkcshProjects.<key>) that win over the same key of config.json. Connection and secret policy is
  * personal machine configuration: only the user's own value counts, never a workspace's.
  */
-export const SETTING_KEYS = ['hosts', 'gitRemotes', 'decryptionHosts', 'sshKey', 'gitCryptKey', 'localEngine', 'wslDistro',
-  'envRepository', 'templateRepository'] as const;
+export const SETTING_KEYS = ['hosts', 'gitRemotes', 'decryptionHosts', 'sshKey', 'gitCryptKey', 'envRepository',
+  'templateRepository'] as const;
 
 /** Settings shows an unset string or list as empty: that is "not set", not a value. */
 export function settingSet(v: unknown): boolean {
   return v !== undefined && v !== '' && !(Array.isArray(v) && !v.length);
 }
 
-/** The user's Positron settings (by key, idleMinutes included) on top of config.json: what the extension uses. */
+/** The user's Positron settings (by key) on top of config.json: what the extension uses. */
 export function withSettings(file: Record<string, unknown>, settings: Record<string, unknown>): Record<string, unknown> {
   const raw: Record<string, unknown> = { ...file };
   for (const k of SETTING_KEYS) if (settingSet(settings[k])) raw[k] = settings[k];
-  if (settings.idleMinutes !== undefined) raw.local = { ...(raw.local as object | undefined), idleMinutes: settings.idleMinutes };
   return raw;
 }
 
@@ -177,8 +161,8 @@ export interface SettingValues {
 export function settingSources(file: Record<string, unknown>, path: string, settings?: SettingValues): SettingSources {
   const out: SettingSources = {};
   const fileAt = `config.json at ${path}`;
-  const add = (key: string, inSettings: boolean, inFile: boolean, fileLabel = fileAt) => {
-    const set = [...(inSettings ? ['Positron user settings'] : []), ...(inFile ? [fileLabel] : [])];
+  const add = (key: string, inSettings: boolean, inFile: boolean) => {
+    const set = [...(inSettings ? ['Positron user settings'] : []), ...(inFile ? [fileAt] : [])];
     out[key] = {
       from: set[0] ?? 'the built-in default', overridden: set.slice(1), isDefault: !set.length,
       ...(settings?.workspace?.includes(key) ? { workspaceIgnored: true } : {}),
@@ -186,13 +170,11 @@ export function settingSources(file: Record<string, unknown>, path: string, sett
   };
   // An empty sshKey in the file means "find one in ~/.ssh" (clientConfig), like no key at all
   for (const k of SETTING_KEYS) add(k, settingSet(settings?.user[k]), k === 'sshKey' ? settingSet(file[k]) : file[k] !== undefined);
-  const local = file.local && typeof file.local === 'object' ? file.local as Record<string, unknown> : {};
-  add('idleMinutes', settings?.user.idleMinutes !== undefined, local.idleMinutes !== undefined, `${fileAt} (local.idleMinutes)`);
   return out;
 }
 
-export const NO_HOSTS = 'no hosts are configured: get config.json from your administrator and put it in ~/.config/fnkc-ctl-sh/config.json ' +
-  '(or pass --config); to run projects on this computer, add "hosts": [{ "name": "local" }]';
+export const NO_HOSTS = 'no hosts are configured: projects run on the team\'s servers. Get config.json from your administrator and ' +
+  'choose FNKC Projects SH: Import Configuration… (or put it in ~/.config/fnkc-ctl-sh/config.json)';
 
 /** Commands that run on a host need one: without a configuration they say so instead of picking one. */
 export function requireHosts(cfg: ClientConfig): void {

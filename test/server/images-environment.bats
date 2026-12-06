@@ -19,7 +19,8 @@ setup() {
   HEX="$(printf 'd%.0s' {1..64})"
   IMAGE="$REPO@sha256:$HEX"
   PIN="$IMAGE"
-  TAG="$REPO:sha256-$HEX"
+  TAG="fnkcsh.local/$REPO:sha256-$HEX"
+  SHARED="$REPO:sha256-$HEX" # positron-remote's upload tag
   ID_A="sha256:$(printf 'a%.0s' {1..64})"
   ID_B="sha256:$(printf 'b%.0s' {1..64})"
   RECORD="$STAGING/loaded/$HEX"
@@ -138,6 +139,22 @@ env_of() {
   [ "$output" = "$ID_A true ready" ]
   assert_called docker image rm --no-prune -- "$TAG"
   [[ "$stderr" == *"warning]: $TAG names $ID_B, not the image Docker pulled for $IMAGE, which is used; the stray tag was removed"* ]]
+}
+
+@test "images_environment: positron-remote's shared upload tag is neither used nor removed" {
+  put "$SHARED" "$(img "$ID_B" '[]' "[\"$SHARED\"]")"
+  record "$ID_B"
+  run --separate-stderr env_of "$IMAGE" "$ID_B"
+  assert_status 0
+  [ "$output" = "- false absent" ]
+  [ -z "$stderr" ]
+  pulled "$ID_A"
+  run --separate-stderr env_of "$IMAGE"
+  assert_status 0
+  [ "$output" = "$ID_A true ready" ]
+  [ -z "$stderr" ]
+  refute grep -q '^docker image rm' "$FAKE_DIR/calls.log"
+  refute grep -qF -- " $SHARED" "$FAKE_DIR/calls.log"
 }
 
 @test "images_environment: a stray tag a container still uses is only noted; other untag failures warn" {

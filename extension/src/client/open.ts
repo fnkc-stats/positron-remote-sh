@@ -100,7 +100,7 @@ export async function openProject(cfg: ClientConfig, projectArg: string, opts: O
   const positron = opts.positron ?? localPositron();
   const key = cfg.sshKey;
   if (!key || !existsSync(`${key}.pub`)) throw new Error('no SSH key found: create one with ssh-keygen, or set "sshKey" in the config');
-  if (opts.unlock === true && cfg.gitCryptKey && !existsSync(cfg.gitCryptKey)) throw new Error(`--unlock: gitCryptKey ${cfg.gitCryptKey} is not found`);
+  if (opts.unlock === true && cfg.gitCryptKey && !existsSync(cfg.gitCryptKey)) throw new Error(`gitCryptKey ${cfg.gitCryptKey} is not found`);
 
   if (opts.confirmSshInclude && !sshIncludePresent(cfg.sshDir)) {
     if (!(await opts.confirmSshInclude())) throw new SshIncludeDeclined();
@@ -255,7 +255,7 @@ async function decryptData(cfg: ClientConfig, c: ContainerSsh, project: string, 
       }
     } else if (!approved) {
       log.info(`Project data is encrypted. Decryption on host '${host.name}' is not approved (decryptionHosts in your config)`);
-    } else if (unlock === undefined) log.info('Project data is encrypted (open with --unlock to decrypt it)');
+    } else if (unlock === undefined) log.info('Project data is encrypted');
   }
   if (data === 'unlocked') log.info('Project data is decrypted; it stays so until: fnkc-projects lock');
   if (data === 'unknown') log.warn('could not tell whether the project data is encrypted (a container from an older fnkc-ctl: stop and reopen)');
