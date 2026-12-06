@@ -96,7 +96,7 @@ positron-remote, которых здесь нет).
 | `cranMirror` | `https://mirror.truenetwork.ru/CRAN/` | Зеркало CRAN для пакетов, которых нет в образе. |
 | `requireProvenance` | `true`, если задан `keysDir` | Требовать GitHub Artifact Attestation образа перед созданием контейнера. |
 | `provenanceRepository`, `provenanceWorkflow` | `fnkc-stats/positron-remote`, `.github/workflows/positron.yml` | Кто должен был подписать образ (ветка `refs/heads/main`). |
-| `trustedRootFile` | `/etc/fnkc-ctl-sh/trusted-root.jsonl` | Корень доверия Sigstore для офлайн-проверки. Установщик и таймер всегда обновляют путь по умолчанию. |
+| `trustedRootFile` | `/etc/fnkc-ctl-sh/trusted-root.jsonl` | Корень доверия Sigstore для офлайн-проверки. Только этот путь: его обновляют установщик и таймер, другой `check-config` (и установщик) отвергает. |
 | `verifiedDir` | `~/.cache/fnkc-ctl/verified` | Дайджесты, прошедшие проверку provenance. |
 
 ## Настройки клиента `~/.config/fnkc-ctl-sh/config.json`
