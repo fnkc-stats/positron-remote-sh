@@ -28,8 +28,12 @@ if [[ -z "$container" || "$(jq -r '.[0].State.Running == true' <<<"$container")"
   printf '[]\n'
   exit 0
 fi
+# Exec by the ID that was inspected and owner-checked, not by name: a container that took the name in between is
+# never the one exec'd (R157).
+id="$(jq -r '.[0].Id // "" | strings' <<<"$container")"
+is_match '[0-9a-f]{64}' "$id" 64 || die "cannot inspect container: unexpected ID from docker"
 
-docker_capture -t 30 -- exec --user "$CONTAINER_USER" -- "$name" fnkc-projects busy
+docker_capture -t 30 -- exec --user "$CONTAINER_USER" -- "$id" fnkc-projects busy
 if ((DOCKER_STATUS != 0)); then
   # The last line of its stderr, as positron-remote shows it; Docker's own errors stay in the journal (R99).
   why="$(docker_exec_why "$DOCKER_STATUS" "$DOCKER_ERR")"
