@@ -19,7 +19,8 @@ setup() {
   HEX="$(printf 'd%.0s' {1..64})"
   IMAGE="$REPO@sha256:$HEX"
   PIN="$IMAGE"
-  TAG="$REPO:sha256-$HEX"
+  TAG="fnkcsh.local/$REPO:sha256-$HEX"
+  SHARED="$REPO:sha256-$HEX" # positron-remote's upload tag
   ID_A="sha256:$(printf 'a%.0s' {1..64})"
   ID_B="sha256:$(printf 'b%.0s' {1..64})"
   RECORD="$STAGING/loaded/$HEX"
@@ -110,6 +111,18 @@ refute_docker_verb() {
   assert_status 0
   run call images_uploaded_tag "$REPO:4.5@sha256:$HEX"
   [ "$output" = "$TAG" ]
+  # Our own name space: a registry port's ":" becomes "_", a Docker Hub repository gets its docker.io registry.
+  run call images_uploaded_tag "localhost:5000/r-env:x@sha256:$HEX"
+  [ "$output" = "fnkcsh.local/localhost_5000/r-env:sha256-$HEX" ]
+  run call images_uploaded_tag "registry.example:5000/team/env@sha256:$HEX"
+  [ "$output" = "fnkcsh.local/registry.example_5000/team/env:sha256-$HEX" ]
+  run call images_uploaded_tag "team/env@sha256:$HEX"
+  [ "$output" = "fnkcsh.local/docker.io/team/env:sha256-$HEX" ]
+  run call images_uploaded_tag "localhost/env@sha256:$HEX"
+  [ "$output" = "fnkcsh.local/localhost/env:sha256-$HEX" ]
+  # Docker reads a lone first component as a Docker Hub repository, even with a ".".
+  run call images_uploaded_tag "my.env@sha256:$HEX"
+  [ "$output" = "fnkcsh.local/docker.io/my.env:sha256-$HEX" ]
   run call images_pin "localhost:5000/r-env:x@sha256:$HEX"
   [ "$output" = "localhost:5000/r-env@sha256:$HEX" ]
   run call images_check "$REPO:latest"
@@ -399,10 +412,14 @@ refute_docker_verb() {
   other="sha256:$(printf 'c%.0s' {1..64})"
   h2="$(printf 'f%.0s' {1..64})"
   fake_reply -o "$ID_A"$'\n'"$ID_B"$'\n'"$other"$'\n'"$ID_A" -- docker image ls -q --no-trunc
-  put "$ID_A" "$(img "$ID_A" "[\"$PIN\", \"ghcr.io/evil/r-env@sha256:$HEX\"]" "[\"$REPO:sha256-$h2\", \"$REPO:latest\"]" \
+  put "$ID_A" "$(img "$ID_A" "[\"$PIN\", \"ghcr.io/evil/r-env@sha256:$HEX\"]" \
+    "[\"fnkcsh.local/$REPO:sha256-$h2\", \"$REPO:latest\", \"fnkcsh.local/ghcr.io/evil/r-env:sha256-$h2\"]" \
     2026-01-01T00:00:00Z '{"r-env.r": "4.5.1", "positron.version": "2026.07.1-5", "secret": "x"}')"
-  put "$ID_B" "$(img "$ID_B" '[]' "[\"registry.example/team/env:sha256-$HEX\"]" 2026-03-01T00:00:00Z)"
-  put "$other" "$(img "$other" "[\"docker.io/library/ubuntu@sha256:$HEX\"]")"
+  # positron-remote's shared upload tags (<repository>:sha256-<hex>) are no pins: never listed.
+  put "$ID_B" "$(img "$ID_B" '[]' \
+    "[\"fnkcsh.local/registry.example/team/env:sha256-$HEX\", \"registry.example/team/env:sha256-$h2\"]" \
+    2026-03-01T00:00:00Z)"
+  put "$other" "$(img "$other" "[\"docker.io/library/ubuntu@sha256:$HEX\"]" "[\"$SHARED\"]")"
   ctr "$C1" fnkcsh-alice-proj alice proj "$ID_A" "$TAG"
   ctr "$C2" fnkcsh-bob-secret bob secret "$ID_A" "$TAG" "$PIN" false
   ctr "$C3" fnkcsh.recovery.alice.old alice old "$ID_A" "$TAG"

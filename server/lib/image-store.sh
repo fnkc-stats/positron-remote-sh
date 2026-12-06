@@ -190,6 +190,7 @@ _store_is_loaded_upload() {
 # _store_load <image> <dockerArch> <unpacked bytes>: under the image-store lock (receiveImage's locked()).
 _store_load() {
   local image="$1" arch="$2" unpacked="$3" tag stored img id why
+  # Our own tag (fnkcsh.local/...): positron-remote's shared <repository>:sha256-<hex> is never untagged or moved.
   tag="$(images_uploaded_tag "$image")"
   image_on_host "$image"
   [[ "$IMAGE_STATE" != ready ]] || return 0 # another upload of the same image finished first
