@@ -501,6 +501,18 @@ if grep -q '^docker rm -f -- $NEW_ID\$' \"\$FAKE_DIR/calls.log\"; then cat \"\$F
   [[ "$(journal_lines)" == *' result=error code=image-missing '* ]]
 }
 
+@test "start: a failed image pull is recorded in the request journal warnings" {
+  rm -f -- "$FAKE_DIR/objects/"*
+  set_config '.pullImages = true'
+  fake_reply -e 'registry unavailable' -s 1 -- docker pull -q --
+  start
+  assert_status 1
+  [[ "$(reply_field .code)" == '"image-missing"' ]]
+  local line
+  line="$(journal_lines | grep ' command=start ')"
+  [[ "$line" == *'warnings='*"could not pull $IMAGE"*'it will be sent from your computer'* ]]
+}
+
 @test "start: an image of another architecture, or for another Positron build, is refused before any create" {
   image_on_host "$IMAGE" "$ID" arm64
   start
