@@ -103,10 +103,20 @@ case "$1 ${2-}" in
   'ps -q') for f in "$o"/container/*; do
       [[ "$f" == *.id || ! -e "$f" ]] || ! jq -e '.State.Running' "$f" >/dev/null || basename -- "$f"
     done; exit 0 ;;
+  'ps -a')
+    if [[ "${3-}" == --no-trunc ]]; then
+      for f in "$o"/container/*; do
+        [[ "$f" == *.id || ! -e "$f" ]] ||
+          jq -r 'select(.Config.Labels["fnkcsh.helper"] != null) | "\(.Id) \(.Name | ltrimstr("/"))"' "$f"
+      done
+    fi
+    exit 0 ;;
   'volume ls') ls -- "$o/volume"; exit 0 ;;
   'container inspect' | 'volume inspect' | 'network inspect') inspect "$1" "${@:4}" ;;
   'diff --') exit 0 ;;
-  'rm -f') exit 0 ;;
+  'rm -f')
+    [[ ! "$4" =~ ^[0-9a-f]{64}$ ]] || gone container "$4" rm
+    exit 0 ;;
   'stop --time')
     n="${*: -1}"
     locked "$n" stop
@@ -235,10 +245,12 @@ no_removal() { refute grep -qE '^docker (rm|volume rm|network rm) ' "$FAKE_DIR/c
 @test "remove-project: docker failures surface: a failing volume rm stops the deletion with docker's error" {
   project alice a
   echo 'Error response from daemon: volume is in use' >"$FAKE_DIR/fail.fnkcsh-alice-a-project"
-  run --separate-stderr admin remove-project alice a --delete
+  local warning='Deleting a stopped at fnkcsh-alice-a-project; deleted before: fnkcsh-alice-a'
+  FNKC_LOG=journal run --separate-stderr admin remove-project alice a --delete
   assert_status 1
   [[ "$stderr" == *'cannot delete fnkcsh-alice-a-project: Error response from daemon: volume is in use'* ]]
-  [[ "$stderr" == *'Deleting a stopped at fnkcsh-alice-a-project; deleted before: fnkcsh-alice-a'* ]]
+  [[ "$stderr" == *"$warning"* ]]
+  grep -Fq -- "user.warning $warning" "$FAKE_DIR/journal"
   refute grep -q '^docker network rm' "$FAKE_DIR/calls.log"
   grep -q 'command=admin-remove-project .*result=error' "$FAKE_DIR/journal"
   : >"$FAKE_DIR/fail.docker"
@@ -296,12 +308,52 @@ no_removal() { refute grep -qE '^docker (rm|volume rm|network rm) ' "$FAKE_DIR/c
   grep -q 'user=\* command=admin-stop-all .*stopped=alice/a,bob/x .*result=ok' "$FAKE_DIR/journal"
 }
 
+test_helper() {
+  local name="$1" id user="$2" project="$3" kind="$4"
+  id="$(printf '%s' "$name" | sha256sum)"
+  id="${id%% *}"
+  jq -cn --arg id "$id" --arg name "/$name" --arg u "$user" --arg p "$project" --arg k "$kind" '
+    {Id: $id, Name: $name, Config: {Labels: {"fnkcsh.helper": $k, "fnkcsh.helper.user": $u, "fnkcsh.helper.project": $p}}}
+  ' >"$FAKE_DIR/obj/container/$name"
+  printf '%s\n' "$id" >"$FAKE_DIR/obj/container/$name.id"
+}
+
+@test "stop-all: host-wide sweep removes only labelled helpers of unlocked projects, even without running projects" {
+  local orphan=fnkcsh.read.alice.a.b.0123456789ab active=fnkcsh.ext.bob.a.b.0123456789ab
+  local wrong=fnkcsh.read.alice.other.0123456789ab unrelated=unrelated fd id
+  test_helper "$orphan" alice a.b read
+  test_helper "$active" bob a.b ext
+  test_helper "$wrong" bob other read
+  test_helper "$unrelated" alice a.b read
+  id="$(<"$FAKE_DIR/obj/container/$orphan.id")"
+  mkdir -m 700 -- "$LOCKS"
+  exec {fd}>"$LOCKS/project-bob-a.b.kernel"
+  flock -n "$fd"
+
+  run --separate-stderr admin stop-all alice --yes
+  assert_status 0
+  [ -f "$FAKE_DIR/obj/container/$orphan" ]
+
+  run --separate-stderr admin stop-all --all-users --yes
+  assert_status 0
+  [ "$output" = 'no project is running' ]
+  exec {fd}>&-
+  assert_called docker rm -f -- "$id"
+  [ ! -e "$FAKE_DIR/obj/container/$orphan" ]
+  [ -f "$FAKE_DIR/obj/container/$active" ]
+  [ -f "$FAKE_DIR/obj/container/$wrong" ]
+  [ -f "$FAKE_DIR/obj/container/$unrelated" ]
+}
+
 @test "stop-all: asks first; without a terminal and without --yes it refuses and stops nothing" {
   project alice a true
-  run --separate-stderr admin stop-all alice </dev/null
+  local orphan=fnkcsh.read.alice.other.0123456789ab
+  test_helper "$orphan" alice other read
+  run --separate-stderr admin stop-all --all-users </dev/null
   assert_status 1
   [[ "$stderr" == *'this needs a confirmation: run it in a terminal, or add --yes'* ]]
   refute grep -q '^docker stop' "$FAKE_DIR/calls.log"
+  [ -f "$FAKE_DIR/obj/container/$orphan" ]
   [ ! -s "$FAKE_DIR/journal" ]
 }
 

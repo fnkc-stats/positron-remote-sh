@@ -15,7 +15,7 @@ setup() {
   local uid gid
   uid="$(id -u)"
   gid="$(id -g)"
-  setup_fakes id chown useradd usermod getent setpriv sshd logger journalctl systemctl
+  setup_fakes id chown useradd usermod getent setpriv sshd logger journalctl systemctl restic
   export FNKC_INSTALL_TEST_ROOT="$BATS_TEST_TMPDIR/root"
   R="$FNKC_INSTALL_TEST_ROOT"
   P="$R/opt/fnkc-ctl-sh"
@@ -31,6 +31,7 @@ setup() {
   fake_reply -- useradd
   fake_reply -- logger
   fake_reply -- docker info
+  fake_reply -o 'restic 0.17.0 compiled with go1.23.1 on linux/amd64' -- restic version
   fake_reply -o 'docker:x:999:' -- getent group docker
   fake_reply -o "fnkcsh:x:$uid:$gid::$ACCOUNT_HOME:/bin/sh" -- getent passwd -- fnkcsh
   fake_reply -- sshd -t
@@ -44,7 +45,9 @@ shift
 case "$1" in
   */fnkc-ctl)
     printf '%s\n' "$*" >>"$FAKE_DIR/program.log"
-    exit "${CHECK_STATUS:-0}"
+    [[ "${CHECK_STATUS:-0}" == 0 ]] || exit "$CHECK_STATUS"
+    jq --arg default "$ACCOUNT_HOME/.cache/fnkc-ctl/locks" '.lockDir //= $default' "${@: -1}"
+    exit
     ;;
 esac
 exec "$@"
@@ -88,12 +91,52 @@ bump() { printf '%s\n' "$1" >"$BUNDLE/server/VERSION"; }
   refute_called useradd
   assert_called usermod -a -G docker -- fnkcsh
   [ "$(stat -c %a "$ACCOUNT_HOME/.ssh")" = 700 ]
+  [ "$(stat -c '%u:%a' -- "$ACCOUNT_HOME/.cache/fnkc-ctl/locks")" = "$(stat -c %u -- "$ACCOUNT_HOME"):700" ]
+  [[ "$stderr" != *"restic"* ]]
   grep -qx 'Match User fnkcsh' "$R/etc/ssh/sshd_config.d/00-fnkc-ctl-sh.conf"
   grep -qx '    DisableForwarding yes' "$R/etc/ssh/sshd_config.d/00-fnkc-ctl-sh.conf"
   assert_called sshd -t
   grep -qxF -- "$P/fnkc-ctl admin check-config --account fnkcsh $E/agent.json" "$FAKE_DIR/program.log"
   assert_called logger -t fnkc-ctl-sh -p user.info -- "command=install release=${cur#releases/}"
   [[ "$output" == *"Done: fnkc-ctl 0.1.0-dev"* ]]
+}
+
+@test "lockDir: install creates the configured path as the account and rejects loose permissions before switching" {
+  custom="$ACCOUNT_HOME/custom locks"
+  mkdir -p -- "$E"
+  jq --arg lockDir "$custom" '.lockDir = $lockDir' "$BUNDLE/server/agent.example.json" >"$E/agent.json"
+  install_sh
+  [ "$(stat -c '%u:%a' -- "$custom")" = "$(stat -c %u -- "$ACCOUNT_HOME"):700" ]
+  first="$(link current)"
+  touch -- "$custom/host.kernel"
+  chmod 0755 -- "$custom"
+  bump 0.2.0
+  run --separate-stderr install_sh
+  assert_status 1
+  [[ "$stderr" == *"lockDir"*"$custom"*"mode 700"*"nothing switched"* ]]
+  [ "$(link current)" = "$first" ]
+  test -f "$custom/host.kernel"
+  [ "$(stat -c %a -- "$custom")" = 755 ]
+}
+
+@test "lockDir: a directory owned by a different account prevents installation" {
+  mkdir -p -- "$ACCOUNT_HOME/.cache/fnkc-ctl"
+  mkdir -m 0700 -- "$ACCOUNT_HOME/.cache/fnkc-ctl/locks"
+  wrong_uid=1
+  [[ "$(stat -c %u -- "$ACCOUNT_HOME")" != 1 ]] || wrong_uid=2
+  fake_reply -o "fnkcsh:x:$wrong_uid:12345::$ACCOUNT_HOME:/bin/sh" -- getent passwd -- fnkcsh
+  run --separate-stderr install_sh
+  assert_status 1
+  [[ "$stderr" == *"owned by fnkcsh"*"nothing switched"* ]]
+  refute test -e "$P/current"
+}
+
+@test "an older restic warns without preventing installation" {
+  fake_reply -o 'restic 0.9.9 compiled with go1.18 on linux/amd64' -- restic version
+  run --separate-stderr install_sh
+  assert_status 0
+  [[ "$stderr" == *"restic 0.17 or newer"*"volume backups"* ]]
+  test -x "$P/current/server/fnkc-ctl"
 }
 
 @test "journal failures warn without turning a successful install into a failure" {
@@ -313,6 +356,19 @@ missing() {
 
 @test "a missing sshd stops the install before anything is staged" {
   missing sshd "OpenSSH server"
+}
+
+@test "missing gzip stops the install before any release is staged" {
+  bin="$BATS_TEST_TMPDIR/bin-without-gzip"
+  mkdir -- "$bin"
+  for c in bash cat chmod chown dirname flock getent id install jq rm setpriv sha256sum timeout wc; do
+    ln -s -- "$(command -v "$c")" "$bin/$c"
+  done
+  run --separate-stderr env PATH="$bin" bash "$BUNDLE/server/install.sh"
+  assert_status 1
+  [[ "$stderr" == *"gzip is required"* ]]
+  refute test -e "$P/current"
+  [ -z "$(ls -A "$P/releases")" ]
 }
 
 @test "Docker not running, no docker group, or a non-GNU tar stop the install" {

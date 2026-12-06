@@ -5,7 +5,8 @@
 # volumes), the host's memory against the limits, the installed releases (checksums, modes and any unfinished
 # release switch) and the restore staging volumes left by volume-backup.sh restore
 # (server/lib/status.sh). --sizes adds volume sizes (docker system df -v: slow on a full disk); --json prints the
-# document instead of text. Read-only: no lock, no journal line.
+# document instead of text. Warns on stderr if restic 0.17 or newer is unavailable for volume backups.
+# Read-only: no lock, no journal line.
 # Ported from positron-remote src/admin-status.ts and src/cli.ts (admin status).
 
 FNKC_LIB="${FNKC_LIB:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)}"
@@ -17,4 +18,7 @@ users_setup "$usage" 'sizes json' "$@"
 ((${#USERS_ARGS[@]} == 0)) || die "$usage"
 # shellcheck source=server/lib/status.sh
 source "$FNKC_LIB/status.sh"
+# shellcheck source=server/lib/restic-check.sh
+source "$FNKC_LIB/restic-check.sh"
 status_show
+warn_if_restic_unavailable

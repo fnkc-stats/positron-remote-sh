@@ -51,7 +51,8 @@ tests; like `--agent-config` it is in the authorized_keys command line, so a cli
    must be `agent`, the rest are the request words. Otherwise stderr `Error: unsupported command: …`, exit 1, no
    JSON reply (as positron-remote: the failure happens before a request exists).
 4. Rechecks the user's key on every request (`<keysDir>/<user>.pub` exists and is a valid key, `authorized()` in
-   `src/agent.ts`): a revoked user's open SSH transport gets nothing more.
+   `src/agent.ts`): a revoked user's open SSH transport gets nothing more. `server/lib/keys.sh` also handles the
+   key reads at start and under the host lock just before admission (R75).
 5. Runs the request, writes one [reply](#reply-envelope) line to stdout, one [journal line](#journal), exits 0 (ok)
    or 1 (error). Progress messages go to stderr.
 
@@ -61,7 +62,9 @@ Errors outside a request (bad `serve` arguments, unreadable config) print `Error
 
 Words after `agent`; arguments are validated by the regexes in [arguments](#argument-rules) before any Docker call.
 A word count other than the one listed → error `too many arguments` or `<request>: …` (wording from
-`src/serve.ts`), without a code. An unknown first word → code `unknown-command`.
+`src/serve.ts`), without a code. An unknown first word → code `unknown-command`. The error lists requests installed on
+the gateway. An enrolled user can run `agent --help` to get the same list in the successful reply's `result.usage`
+field. Help ignores stdin.
 
 | Request | argv | stdin | Result (`result` field) | Codes | Source | Task |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -109,6 +112,11 @@ One JSON object on stdin (`src/protocol.ts` `StartRequest`), checked with `jq` (
 `sshPublicKey` ignored on a server; `positronImage.image` (pinned image), `provenanceBundle`, `provenanceSubject`
 (base64), `client` (journal only), `discardReplacement` (boolean) optional; unknown fields ignored (newer clients).
 The project must equal the repository's name (`repositoryName`: last path part without `.git`).
+
+The gateway limits the entire stdin JSON to 2 MiB, including the provenance bundle, the base64-encoded
+manifest, and the rest of the request. The bundle and JSON overhead leave less than 2 MiB for
+`provenanceSubject`. The verifier's separate limit allows roughly 5.33 MiB of base64, enough to encode a
+4 MiB manifest.
 
 ### Reply envelope
 
@@ -211,8 +219,9 @@ One line per request and per admin command through `logger -t fnkc-ctl-sh -p use
 `key=value` pairs (`src/journal.ts` `formatLine`: values with spaces, quotes, `=` or non-printable characters are
 JSON-quoted, at most 1000 characters). Fields: `user`, `from` (first word of `SSH_CONNECTION`), `command`,
 `project` or `image`, for `start` also `revision`, `image`, `positron`, `client`, `running`, `created`,
-`updatePending`; then `ms`, `result` (`ok`/`error`), `code`, `error`, `warnings` (joined by ` | `; also
-`docker: <stderr>` of each failed docker call, see «Reply envelope»), `ctl` (version).
+`updatePending`; then `ms`, `result` (`ok`/`error`), `code`, `error`, `warnings`, `ctl` (version). Warnings are joined
+by ` | ` and include `docker: <stderr>` for failed Docker calls (see «Reply envelope») and image resolution warnings
+from `start` (R76).
 Admin lines: `command=admin-<sub>`, `by` (`$SUDO_USER`), and the fields `src/cli.ts` sets per command. A host
 without `logger` loses the line, never the request. Task: R3 (requests), R18 (admin).
 
@@ -311,11 +320,11 @@ clear error.
 | `add-user <name> <key file \| "key">` | writes `<keysDir>/<name>.pub` and the `authorized_keys` line, atomically (temp file, owner `fnkcsh`, mode 600), under lock `host`; replaces an existing line of that user and prints a notice to stderr when replacing the public key | `admin.ts` `addUser` | R18 |
 | `remove-user <name> [--lose-work]` | unpushed-work check of every project (refuses and exits 1 if any), then removes the key under lock `host`, then stops the user's running projects; volumes kept; `--lose-work` skips the check | `cli.ts`, `offboard.ts` | R18 (revoke), R19 (check) |
 | `list-users` | users with a marked line in `authorized_keys` | `admin.ts` `listUsers` | R18 |
-| `status [--sizes] [--json]` | every user's projects, host memory against limits, installed releases, restore volumes | `admin-status.ts` | R21 (done) |
+| `status [--sizes] [--json]` | every user's projects, host memory against limits, installed releases, restore volumes; warns on stderr if restic 0.17+ is unavailable | `admin-status.ts` | R21 (done) |
 | `projects <user> [--sizes] [--json]` | the same for one user, also after remove-user | `admin-status.ts` | R21 (done) |
 | `remove-project <user> <project> [--delete] [--lose-work]` | removal report; `--delete` deletes unless work is not on Gitea (`--lose-work` anyway) | `cli.ts` | R33 (done) |
 | `stop-all <user> \| --all-users [--yes]` | lists running projects, asks (`--yes` for scripts), stops each under its project lock | `cli.ts`, `agent.ts` `stopAll` | R33 (done) |
-| `support-export [--since <time>] [--identifiers] [--json]` | journal summary for a support ticket, identifiers left out unless asked | `journal.ts` | gap (no task yet) |
+| `support-export [--since <time>] [--identifiers] [--json]` | journal summary for a support ticket (last day by default); field and value allowlists unless `--identifiers` is given | `journal.ts` | R34 |
 
 Implemented in R18: the dispatcher (`server/fnkc-ctl admin`, root checked there; a command whose file is missing →
 `admin <sub>: no such command in this release`; `$SUDO_USER` is the only variable it keeps, for `by`), and
@@ -360,12 +369,16 @@ Implemented in R18: the dispatcher (`server/fnkc-ctl admin`, root checked there;
   user too. With `--delete` it deletes under the same lock hold, right after the inspection (changed: positron-remote
   released the lock and compared fingerprints), unless work is not on Gitea (`not deleted: …`, exit 1) or
   `--lose-work` is given; journal `admin-remove-project` with `project`, `lostWork`, `removed` (only with `--delete`).
+  If Docker fails during deletion, stderr and the warning log list the objects already deleted (R89).
   `stop-all` lists `  <user>: <project> (since <start>)`, asks `[y/N]` (refuses without a terminal unless `--yes`),
   then stops each project under its lock (`stop_all`, shared with `remove-user`; the `stop` request shares
   `stop_container`); a failed stop is named, the others still stop, exit 1; journal `admin-stop-all` (`user=*` with
   `--all-users`, `stopped=<user>/<project>,…`, `failed`), written only once confirmed. Users for `--all-users` are
   found from the `fnkcsh.user` label of running managed containers, then each user's own containers by ownership
   (`find_owned`): a recovery container or a container under a user's name with other labels is never stopped.
+  R74/R95: `--all-users` also removes leftover helper containers after confirmation, or immediately if no projects
+  are running. The sweep skips projects whose lock is held and rechecks the helper's name and labels before
+  removing it by immutable ID under that lock.
 - Messages go to the terminal (stderr), not to the journal; the journal gets the one `admin-<sub>` line, also when the
   command dies midway (`error="failed (exit status N)"`).
 
@@ -380,7 +393,7 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
 | Forced command, `parseCommand`, 2 MiB / 10 s stdin cap, reply envelope, journal | kept; environment cleared first (changed) | `cli.ts`, `serve.ts`, `journal.ts` | R3 | changed (#8): Unicode whitespace is not a separator (refused); an unknown first word is always `unknown-command` |
 | Key recheck on every request and during `connect` | kept | `agent.ts` `authorized`, `connectProject` | R3, R7 | done (#8) per request; `connect` done (R7): a key gone or changed ends the stream with an error on stderr |
 | `connect` to the container's sshd | changed: `docker exec -i --user root -- <container ID> /usr/sbin/sshd -i` (confirmed by R7 against a real environment image under the hardening flags, `test/integration/connect.sh`); no published port | `agent.ts` `connectProject` | R7 | done (R7) |
-| `list` with memory and idle fields (`/run/fnkc-idle`) | kept | `agent.ts` `list`, `idleState` | R8, R133 | done (R8, `server/requests/list.sh`); changed, all stricter: only containers that pass the ownership check (`find_owned`) and carry a project container's name are listed, and `docker stats` is asked only about those; the idle file is read with `head -c 4096` (was `cat`), counts have 1 to 9 digits (longer ones are ignored like other bad lines), a time outside years 1970–9999 is left out (the source failed the whole list), and a `memory` value with a control character or over 64 characters is left out; R133: running containers report `sshPort: 22` (see «connect») |
+| `list` with memory and idle fields (`/run/fnkc-idle`) | kept | `agent.ts` `list`, `idleState` | R8, R66, R133 | done (R8, `server/requests/list.sh`); changed, all stricter: only containers that pass the ownership check (`find_owned`) and carry a project container's name are listed, and `docker stats` is asked only about those; the idle file is read with `head -c 4096` (was `cat`), counts have 1 to 9 digits (longer ones are ignored like other bad lines), a time outside years 1970–9999 is left out (the source failed the whole list), and a `memory` value with a control character or over 64 characters is left out; R66: idle files are read in parallel with up to eight readers; R133: running containers report `sshPort: 22` (see «connect») |
 | Container scripts (entrypoint, idle watch, `fnkc-projects`, R profile, snapshot, environment) | kept, Bash rules | `ctl/container/*` | R9 | done (#13): env values checked against the gateway patterns; autosave still in Positron's node (image has no jq) |
 | Create with hardening: capabilities `AUDIT_WRITE CHOWN DAC_OVERRIDE FOWNER KILL NET_BIND_SERVICE SETGID SETUID SYS_CHROOT` only, limits, own network, log rotation 10m×3, `--restart no`, read-only Positron server, extensions helper with `ext-owner-seccomp.json` | kept | `agent.ts` `createArgs`, `docker.ts`, `positron-server.ts`, `ctl/server/ext-owner-seccomp.json` | R10 | create arguments, volumes, network, script copy and the Positron build check done (R10, `server/lib/container.sh`); changed (R109): no published port (the source published `127.0.0.1::22`; `connect` reaches sshd through `docker exec`, see «connect»), and `test/integration/connect.sh` creates its container with these functions and the real container scripts, then runs start's readiness check; changed, all stricter: an existing volume under a project's name must carry the project's labels (the source used unlabelled ones too), and `docker create` gets the verified image ID and the inspected network ID after `--`; the extensions helper (`prepareExtensions`, `ext-owner-seccomp.json`) is todo (follow-up); R108: the network stays while the project is stopped (start reuses the stopped container, which refers to it; `remove` deletes it), used-up Docker address pools answer `capacity` naming `default-address-pools`, and `install.sh` warns when `/etc/docker/daemon.json` does not set it |
 | Admission: `quota`, `capacity` under lock `host` | kept | `capacity.ts` | R10 | done (R10, `server/lib/capacity.sh` `capacity_admit`; refuses unless the caller holds lock `host`; Docker names that do not look like names are shown as `?`) |
@@ -402,10 +415,13 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
 | `images` request (other users' containers only counted) | kept | `agent.ts` `images` | R14 | done (R14): `server/requests/images.sh` |
 | `pullImages` | kept, default `false` | `agent.ts` `environment`, `imageId`, `untagStray` | R58 | done (R58): `images_environment` in `server/lib/images.sh` (the start's image ID: pull by `repository@digest` under lock `image-store`, checked again under the lock; the running container's unrecorded upload accepted untrusted; a stray upload tag removed with a warning, only noted while a container uses it); reports through `ENV_ID`/`ENV_TRUSTED` and returns 0, so the start (R11) answers `image-missing` |
 | Upload verification (manifest, layers, architecture, tar bounds, staging cleanup) before `docker load` | kept | `image-store.ts`, `oci.ts`, `tar.ts` | R15 | done (R15): `server/requests/install-image.sh`, `server/lib/image-store.sh` (`store_receive`: parts read with `dd` under 60 s idle / 4 h deadlines, each checked by `sha256sum` and size before the next; architecture; unpacked size by `gzip -dc` bounded by `maxUnpackedImage`; staging space with `imageReserve`; `maxImageStorage` under lock `image-store`; `isLoadedUpload` on both stores; `images_record_loaded`), `server/lib/oci.sh` (manifests with `jq`). Changed: the `docker load` archive is written by GNU `tar` from `blobs/sha256/<hex>` and `manifest.json` instead of `tar.ts`; `image-rejected` also covers a wrong architecture, an unsupported or malformed manifest and the manifest, image and unpacked bounds (the source answered those without a code); the key is rechecked after waiting for `image-upload`. R96 tests duplicate uploads, a load waiting for a pull, and lock release and staging cleanup after a killed upload. |
-| Provenance: offline `gh attestation verify --bundle … --custom-trusted-root`, `verifiedDir`, weekly trust-root refresh | kept (Decision 2) | `provenance.ts`, `ctl/server/refresh-trust-root.sh` | R16 | done (R16, R79, R68): `server/lib/provenance.sh` (`provenance_verify`: proof from the StartRequest, bundle ≤ 1 MiB, manifest ≤ 4 MiB in base64, its sha256 must be the pinned digest, then `gh attestation verify <manifest> --repo --bundle --custom-trusted-root --signer-workflow <repository>/<workflow> --source-ref refs/heads/main` under a 60 s timeout; a pass writes `<verifiedDir>/<hex>` = `<repository>|<workflow>|refs/heads/main`, mode 600; a missing or oversized proof has no code, every other refusal is `provenance-refused` with gh's last line and the trust root's date; `provenance_verified`, used by `images_provenance_verified` for `images_resolve` and start, ignores links and marks of another policy), `server/refresh-trust-root.sh` (`[--from <file>] [destination]`, checked with `jq` instead of Python, replaced in one step, mode 644). Done (R79, `server/requests/start.sh`): with `requireProvenance`, start runs `provenance_verify` on the image to run with its own StartRequest (`provenanceBundle`, `provenanceSubject`) before a new container is created and before a stopped one of another setup is set aside for a replacement; a running or unchanged existing container needs no proof; a refusal answers its `provenance-refused`, a missing or oversized proof plain `error`; `image-provenance-v1` advertised by `start`. Done (R68): `server/install.sh` installs the trust root (download, or `FNKC_TRUSTED_ROOT=<file>`) and the weekly `fnkc-ctl-sh-trust-root.timer` |
+| Provenance: offline `gh attestation verify --bundle … --custom-trusted-root`, `verifiedDir`, weekly trust-root refresh | kept (Decision 2) | `provenance.ts`, `ctl/server/refresh-trust-root.sh` | R16 | done (R16, R79, R68): `server/lib/provenance.sh` (`provenance_verify`: proof from the [StartRequest](#startrequest), bundle ≤ 1 MiB, base64 manifest capped at roughly 5.33 MiB in the verifier and further bounded by the gateway's 2 MiB cap on the whole request (R94), the manifest's sha256 must be the pinned digest, then `gh attestation verify <manifest> --repo --bundle --custom-trusted-root --signer-workflow <repository>/<workflow> --source-ref refs/heads/main` under a 60 s timeout; a pass writes `<verifiedDir>/<hex>` = `<repository>|<workflow>|refs/heads/main`, mode 600; a missing or oversized proof has no code, every other refusal is `provenance-refused` with gh's last line and the trust root's date; `provenance_verified`, used by `images_provenance_verified` for `images_resolve` and start, ignores links and marks of another policy), `server/refresh-trust-root.sh` (`[--from <file>] [destination]`, checked with `jq` instead of Python, replaced in one step, mode 644). Done (R79, `server/requests/start.sh`): with `requireProvenance`, start runs `provenance_verify` on the image to run with its own StartRequest (`provenanceBundle`, `provenanceSubject`) before a new container is created and before a stopped one of another setup is set aside for a replacement; a running or unchanged existing container needs no proof; a refusal answers its `provenance-refused`, a missing or oversized proof plain `error`; `image-provenance-v1` advertised by `start`. Done (R68): `server/install.sh` installs the trust root (download, or `FNKC_TRUSTED_ROOT=<file>`) and the weekly `fnkc-ctl-sh-trust-root.timer` |
 | `removeImage` (local Images panel) | dropped: local mode (never on the gateway) | `agent.ts` `removeImage` | — | — |
 
 ### Removal
+
+Helper stdout and stderr independently accept at most 8 MiB each (R74, `server/lib/docker.sh`). The Docker CLI
+writes to private, size-limited files. Excess output is refused before parsing and the helper is removed.
 
 | Behaviour | Status | Source | Task | Done |
 | --- | --- | --- | --- | --- |
@@ -422,8 +438,8 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
 | `add-user`, `remove-user` (revoke and stop), `list-users` | kept; command line in `authorized_keys` without Node; files under the account's home written as the account | `admin.ts`, `cli.ts` | R18 | done (#14) |
 | `status`, `projects` | kept; changed: reserved memory counts every running container, as admission (see «Admin commands») | `admin-status.ts` | R21 | done |
 | `remove-project`, `stop-all` | kept; `remove-project --delete` deletes under the inspection's lock hold | `cli.ts`, `agent.ts` `stopAll` | R33 | done |
-| `support-export` | kept | `journal.ts` | gap | todo |
-| `install.sh`: releases with `MANIFEST`, one `current` link, rollback, switch recovery, installer lock | kept, changed (see below); checks bash ≥ 5, docker, OpenSSH, flock, setpriv, getent, GNU tar, jq, gh instead of Node | `ctl/server/install.sh` | R20, R68, R120 | done (`server/install.sh`) |
+| `support-export` | kept | `journal.ts` | R34 | done: reads `fnkc-ctl-sh` journal entries for the selected period, exports redacted text or JSON; `--identifiers` retains message fields and warns on stderr |
+| `install.sh`: releases with `MANIFEST`, one `current` link, rollback, switch recovery, installer lock | kept, changed (see below); checks bash ≥ 5, docker, OpenSSH, flock, setpriv, getent, GNU tar, gzip, jq, gh instead of Node | `ctl/server/install.sh` | R20, R68, R120 | done (`server/install.sh`) |
 | `volume-backup.sh`, `render-reviewed.py` | kept, changed (see below) | `ctl/server/` | R22 | done (`server/volume-backup.sh`, `server/render-reviewed.py`) |
 | Node runtime on the host | dropped (plan) | — | R20 | done |
 
@@ -441,13 +457,15 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
   staged, the account and `agent.json` set up, the staged `server/fnkc-ctl` executable, `docker info` as the account
   and the staged release's `admin check-config --account <account>` as the account. A failure there leaves `current`,
   `previous-release` and both releases as they were, and removes the candidate unless one of the two links names it
-  (R132). Old releases are pruned only after every later step has passed;
+  (R132). Before switching, the installer also creates a missing configured `lockDir` as `fnkcsh` and verifies
+  that it is owned by that account with mode 0700 (R46). Old releases are pruned only after every later step has passed;
   a failure after the switch prints `sudo /opt/fnkc-ctl-sh/install.sh --rollback` (with the versions).
 - `/etc/fnkc-ctl-sh` and `keys/` root-owned, mode 755; `agent.json` created once from `server/agent.example.json`.
   No settings migration and no re-enrolment of keys (clean start, decision 4).
 - sshd drop-in `00-fnkc-ctl-sh.conf` (`Match User fnkcsh`, no forwarding, no TTY); when `sshd -t` refuses it, the
   previous drop-in is put back. Without systemd it asks the admin to reload sshd instead of failing. R120 removes
   the installer's `--account` option and refuses to replace an older drop-in for a custom gateway account.
+- An absent or older-than-0.17 restic warns on stderr without blocking install or `admin status` (R87).
 - R120 journals completed installs, rollbacks and switch recoveries through `logger -t fnkc-ctl-sh`. A logging
   failure warns and leaves the operation's result in place.
 - Trust root (R68): every run fetches `/etc/fnkc-ctl-sh/trusted-root.jsonl` with
@@ -482,15 +500,16 @@ environment would drop restic's settings). Changed from `ctl/server/`:
   `fnkcsh.report.<id>` and `fnkcsh.report.<id>.work` (a namespace no project can match; positron-remote's
   `fnkc-report-<id>` was a valid project container name of a user `report`). Python 3 is needed only on the host that
   renders reports.
-- Not yet: an integration test against real Docker and restic (positron-remote's `backup-integration.py`).
-  `admin status` lists the `fnkcsh.restore.*` volumes (R21).
+- `test/integration/backup.sh` (R85) uses Docker and restic in CI to check snapshot creation, restore metadata and
+  hard links, stripped set-ID bits, target refusal, failed restore cleanup and retry, and rejection of untrusted helper
+  images. `admin status` lists the `fnkcsh.restore.*` volumes (R21).
 
 ### Extension and client
 
 | Behaviour | Status | Source | Task | Done |
 | --- | --- | --- | --- | --- |
 | Positron extension (sidebar, Images panel, Open/Stop/Delete, self-update) with `SshTransport` | kept, in `extension/` with its node:test suite (CI job `extension`); Stop This Project and Close the Window runs `dist/background-stop.cjs` instead of the Node CLI; positron-remote's host halves (`image-store.ts`, `capacity.ts`, `agent-config.ts`, the host names of `layout.ts`) are gone from `extension/src` (R114) | `extension.ts`, `sidebar.ts`, `images-view.ts`, `client/*` | R23 | done |
-| Parity: the extension's `SshTransport` against the bash server | kept (plan Decision 7: the transport doubles as the parity test): `test/integration/parity.sh` installs the server with `server/install.sh` in a disposable Ubuntu container (runner's Docker socket), and `test/integration/parity/driver.mts` (Node of `.nvmrc`, type stripping, no build) drives `transport.ts` unchanged over real SSH through ping, list, checkout, busy, keep, start (with `positronImage`, twice), stop (absent, qualified other repository, stopped, already stopped), remove-check and remove; each reply is checked field for field against `protocol.ts` (no extra fields, no `null`) and its outcome against positron-remote's | `client/transport.ts`, `protocol.ts` | R26 | done (#PR) |
+| Parity: the extension's `SshTransport` against the bash server | kept (plan Decision 7: the transport doubles as the parity test): `test/integration/parity.sh` installs the server with `server/install.sh` in a disposable Ubuntu container (runner's Docker socket), pulls the project template's base environment and its published Positron build by digest (R144), and `test/integration/parity/driver.mts` (Node of `.nvmrc`, type stripping, no build) drives `transport.ts` unchanged over real SSH through ping, list, checkout, busy, keep, start (with `positronImage`, twice), stop (absent, qualified other repository, stopped, already stopped), remove-check and remove; each reply is checked field for field against `protocol.ts` (no extra fields, no `null`) and its outcome against positron-remote's | `client/transport.ts`, `protocol.ts` | R26 | done (#PR) |
 | Packaged extension smoke test and Windows SSH handoff | CI installs the built VSIX into the minimum VS Code from `engines.vscode` and checks activation and commands. The extension suite also runs on Windows and checks the Remote SSH alias, quoted paths and remote folder URI. The Docker connect fixture runs on native x64 and arm64. | `.github/workflows/ci.yml`, `extension/test/`, `test/integration/connect.sh` | R115 | done |
 | Check Setup server diagnostics | changed: report missing required capabilities and protocol mismatch on an answered ping, point an unenrolled SSH key to the administrator, and give network advice for SSH connection failures | `client/doctor.ts`, `protocol.ts` | R111 | done |
 | Gateway words `fnkc-ctl agent <request>` and the ProxyCommand `… fnkc-ctl agent connect <project>` | kept | `client/transport.ts`, `client/ssh.ts` | R23 | done |
@@ -510,7 +529,9 @@ environment would drop restic's settings). Changed from `ctl/server/`:
 | Release on every change of `ctl/` in main | changed: started by hand (`release.yml`, `workflow_dispatch` on main); automatic release is a follow-up | `extension.yml` | R28 | changed (#PR) |
 | Build checks that the staged server serves the bundled extension and `fnkc` | The build runs the staged gateway's `ping` before packaging and checks its reply against both clients' requirements | `.github/scripts/build-release.sh` | R107 | done |
 | The published `fnkc` reports the release version | The build stamps `client/fnkc` before hashing it. Verification checks `fnkc --version`. | `.github/scripts/build-release.sh`, `.github/scripts/verify-release.sh` | R116 | done |
+| Install and upgrade from the built server archive | The CI fixture checks the archive checksums, extracts two builds, and tests fresh install, upgrade, rollback and switch recovery in Ubuntu. | `test/integration/install.sh`, `.github/scripts/build-release.sh` | R84 | done |
 | CI unit tests | Static lint and three Linux bats shards run in parallel. The shards build the same pinned test image used by local Docker-backed lint and cover missing installer dependencies. Windows Git Bash uses the same bats revision. | `.github/workflows/ci.yml`, `lint.sh`, `test/helpers/` | R125 | done |
+| Local client tests | With bats installed, `./lint.sh` runs the client tests natively, including on macOS with BSD chmod and Bash 3.2. | `lint.sh`, `test/helpers/` | R77 | done |
 | Scheduled checks | changed: weekly `checks.yml` runs the whole CI on main and checks the latest release as users download it (assets, checksums, layout, `server/VERSION`, `fnkc --version`, attestations); the provenance check of the template pin's image comes with R16 | `ctl-checks.yml` | R28 | done (#PR) |
 
 `release.yml` (R28), changed from positron-remote's `extension.yml`:

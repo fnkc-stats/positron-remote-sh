@@ -11,8 +11,11 @@
 # are the home of --account (default fnkcsh).
 
 FNKC_LIB="${FNKC_LIB:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)}"
-# shellcheck source=server/lib/image-admin.sh
-source "$FNKC_LIB/image-admin.sh"
+# shellcheck source=server/lib/users.sh
+source "$FNKC_LIB/users.sh"
 
-image_admin_setup "usage: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin resolve-image [--account <name>] [--agent-config <file>] <repository@sha256:...>" "$@"
-images_resolve "$IMAGE_ADMIN_IMAGE"
+usage="usage: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin resolve-image [--account <name>] [--agent-config <file>] <repository@sha256:...>"
+users_setup --defer-lock --require-args 1 "$usage" '' "$@"
+# shellcheck source=server/lib/images.sh
+source "$FNKC_LIB/images.sh"
+images_resolve "${USERS_ARGS[0]}"
