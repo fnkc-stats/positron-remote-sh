@@ -165,6 +165,67 @@ setup_of_create() {
   grep -E '^docker create ' "$FAKE_DIR/calls.log" | grep -oE 'fnkcsh.setup=[0-9a-f]{64}' | head -n 1 | cut -d= -f2
 }
 
+# --- readiness health check -------------------------------------------------------------------------------------
+
+# ready_health: start.sh's READY_HEALTH, the fixed string readiness runs in the container's sh
+ready_health() {
+  local line
+  line="$(grep -E "^readonly READY_HEALTH='" -- "$REPO_ROOT/server/requests/start.sh")"
+  [[ "$line" =~ ^readonly\ READY_HEALTH=\'([^\']+)\'$ ]]
+  printf '%s' "${BASH_REMATCH[1]}"
+}
+
+# health <dir>: READY_HEALTH in sh with /run, /proc and /usr/sbin/sshd moved under <dir> (sshd -t: <dir>/sshd)
+health() {
+  local h
+  h="$(ready_health)"
+  h="${h//\/run\//$1/run/}"
+  h="${h//\/proc\//$1/proc/}"
+  h="${h//\/usr\/sbin\/sshd/$1/sshd}"
+  run --separate-stderr sh -c "$h"
+}
+
+# sshd_t <status> [message]: the fake sshd -t
+sshd_t() {
+  printf '#!/bin/sh\n[ -z "%s" ] || echo "%s" >&2\nexit %s\n' "${2-}" "${2-}" "$1" >"$D/sshd"
+  chmod +x "$D/sshd"
+}
+
+@test "readiness: the entrypoint's marker or an older entrypoint's running sshd, then sshd -t; nothing else passes" {
+  D="$BATS_TEST_TMPDIR/ctr"
+  mkdir -p "$D/run" "$D/proc/7" "$D/proc/8"
+  sshd_t 0
+  # A new container still setting up: no marker, no pid
+  health "$D"
+  assert_status 1
+  [[ "$stderr" == 'the environment has not finished its setup' ]]
+  # Set up (current entrypoint, no sshd listening)
+  echo 1 >"$D/run/fnkc-ready"
+  health "$D"
+  assert_status 0
+  # sshd -t refuses: not ready even with the marker, and its message is in the readiness log
+  sshd_t 1 'sshd: no hostkeys available'
+  health "$D"
+  assert_status 1
+  [[ "$stderr" == 'sshd: no hostkeys available' ]]
+  sshd_t 0
+  rm "$D/run/fnkc-ready"
+  # A container still running an older entrypoint: the pid of its listening sshd
+  echo sshd >"$D/proc/7/comm"
+  echo 7 >"$D/run/fnkc-sshd.pid"
+  health "$D"
+  assert_status 0
+  # A stale pid file from an earlier run: the pid is now another process, or none
+  echo bash >"$D/proc/8/comm"
+  echo 8 >"$D/run/fnkc-sshd.pid"
+  health "$D"
+  assert_status 1
+  echo 9 >"$D/run/fnkc-sshd.pid"
+  health "$D"
+  assert_status 1
+  [[ "$stderr" == 'the environment has not finished its setup' ]]
+}
+
 # --- create and start -------------------------------------------------------------------------------------------
 
 @test "start: a new project is created, its scripts copied, admitted, started and ready" {
@@ -180,7 +241,7 @@ setup_of_create() {
   [[ "$create" == *"SSH_PUBLIC_KEY=ssh-ed25519\\ AAAAC3NzaC1lZDI1NTE5AAAAIOfakeKeyForTestsOnly\\ alice@laptop"* ]]
   assert_called docker cp - "$CTR_ID:/"
   assert_called docker start -- "$CTR_ID"
-  assert_called docker exec -- "$CTR_ID" sh -c 'kill -0 "$(cat /run/fnkc-sshd.pid)" && /usr/sbin/sshd -t'
+  assert_called docker exec -- "$CTR_ID" sh -c "$(ready_health)"
   # Order: create, copy, admission (docker ps under the host lock), start; the checkout helper's leftover check
   # (docker ps -a --format) comes before all of them.
   [[ "$(grep -v '^docker ps -a --format' "$FAKE_DIR/calls.log" | sed -nE 's/^docker (create|cp|ps|start) .*/\1/p' |

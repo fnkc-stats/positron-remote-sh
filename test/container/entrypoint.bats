@@ -1,10 +1,11 @@
 #!/usr/bin/env bats
-# container/entrypoint.sh: command mode, environment checks, key, mount owners, R setup, identity, autosave.
+# container/entrypoint.sh: command mode, environment checks, key, mount owners, R setup, identity, autosave, run state,
+# and main: no sshd, the ready marker after the setup, a clean end on TERM.
 # The steps run as functions of the sourced script, with its paths moved into the test's directory.
 
 setup() {
   load '../helpers/common'
-  setup_fakes install chown chmod stat R runuser
+  setup_fakes install chown chmod stat R runuser ssh-keygen sshd
   fake_reply -- install
   fake_reply -- chown
   fake_reply -- chmod
@@ -17,7 +18,7 @@ setup() {
 
 # step <function...>: source the entrypoint in a fresh bash, point its paths at the test directory, run the functions
 step() {
-  bash -c 'source "$1"; H="$2"; FNKC_LIB_DIR="$3/lib"; ETC_ENVIRONMENT="$3/environment"; for f in "${@:4}"; do "$f"; done' \
+  bash -c 'source "$1"; H="$2"; FNKC_LIB_DIR="$3/lib"; ETC_ENVIRONMENT="$3/environment"; RUN_DIR="$3/run"; for f in "${@:4}"; do "$f"; done' \
     step "$E" "$H" "$BATS_TEST_TMPDIR" "$@"
 }
 
@@ -132,12 +133,60 @@ RENV_CONFIG_REPOS_OVERRIDE=https://m.example/CRAN/" ]]
   assert_output_contains 'could not set autosave'
 }
 
-@test "clear_run_state removes the previous run's pid, keep, job leases and OOM marker, nothing else" {
+@test "clear_run_state removes the previous run's marker, pid, keep, job leases and OOM marker, nothing else" {
   local r="$BATS_TEST_TMPDIR/run" t="$BATS_TEST_TMPDIR/tmp"
   mkdir -p "$r" "$t/fnkc-jobs"
-  touch "$r/fnkc-sshd.pid" "$r/fnkc-keep" "$r/other" "$t/fnkc-jobs/123" "$t/.fnkc-oom-seen" "$t/other"
-  RUN_DIR="$r" TMP_DIR="$t" run step clear_run_state
+  touch "$r/fnkc-ready" "$r/fnkc-sshd.pid" "$r/fnkc-keep" "$r/other" "$t/fnkc-jobs/123" "$t/.fnkc-oom-seen" "$t/other"
+  TMP_DIR="$t" run step clear_run_state
   assert_status 0
-  [[ ! -e "$r/fnkc-sshd.pid" && ! -e "$r/fnkc-keep" && ! -e "$t/fnkc-jobs" && ! -e "$t/.fnkc-oom-seen" ]]
+  [[ ! -e "$r/fnkc-ready" && ! -e "$r/fnkc-sshd.pid" && ! -e "$r/fnkc-keep" ]]
+  [[ ! -e "$t/fnkc-jobs" && ! -e "$t/.fnkc-oom-seen" ]]
   [[ -e "$r/other" && -e "$t/other" ]]
+}
+
+# main_bg: the entrypoint's main in the background, its paths in the test directory; the idle watch a no-op
+main_bg() {
+  R="$BATS_TEST_TMPDIR/run"
+  mkdir -p "$R"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$BATS_TEST_TMPDIR/idle-watch"
+  command -p chmod +x "$BATS_TEST_TMPDIR/idle-watch"
+  bash -c 'source "$1"; H="$2"; FNKC_LIB_DIR="$3/lib"; ETC_ENVIRONMENT="$3/environment"; RUN_DIR="$3/run"
+    IDLE_WATCH="$3/idle-watch"; RESTORED_FLAG="$3/restored"; TMP_DIR="$3/tmp" main' \
+    main "$E" "$H" "$BATS_TEST_TMPDIR" >"$BATS_TEST_TMPDIR/main.out" 2>&1 &
+  MAIN=$!
+}
+
+@test "main runs no sshd, marks the container ready after the setup and ends cleanly on TERM" {
+  fake_reply -- ssh-keygen
+  fake_reply -o "$BATS_TEST_TMPDIR/rhome" -- R
+  # A marker and an sshd pid left from the previous run go first
+  mkdir -p "$BATS_TEST_TMPDIR/run"
+  echo 1 >"$BATS_TEST_TMPDIR/run/fnkc-ready"
+  echo 1 >"$BATS_TEST_TMPDIR/run/fnkc-sshd.pid"
+  main_bg
+  local i
+  for ((i = 0; i < 100; i++)); do
+    if [[ ! -e "$R/fnkc-sshd.pid" && -s "$R/fnkc-ready" && "$(cat "$R/fnkc-ready")" != 1 ]]; then break; fi
+    command -p sleep 0.1
+  done
+  [[ "$(cat "$R/fnkc-ready")" =~ ^[0-9]+$ && "$(cat "$R/fnkc-ready")" != 1 ]]
+  [[ ! -e "$R/fnkc-sshd.pid" && -d "$R/sshd" ]]
+  assert_called ssh-keygen -A
+  refute_called sshd
+  kill -0 "$MAIN"
+  kill -TERM "$MAIN"
+  local status=0
+  wait "$MAIN" || status=$?
+  ((status == 0))
+}
+
+@test "main does not mark the container ready when the setup fails" {
+  fake_reply -s 1 -e 'ssh-keygen: cannot write host keys' -- ssh-keygen
+  fake_reply -o "$BATS_TEST_TMPDIR/rhome" -- R
+  main_bg
+  local status=0
+  wait "$MAIN" || status=$?
+  ((status != 0))
+  [[ ! -e "$R/fnkc-ready" ]]
+  grep -q 'cannot write host keys' "$BATS_TEST_TMPDIR/main.out"
 }

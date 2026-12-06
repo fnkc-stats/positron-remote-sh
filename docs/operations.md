@@ -78,7 +78,8 @@ positron-remote. Команды администратора: `sudo /opt/fnkc-ct
 Контейнеры проектов запускаются без лишних привилегий Linux: оставлены только `AUDIT_WRITE CHOWN DAC_OVERRIDE FOWNER
 KILL NET_BIND_SERVICE SETGID SETUID SYS_CHROOT` и `no-new-privileges`, со своей сетью, ограничениями и ротацией журнала
 Docker (10 МБ × 3), без опубликованных портов: Positron подключается через шлюз (`fnkc-ctl agent connect <проект>`,
-sshd контейнера через `docker exec`). Сервер Positron в контейнере только для чтения.
+sshd контейнера запускается на каждое подключение через `docker exec`; постоянно слушающего sshd в контейнере нет). Сервер
+Positron в контейнере только для чтения.
 
 Пользователи добавляются командой `sudo /opt/fnkc-ctl-sh/fnkc-ctl admin add-user anna anna.pub`. Передайте проверенные
 отпечатки ключей хостов шлюза и Gitea по доверенному каналу: пока ключи не признаны доверенными, SSH-операции клиента

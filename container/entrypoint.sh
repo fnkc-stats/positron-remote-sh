@@ -3,8 +3,9 @@
 # /usr/local/bin/fnkc-entrypoint before the first start (the image itself is not changed), with idle-watch.sh as
 # /usr/local/bin/fnkc-idle-watch, fnkc-projects.sh as /usr/local/bin/fnkc-projects and the R files under
 # /usr/local/lib/fnkc/.
-#   no arguments:   set up SSH and run sshd (mode for Positron Remote SSH); stop preserves dependencies
-#   with arguments: run the command (e.g. quarto render), sshd is not started
+#   no arguments:   set up SSH, mark the container ready (/run/fnkc-ready) and wait for the stop; stop preserves
+#                   dependencies. No sshd listens: connect runs `sshd -i` per connection through docker exec.
+#   with arguments: run the command (e.g. quarto render), nothing is set up
 #
 # Environment set by fnkc-ctl at creation (validated here, since each value ends up in a file):
 #   SSH_PUBLIC_KEY, FNKC_PROJECT, FNKC_IMAGE_DIGEST, FNKC_CRAN_MIRROR, FNKC_IDLE_MINUTES (read by the idle watch)
@@ -18,6 +19,8 @@ FNKC_LIB_DIR=/usr/local/lib/fnkc
 ETC_ENVIRONMENT=/etc/environment
 SITE_LIBRARY=/usr/local/lib/R/site-library
 RESTORED_FLAG=/tmp/.fnkc-renv-restored
+RUN_DIR=/run
+IDLE_WATCH=/usr/local/bin/fnkc-idle-watch
 
 fail() {
   echo "fnkc-entrypoint: $1" >&2
@@ -133,17 +136,18 @@ set_autosave() {
     echo "fnkc-entrypoint: could not set autosave in $data/Machine/settings.json" >&2
 }
 
-# Files in the container's writable layer survive stop/start, but what they describe does not: the sshd pid, a keep
+# Files in the container's writable layer survive stop/start, but what they describe does not: the ready marker, the
+# sshd pid an older entrypoint wrote (start's readiness still accepts it for containers that run one), a keep
 # request, job leases (pids of the previous run) and the OOM marker (the cgroup's counter restarts at 0).
 clear_run_state() {
-  rm -rf -- "${RUN_DIR:-/run}/fnkc-sshd.pid" "${RUN_DIR:-/run}/fnkc-keep" "${TMP_DIR:-/tmp}/fnkc-jobs" \
+  rm -rf -- "$RUN_DIR/fnkc-ready" "$RUN_DIR/fnkc-sshd.pid" "$RUN_DIR/fnkc-keep" "${TMP_DIR:-/tmp}/fnkc-jobs" \
     "${TMP_DIR:-/tmp}/.fnkc-oom-seen"
 }
 
 stopping() {
   trap '' TERM INT
-  kill -TERM -- "$SSHD" 2>/dev/null || true
-  wait "$SSHD" || true
+  kill -TERM -- "$WAITER" 2>/dev/null || true
+  wait "$WAITER" || true
   exit 0
 }
 
@@ -159,18 +163,22 @@ main() {
   write_identity
   # Every container gets its own host keys (the image has none)
   ssh-keygen -A >/dev/null
-  mkdir -p -- /run/sshd
+  # sshd's privilege separation directory, for the `sshd -i` of each connection
+  mkdir -p -- "$RUN_DIR/sshd"
   set_autosave
   # Stops the container after FNKC_IDLE_MINUTES without connections and CPU use, or 3 days after the last window
   # closed while it computes (0: never)
-  /usr/local/bin/fnkc-idle-watch &
+  "$IDLE_WATCH" &
   # Stopping never rewrites dependencies. Use fnkc-projects snapshot for intentional changes.
-  /usr/sbin/sshd -D -e &
-  SSHD=$!
-  echo "$SSHD" >/run/fnkc-sshd.pid
+  # No listening sshd (port 22 is reachable from the host and the project's network, past the gateway's checks):
+  # connect starts `sshd -i` through docker exec. The container lives as long as this process.
+  sleep infinity &
+  WAITER=$!
   trap stopping TERM INT
-  # Returns when sshd exits, or early for a trapped signal (stopping then exits)
-  wait "$SSHD"
+  # Readiness (start.sh READY_HEALTH): set up, host keys made; sshd -t is checked there
+  echo "$$" >"$RUN_DIR/fnkc-ready"
+  # Returns only if the waiter dies, or early for a trapped signal (stopping then exits)
+  wait "$WAITER"
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi

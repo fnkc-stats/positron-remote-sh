@@ -7,8 +7,9 @@
 #   0. container/*.R parse with the image's own R
 #   1. a login as analyst works over `docker exec -i <id> /usr/sbin/sshd -i`, with the host key pinned
 #   2. the session is an sshd process of analyst, so the idle watch (ps -u analyst -o comm=) counts it
-#   3. TCP forwarding works over the stream (Positron forwards its server port; here -W to the container's port 22)
-#   4. the container publishes no port
+#   3. TCP forwarding works over the stream (Positron forwards its server port; here -W to a test-only sshd on
+#      127.0.0.1:2222 in the container, since the entrypoint runs no listening sshd)
+#   4. the container publishes no port and nothing listens on port 22 in it
 #   5. requireProvenance with a mark of another policy, a stopped container: refused, nothing on stdout
 #   6. removing the user's key ends an open session within the recheck interval, and its sshd processes go away
 #
@@ -160,8 +161,21 @@ grep -qE '^sshd(-session)?$' <<<"$out" || fail "no sshd process of analyst durin
 echo "ok"
 
 step "3. TCP forwarding over the stream"
+# A test-only target on the container's loopback (Positron's server plays this part); same host keys
+docker exec -d --user root -- "$C" /usr/sbin/sshd -D -p 2222 -o ListenAddress=127.0.0.1 ||
+  fail "test sshd on 2222 did not start"
+# listening <hex port>: the container's /proc/net/tcp has that local port in state 0A (LISTEN)
+listening() {
+  local tcp
+  tcp="$(docker exec -- "$C" cat /proc/net/tcp)" || fail "cannot read the container's /proc/net/tcp"
+  grep -qE "^ *[0-9]+: [0-9A-F]+:$1 [0-9A-F]+:0000 0A " <<<"$tcp"
+}
+for ((i = 0; i < 50; i++)); do
+  if listening 08AE; then break; fi
+  sleep 0.2
+done
 out="$(ssh "${SSH_OPTS[@]}" \
-  -o "ProxyCommand=ssh ${SSH_OPTS[*]} -o ProxyCommand='$work/proxy $work/agent.json' -W 127.0.0.1:22 analyst@$PROJECT" \
+  -o "ProxyCommand=ssh ${SSH_OPTS[*]} -o ProxyCommand='$work/proxy $work/agent.json' -W 127.0.0.1:2222 analyst@$PROJECT" \
   "analyst@$PROJECT" 'echo forwarded')" || fail "forwarding through the stream failed"
 [[ "$out" == forwarded ]] || fail "unexpected forwarding output: $out"
 echo "ok"
@@ -169,6 +183,7 @@ echo "ok"
 step "4. no published port"
 ports="$(docker inspect -f '{{json .NetworkSettings.Ports}}' -- "$C")"
 [[ "$(jq -c '[to_entries[] | select(.value != null)]' <<<"$ports")" == '[]' ]] || fail "published ports: $ports"
+if listening 0016; then fail "something listens on port 22 in the container: $(docker exec -- "$C" ps -ef)"; fi
 echo "ok"
 
 step "5. refusals: another provenance policy"
