@@ -447,6 +447,13 @@ files cannot keep an inspection, or the project lock `remove` holds, for hours: 
 `remove` refuse with "copying its changed files took longer than 600 s; deletion is unavailable" and nothing is
 fingerprinted or removed.
 
+Deliberate divergence from positron-remote's `outsideProject` (R158, `REMOVAL_OUTSIDE_JQ` in
+`server/lib/removal.sh`): a top-level home entry that `docker diff` marks changed (`C`), such as an edited
+`~/.bashrc`, is reported as outside work like an added one (`A`); the source reported only added ones, so the
+extension took the simple confirmation and the edit was lost. A top-level directory that the diff marks `C` only
+because a path below it changed is not reported itself; the paths below it decide, with the generated-path
+exclusions unchanged. Delete, admin preview and offboarding share this inspection.
+
 | Behaviour | Status | Source | Task | Done |
 | --- | --- | --- | --- | --- |
 | `remove-check` report via the unchanged `REMOVAL_SCRIPT` in a `read` helper container | kept | `removal-inspection.ts` | R17 | done (R17, `server/lib/removal.sh`, `server/requests/remove-check.sh`): the script byte for byte (a test pins its hash), `parseRemovalOutput`, `outsideProject` and `writableContent` in jq and bash; without a container the newest trusted environment image reads the volumes; capability `content-removal-v1`; Git diagnostics come from the helper's report and Docker stderr stays in the journal (R136); with `requireProvenance` (R103) the helper runs the container's image only with its current mark, else a verified trusted image, else deletion is refused |

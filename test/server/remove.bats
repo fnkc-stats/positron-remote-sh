@@ -716,7 +716,28 @@ A /home/analyst/.Rhistory
 A /tmp/x
 EOF
   assert_status 0
-  [[ "$output" == '[".local/",".mywork",".ssh/"]' ]]
+  [[ "$output" == '[".bashrc",".local/",".mywork",".ssh/"]' ]]
+}
+
+@test "removal_outside: a changed top-level file is work; a directory changed only through its children is not" {
+  run bash -c 'source "$FNKC_LIB/core.sh"; CFG_JSON={}; CFG_LOCK_DIR=/tmp; source "$FNKC_LIB/removal.sh"
+    removal_outside proj' <<'EOF2'
+C /home/analyst
+C /home/analyst/.profile
+C /home/analyst/.config
+D /home/analyst/.config/stale
+C /home/analyst/.R
+A /home/analyst/.R/.fnkc-x
+C /home/analyst/.ipython
+A /home/analyst/.ipython/profile_default/history.sqlite
+C /home/analyst/.Rprofile/
+C /home/analyst/.cache
+A /home/analyst/.cache/pip/x
+C /home/analyst/.bash_history
+C /home/analyst/proj
+EOF2
+  assert_status 0
+  [[ "$output" == '[".R/",".Rprofile",".profile"]' ]]
 }
 
 # --- parser ------------------------------------------------------------------------------------------------------
