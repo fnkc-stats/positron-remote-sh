@@ -5,7 +5,7 @@
 # ownership, provenance with the fake gh, admission), readiness with its log tail, removal of a container that did not become ready,
 # hostile request fields, and the journal fields; update pending, replacement through the recovery container (set
 # aside, put back on failure, removed once the new one is ready), recovery after an interrupted replacement,
-# replacement-not-ready and discardReplacement (server/lib/replace.sh).
+# replacement-not-ready and discardReplacement, the stale predecessor of a ready replacement (server/lib/replace.sh).
 
 bats_require_minimum_version 1.5.0
 
@@ -63,6 +63,10 @@ jq -cn --arg n "$4" '"'"'[{Name: $n, Labels: {"fnkcsh.managed": "1", "fnkcsh.use
   RECOVERY=fnkcsh.recovery.alice.proj
   NEW_ID="$(printf '7%.0s' {1..64})"
   no_recovery
+  # No stale container unless a test sets one (stale_as).
+  STALE=fnkcsh.stale.alice.proj
+  STALE_ID="$(printf '5%.0s' {1..64})"
+  fake_reply -e "Error: No such container: $STALE" -s 1 -- docker container inspect -- "$STALE"
   fake_reply -- docker rename
   fake_reply -o "$HOST_KEY" -- docker exec -- "$NEW_ID" cat
   fake_reply -- docker exec -- "$NEW_ID" sh
@@ -78,6 +82,12 @@ no_recovery() {
 recovery_as() {
   rm -rf -- "$FAKE_DIR/docker/container/inspect/--/$RECOVERY"
   fake_reply -o "$1" -- docker container inspect -- "$RECOVERY"
+}
+
+# stale_as <json>: every docker container inspect -- $STALE answers it.
+stale_as() {
+  rm -rf -- "$FAKE_DIR/docker/container/inspect/--/$STALE"
+  fake_reply -o "$1" -- docker container inspect -- "$STALE"
 }
 
 # rec [setup] [repository] [user]: docker container inspect output for the stopped recovery container $RECOVERY,
@@ -423,23 +433,74 @@ replacing() {
   refute_docker_verb 'rename|create|cp|start|rm'
 }
 
-@test "start: a predecessor that cannot be removed only warns; the replacement stays" {
+@test "start: a predecessor that cannot be removed is renamed to the stale name with a warning; the replacement stays" {
   replacing
   fake_reply -e 'Error response from daemon: removal in progress' -s 1 -- docker rm -- "$CTR_ID"
   fake_reply -o "$(rec 0000)" -- docker container inspect -- "$CTR_ID"
   start
   assert_status 0
-  [[ "$stderr" == *"could not remove the replaced container $RECOVERY (docker failed with exit code 1 (details in the server journal)); the next start removes it"* ]]
-  refute_docker_verb 'rename -- '"$CTR_ID $NAME"
+  [[ "$stderr" == *"could not remove the replaced container (docker failed with exit code 1 (details in the server journal)); it stays stopped as $STALE until the next start removes it"* ]]
+  [[ "$(call_order | tr '\n' '|')" == "rename -- $CTR_ID $RECOVERY|create|cp|start -- $NEW_ID|rm -- $CTR_ID|rename -- $CTR_ID $STALE|" ]]
   refute grep -qF "docker rm -f" "$FAKE_DIR/calls.log"
-  # Gone after all (a lost acknowledgement): no warning.
+  # The rename fails too: it stays as the recovery container and the warning says what to do.
   fresh
+  replacing
+  fake_reply -e 'Error response from daemon: removal in progress' -s 1 -- docker rm -- "$CTR_ID"
+  fake_reply -e 'Error response from daemon: Conflict' -s 1 -- docker rename -- "$CTR_ID" "$STALE"
+  start
+  assert_status 0
+  [[ "$stderr" == *"could not remove the replaced container $RECOVERY (docker failed with exit code 1 (details in the server journal)), nor rename it to $STALE (docker failed with exit code 1 (details in the server journal)); ask the administrator to remove $RECOVERY before the project is stopped"* ]]
+  refute grep -qF "docker rename -- $CTR_ID $NAME" "$FAKE_DIR/calls.log"
+  # Gone after all (a lost acknowledgement): no warning, no rename.
+  fresh
+  rm -rf -- "$FAKE_DIR/docker/rename"
+  fake_reply -- docker rename
   replacing
   rm -rf -- "$FAKE_DIR/docker/container/inspect/--/$CTR_ID"
   fake_reply -e "Error: No such container: $CTR_ID" -s 1 -- docker container inspect -- "$CTR_ID"
   start
   assert_status 0
   [[ "$stderr" != *'could not remove'* ]]
+  refute grep -qF "docker rename -- $CTR_ID $STALE" "$FAKE_DIR/calls.log"
+}
+
+# --- the stale predecessor of a ready replacement ---------------------------------------------------------------
+
+@test "start: a stale container is removed (without -f) and the stopped replacement started as it is" {
+  local setup
+  setup="$(setup_label)"
+  : >"$FAKE_DIR/calls.log"
+  inspect_as "$(ctr true "$setup")"
+  fake_reply -o "$(ctr false "$setup")" -n 1 -- docker container inspect -- "$NAME"
+  stale_as "$(ctr false 0000 "$OLD_ID" '' '' "$STALE_ID" "/$STALE")"
+  start
+  assert_status 0
+  [[ "$(reply_field .result.created)" == false ]]
+  [[ "$(call_order | tr '\n' '|')" == "rm -- $STALE_ID|cp|start -- $CTR_ID|" ]]
+  refute_docker_verb 'rename|create|volume rm|volume prune'
+}
+
+@test "start: a stale container that cannot be removed only warns; the replacement is still started" {
+  local setup
+  setup="$(setup_label)"
+  : >"$FAKE_DIR/calls.log"
+  inspect_as "$(ctr true "$setup")"
+  fake_reply -o "$(ctr false "$setup")" -n 1 -- docker container inspect -- "$NAME"
+  stale_as "$(ctr false 0000 "$OLD_ID" '' '' "$STALE_ID" "/$STALE")"
+  fake_reply -e 'Error response from daemon: removal in progress' -s 1 -- docker rm -- "$STALE_ID"
+  start
+  assert_status 0
+  [[ "$stderr" == *"could not remove the replaced container $STALE (docker failed with exit code 1 (details in the server journal)); the next start tries again"* ]]
+  [[ "$(journal_lines)" == *"could not remove the replaced container $STALE"* ]]
+  [[ "$(call_order | tr '\n' '|')" == "rm -- $STALE_ID|cp|start -- $CTR_ID|" ]]
+}
+
+@test "start: a container under the stale name of another user or with spoofed labels is refused, never touched" {
+  stale_as "$(ctr false '' "$OLD_ID" '' bob "$STALE_ID" "/$STALE")"
+  start
+  assert_status 1
+  [[ "$(reply_field .error)" == "\"refusing container not owned by this user/project: $STALE\"" ]]
+  refute_docker_verb 'rm|rename|create|cp|start'
 }
 
 # --- recovery after an interrupted replacement ------------------------------------------------------------------
