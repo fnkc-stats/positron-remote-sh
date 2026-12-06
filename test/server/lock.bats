@@ -300,78 +300,52 @@ SHIM
   assert_output_contains 'owned by root'
 }
 
-# setpriv_shim: a setpriv on PATH that logs its arguments (and, with SHIM_FDS set, the descriptors it was started
-# with) and runs the command after --.
-setpriv_shim() {
-  mkdir -p -- "$BATS_TEST_TMPDIR/shim"
-  cat >"$BATS_TEST_TMPDIR/shim/setpriv" <<'SHIM'
-#!/usr/bin/env bash
-printf '%s\n' "$*" >>"$SHIM_LOG"
-[[ -z "${SHIM_FDS-}" ]] || ls -- "/proc/$$/fd" >"$SHIM_FDS"
-while [[ "$1" != -- ]]; do shift; done
-shift
-exec "$@"
-SHIM
-  chmod +x -- "$BATS_TEST_TMPDIR/shim/setpriv"
-  export SHIM_LOG="$BATS_TEST_TMPDIR/setpriv.log"
-  PATH="$BATS_TEST_TMPDIR/shim:$PATH"
-}
-
-@test "as root the lock file is opened by a helper with the owner's effective ids; root reopens that inode" {
-  mkdir -p -- "$FNKC_LOCK_DIR"
-  : >"$FNKC_LOCK_DIR/host.kernel"
-  setpriv_shim
-  run run_lock '_lock_open 0 "$1" "$1/host.kernel"; flock -n "$LOCK_OPEN_FD"
-    [[ "$(stat -L -c %d:%i -- "/dev/fd/$LOCK_OPEN_FD")" == "$(stat -c %d:%i -- "$1/host.kernel")" ]]; echo opened' \
-    "$FNKC_LOCK_DIR"
-  assert_status 0
-  [[ "$output" == opened ]]
-  [[ "$(cat -- "$SHIM_LOG")" == "--euid=$(id -u) --egid=$(id -g) --clear-groups -- bash -p -c "* ]]
-}
-
-@test "as root a FIFO swapped in for the lock file cannot block the open: refused after the open timeout" {
+@test "a FIFO swapped in for the lock file cannot block the open: refused after the open timeout" {
   mkdir -p -- "$FNKC_LOCK_DIR"
   mkfifo -- "$FNKC_LOCK_DIR/host.kernel"
-  setpriv_shim
-  # A plain open in root's shell would hang here until timeout(1) kills it (status 124).
-  run timeout 10 bash -c 'source "$FNKC_LIB/lock.sh"; _lock_open 0 "$1" "$1/host.kernel" 0.5' lock "$FNKC_LOCK_DIR"
+  # A plain open would hang here until timeout(1) kills it (status 124). The timer waits its full time.
+  SECONDS=0
+  run timeout 10 bash -c 'source "$FNKC_LIB/lock.sh"; _lock_open "$1/host.kernel" 1.5; echo "not reached"' \
+    lock "$FNKC_LOCK_DIR"
   assert_status 1
-  assert_output_contains "cannot open lock file $FNKC_LOCK_DIR/host.kernel within 0.5 s"
+  assert_output_contains "cannot open lock file $FNKC_LOCK_DIR/host.kernel within 1.5 s"
+  [[ "$output" != *"not reached"* ]] && ((SECONDS >= 1))
 }
 
-@test "as root a device in place of the lock file is refused without root opening it" {
-  mkdir -p -- "$FNKC_LOCK_DIR"
-  setpriv_shim
-  run timeout 10 bash -c 'source "$FNKC_LIB/lock.sh"; _lock_open 0 "$1" /dev/null 2' lock "$FNKC_LOCK_DIR"
-  assert_status 1
-  assert_output_contains 'refusing lock file that is not a regular file: /dev/null'
-}
-
-@test "as root the open helper does not inherit the locks already held" {
+@test "a timed open leaves no timer, no ALRM trap and the same inode behind" {
   mkdir -p -- "$FNKC_LOCK_DIR"
   : >"$FNKC_LOCK_DIR/host.kernel"
-  setpriv_shim
-  export SHIM_FDS="$BATS_TEST_TMPDIR/fds"
-  run run_lock 'lock_acquire project-alice-p; _lock_open 0 "$1" "$1/host.kernel"
-    printf "%s\n" "${_FNKC_LOCK_FD[project-alice-p]}"' "$FNKC_LOCK_DIR"
+  run run_lock '_lock_open "$1/host.kernel" 0.5
+    [[ "$(stat -L -c %d:%i -- "/dev/fd/$LOCK_OPEN_FD")" == "$(stat -c %d:%i -- "$1/host.kernel")" ]]
+    [[ -z "$(jobs -p)" && -z "$(trap -p ALRM)" ]]
+    sleep 1; echo survived' "$FNKC_LOCK_DIR"
   assert_status 0
-  [[ "$output" =~ ^[0-9]+$ && -s "$SHIM_FDS" ]]
-  ! grep -qx -- "$output" "$SHIM_FDS"
+  [[ "$output" == survived ]]
 }
 
-@test "as root a lock directory owned by root is refused before the open helper starts" {
-  setpriv_shim
-  run run_lock '_lock_open 0 / /etc/hostname'
-  assert_status 1
-  assert_output_contains 'owned by root'
-  [[ ! -e "$SHIM_LOG" ]]
-}
-
-@test "as root an open the helper cannot make is refused at once, not after the open timeout" {
+@test "a missing lock file: the open is refused at once, not after the timeout" {
   mkdir -p -- "$FNKC_LOCK_DIR"
-  setpriv_shim
-  run timeout 10 bash -c 'source "$FNKC_LIB/lock.sh"; _lock_open 0 "$1" "$1/missing.kernel" 5' lock "$FNKC_LOCK_DIR"
+  SECONDS=0
+  run timeout 10 bash -c 'source "$FNKC_LIB/lock.sh"; _lock_open "$1/missing.kernel" 5' lock "$FNKC_LOCK_DIR"
   assert_status 1
   assert_output_contains "cannot open lock file $FNKC_LOCK_DIR/missing.kernel"
-  [[ "$output" != *within* ]]
+  [[ "$output" != *within* ]] && ((SECONDS < 4))
+}
+
+@test "the open timer keeps no held lock: killing a process stuck on a FIFO frees its locks at once" {
+  mkdir -p -- "$FNKC_LOCK_DIR"
+  mkfifo -- "$FNKC_LOCK_DIR/fifo.kernel"
+  local marker="$BATS_TEST_TMPDIR/stuck" pid i
+  bash -c 'source "$FNKC_LIB/lock.sh"; lock_acquire project-alice-p; : >"$2"; _lock_open "$1/fifo.kernel" 20' \
+    lock "$FNKC_LOCK_DIR" "$marker" >/dev/null 2>&1 3>&- &
+  pid=$!
+  for ((i = 0; i < 100; i++)); do
+    [[ -e "$marker" ]] && break
+    sleep 0.1
+  done
+  [[ -e "$marker" ]]
+  sleep 0.3
+  kill -KILL -- "$pid"
+  wait "$pid" || true
+  flock -n "$FNKC_LOCK_DIR/project-alice-p.kernel" true
 }
