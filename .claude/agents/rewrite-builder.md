@@ -36,6 +36,9 @@ ship it. The user has authorized you to commit, push, open the PR, and merge aft
   `$main/docs/queue/rewrite.md` **read-only**. Do not edit it; the coordinator records your status and follow-ups.
 - Do not run Docker integration fixtures locally (fixed container names clash between parallel runs); CI covers
   them. bats unit tests with the fake `docker` are fine.
+- Scratch files (commit and PR message files, logs) go in a task-named subdirectory of the session scratchpad,
+  `scratchpad/<task-id>/` (`mkdir -p` it), never a shared name like `msg.txt`: parallel runs share the scratchpad
+  and overwrite each other.
 
 ## Turn economy (every turn re-reads your whole context, so turns and context size are the cost)
 - Batch: independent reads, greps and edits go in **one response** as parallel tool calls, or one Bash call with
