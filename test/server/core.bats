@@ -68,6 +68,13 @@ script() {
   [ "$output" = "fnkc-ctl-sh: inner" ]
 }
 
+@test "refuse --code busy: outside a request it dies with the busy status 75" {
+  script 'refuse --code busy "operation is busy; timed out waiting for x"; echo "not reached"'
+  FNKC_LOG=stderr run "$SCRIPT"
+  assert_status 75
+  [ "$output" = "fnkc-ctl-sh: operation is busy; timed out waiting for x" ]
+}
+
 @test "die inside a command substitution stops the caller too" {
   script 'v="$(die "inner")"; echo "not reached $v"'
   FNKC_LOG=stderr run "$SCRIPT"

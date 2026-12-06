@@ -299,3 +299,53 @@ SHIM
   assert_status 1
   assert_output_contains 'owned by root'
 }
+
+@test "a FIFO swapped in for the lock file cannot block the open: refused after the open timeout" {
+  mkdir -p -- "$FNKC_LOCK_DIR"
+  mkfifo -- "$FNKC_LOCK_DIR/host.kernel"
+  # A plain open would hang here until timeout(1) kills it (status 124). The timer waits its full time.
+  SECONDS=0
+  run timeout 10 bash -c 'source "$FNKC_LIB/lock.sh"; _lock_open "$1/host.kernel" 1.5; echo "not reached"' \
+    lock "$FNKC_LOCK_DIR"
+  assert_status 1
+  assert_output_contains "cannot open lock file $FNKC_LOCK_DIR/host.kernel within 1.5 s"
+  [[ "$output" != *"not reached"* ]] && ((SECONDS >= 1))
+}
+
+@test "a timed open leaves no timer, no ALRM trap and the same inode behind" {
+  mkdir -p -- "$FNKC_LOCK_DIR"
+  : >"$FNKC_LOCK_DIR/host.kernel"
+  run run_lock '_lock_open "$1/host.kernel" 0.5
+    [[ "$(stat -L -c %d:%i -- "/dev/fd/$LOCK_OPEN_FD")" == "$(stat -c %d:%i -- "$1/host.kernel")" ]]
+    [[ -z "$(jobs -p)" && -z "$(trap -p ALRM)" ]]
+    sleep 1; echo survived' "$FNKC_LOCK_DIR"
+  assert_status 0
+  [[ "$output" == survived ]]
+}
+
+@test "a missing lock file: the open is refused at once, not after the timeout" {
+  mkdir -p -- "$FNKC_LOCK_DIR"
+  SECONDS=0
+  run timeout 10 bash -c 'source "$FNKC_LIB/lock.sh"; _lock_open "$1/missing.kernel" 5' lock "$FNKC_LOCK_DIR"
+  assert_status 1
+  assert_output_contains "cannot open lock file $FNKC_LOCK_DIR/missing.kernel"
+  [[ "$output" != *within* ]] && ((SECONDS < 4))
+}
+
+@test "the open timer keeps no held lock: killing a process stuck on a FIFO frees its locks at once" {
+  mkdir -p -- "$FNKC_LOCK_DIR"
+  mkfifo -- "$FNKC_LOCK_DIR/fifo.kernel"
+  local marker="$BATS_TEST_TMPDIR/stuck" pid i
+  bash -c 'source "$FNKC_LIB/lock.sh"; lock_acquire project-alice-p; : >"$2"; _lock_open "$1/fifo.kernel" 20' \
+    lock "$FNKC_LOCK_DIR" "$marker" >/dev/null 2>&1 3>&- &
+  pid=$!
+  for ((i = 0; i < 100; i++)); do
+    [[ -e "$marker" ]] && break
+    sleep 0.1
+  done
+  [[ -e "$marker" ]]
+  sleep 0.3
+  kill -KILL -- "$pid"
+  wait "$pid" || true
+  flock -n "$FNKC_LOCK_DIR/project-alice-p.kernel" true
+}
