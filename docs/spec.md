@@ -494,7 +494,10 @@ exclusions unchanged. Delete, admin preview and offboarding share this inspectio
 - `/etc/fnkc-ctl-sh` and `keys/` root-owned, mode 755; `agent.json` created once from `server/agent.example.json`.
   No settings migration and no re-enrolment of keys (clean start, decision 4).
 - sshd drop-in `00-fnkc-ctl-sh.conf` (`Match User fnkcsh`, no forwarding, no TTY); when `sshd -t` refuses it, the
-  previous drop-in is put back. Without systemd it asks the admin to reload sshd instead of failing. R120 removes
+  previous drop-in is put back. Changed (R163): the drop-in is written and checked before the switch, and the
+  previous one is kept until `sshd -t`, the effective policy and the reload have passed; any of them failing puts it
+  back (after a failed reload, reloads sshd with it again) and stops with `nothing switched`, the candidate removed.
+  `--rollback` leaves the drop-in alone (it names no release). Without systemd it asks the admin to reload sshd instead of failing. R120 removes
   the installer's `--account` option and refuses to replace an older drop-in for a custom gateway account.
 - An absent or older-than-0.17 restic warns on stderr without blocking install or `admin status` (R87).
 - R120 journals completed installs, rollbacks and switch recoveries through `logger -t fnkc-ctl-sh`. A logging

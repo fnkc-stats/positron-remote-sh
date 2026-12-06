@@ -433,18 +433,22 @@ missing() {
   [[ "$stderr" == *"agent.json is a symbolic link"* ]]
 }
 
-@test "sshd -t failing puts the previous drop-in back" {
+@test "sshd -t failing puts the previous drop-in back, and nothing switches" {
   mkdir -p -- "$R/etc/ssh/sshd_config.d"
   printf 'old\n' >"$R/etc/ssh/sshd_config.d/00-fnkc-ctl-sh.conf"
   fake_reply -s 255 -e 'bad config' -- sshd -t
   run --separate-stderr install_sh
   [ "$status" -eq 1 ]
-  [[ "$stderr" == *"sshd configuration validation failed"* ]]
+  [[ "$stderr" == *"sshd configuration validation failed (sshd -t); the previous sshd drop-in is back and nothing switched"* ]]
+  [[ "$stderr" != *"--rollback"* ]]
   [ "$(cat "$R/etc/ssh/sshd_config.d/00-fnkc-ctl-sh.conf")" = old ]
+  refute test -e "$P/current"
+  [ "$(find "$P/releases" -mindepth 1 -maxdepth 1 | wc -l)" -eq 0 ]
   rm -- "$R/etc/ssh/sshd_config.d/00-fnkc-ctl-sh.conf"
   run --separate-stderr install_sh
   [ "$status" -eq 1 ]
   refute test -e "$R/etc/ssh/sshd_config.d/00-fnkc-ctl-sh.conf"
+  [ -z "$(find "$R/etc/ssh/sshd_config.d" -name '*.prev.*')" ]
 }
 
 @test "an sshd policy that allows forwarding or extra environment fails the install" {
@@ -460,7 +464,24 @@ missing() {
   fake_reply -o $'disableforwarding yes\npermituserenvironment no\nacceptenv LANG PATH' -- sshd -T
   run --separate-stderr install_sh
   [ "$status" -eq 1 ]
-  [[ "$stderr" == *"AcceptEnv may only allow"* ]]
+  [[ "$stderr" == *"AcceptEnv may only allow"*"nothing switched"* ]]
+  # Each refusal removed the new drop-in (there was none before) and switched nothing
+  refute test -e "$R/etc/ssh/sshd_config.d/00-fnkc-ctl-sh.conf"
+  refute test -e "$P/current"
+}
+
+@test "an upgrade whose sshd policy is refused keeps the old release and the old drop-in" {
+  install_sh
+  first="$(link current)"
+  printf '# old\n' >"$R/etc/ssh/sshd_config.d/00-fnkc-ctl-sh.conf"
+  bump 0.2.0
+  fake_reply -o $'disableforwarding no\npermituserenvironment no' -- sshd -T
+  run --separate-stderr install_sh
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"does not disable forwarding"*"nothing switched"* ]]
+  [ "$(link current)" = "$first" ]
+  [ "$(cat "$R/etc/ssh/sshd_config.d/00-fnkc-ctl-sh.conf")" = '# old' ]
+  [ "$(find "$P/releases" -mindepth 1 -maxdepth 1 | wc -l)" -eq 1 ]
 }
 
 @test "the account failing Docker or check-config fails the install before anything switches" {
@@ -561,7 +582,10 @@ ping_active() {
   install_sh
   second="$(link current)"
   bump 0.3.0
-  fake_reply -s 255 -e 'bad config' -- sshd -t
+  # The trust root units cannot be written: a step after the switch
+  mkdir -p -- "$R/run/systemd/system" "$R/etc/systemd"
+  ln -s -- "$BATS_TEST_TMPDIR" "$R/etc/systemd/system"
+  fake_reply -- systemctl
   run --separate-stderr install_sh
   [ "$status" -eq 1 ]
   [[ "$stderr" == *"stopped after switching to fnkc-ctl 0.3.0"*"go back to fnkc-ctl 0.2.0: sudo $P/install.sh --rollback"* ]]
@@ -709,7 +733,7 @@ TRUST='{"mediaType":"application/vnd.dev.sigstore.trustedroot+json;version=0.1",
   assert_called systemctl reload sshd.service
 }
 
-@test "with systemd: failure to reload either SSH unit stops the install" {
+@test "with systemd: failure to reload either SSH unit stops the install before the switch" {
   mkdir -p -- "$R/run/systemd/system"
   fake_reply -- systemctl
   fake_reply -s 1 -- systemctl reload
@@ -717,8 +741,40 @@ TRUST='{"mediaType":"application/vnd.dev.sigstore.trustedroot+json;version=0.1",
   [ "$status" -eq 1 ]
   assert_called systemctl reload ssh.service
   assert_called systemctl reload sshd.service
-  [[ "$stderr" == *"could not reload sshd; reload it before users connect"* ]]
+  [[ "$stderr" == *"could not reload sshd; the previous sshd drop-in is back and nothing switched"* ]]
+  # The reload with the drop-in removed again failed too: the admin is told to reload by hand
+  [ "$(fake_calls systemctl | grep -c '^systemctl reload ssh.service$')" -eq 2 ]
+  [[ "$stderr" == *"could not reload sshd with the previous drop-in either"* ]]
+  refute test -e "$R/etc/ssh/sshd_config.d/00-fnkc-ctl-sh.conf"
+  refute test -e "$P/current"
   refute grep -Fxq -- 'systemctl daemon-reload' "$FAKE_DIR/calls.log"
+}
+
+@test "with systemd: an upgrade whose sshd reload fails keeps the old release and reloads the old drop-in" {
+  mkdir -p -- "$R/run/systemd/system"
+  fake_reply -- systemctl
+  install_sh
+  first="$(link current)"
+  printf '# old\n' >"$R/etc/ssh/sshd_config.d/00-fnkc-ctl-sh.conf"
+  bump 0.2.0
+  : >"$FAKE_DIR/calls.log"
+  # Both units refuse the new drop-in; the reload with the old one back succeeds
+  fake_reply -s 1 -- systemctl reload ssh.service
+  fake_reply -s 0 -n 2 -- systemctl reload ssh.service
+  fake_reply -s 1 -- systemctl reload sshd.service
+  run --separate-stderr install_sh
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"could not reload sshd; the previous sshd drop-in is back and nothing switched"* ]]
+  [[ "$stderr" != *"either"* ]]
+  [[ "$stderr" != *"--rollback"* ]]
+  [ "$(fake_calls systemctl | grep -c '^systemctl reload ssh.service$')" -eq 2 ]
+  [ "$(link current)" = "$first" ]
+  refute test -e "$P/previous-release"
+  [ "$(cat "$R/etc/ssh/sshd_config.d/00-fnkc-ctl-sh.conf")" = '# old' ]
+  [ -z "$(find "$R/etc/ssh/sshd_config.d" -name '*.prev.*')" ]
+  [[ "$stderr" == *"removed the release 0.2.0-"* ]]
+  [ "$(find "$P/releases" -mindepth 1 -maxdepth 1 | wc -l)" -eq 1 ]
+  [ "$(ping_active)" = 0.1.0-dev ]
 }
 
 @test "with systemd: a timer that cannot be enabled is a warning, not a failed install" {
