@@ -349,3 +349,19 @@ SHIM
   wait "$pid" || true
   flock -n "$FNKC_LOCK_DIR/project-alice-p.kernel" true
 }
+
+# R152 (accepted risk, see lock.sh «Root»): bash has no O_NOFOLLOW, so a device swapped in through a symlink after the
+# checks is opened for a moment; the check after the open must still refuse it before any flock. The swap happens in a
+# wrapper around _lock_open, after lock_acquire's symlink and regular-file checks passed.
+@test "a device swapped in after the checks is refused after the open, before any flock" {
+  mkdir -p -- "$FNKC_LOCK_DIR"
+  : >"$FNKC_LOCK_DIR/host.kernel"
+  run run_lock 'source <(declare -f _lock_open | sed "1s/^_lock_open/_real_lock_open/")
+    _lock_open() { ln -sfn -- /dev/null "$1"; _real_lock_open "$@"; }
+    flock() { echo "flock reached"; }
+    lock_acquire host; echo "not reached"'
+  assert_status 1
+  assert_output_contains "refusing lock file that changed while it was opened: $FNKC_LOCK_DIR/host.kernel"
+  [[ "$output" != *reached* ]]
+  [[ "$(readlink -- "$FNKC_LOCK_DIR/host.kernel")" == /dev/null ]]
+}
