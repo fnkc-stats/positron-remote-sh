@@ -1,15 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { Docker } from '../src/docker.ts';
 import { clientConfig, hostByName, NO_HOSTS } from '../src/client/config.ts';
 import { listProjects, openProject, pickHost, stopProject } from '../src/client/open.ts';
 import { checkRemoval } from '../src/client/remove.ts';
-import { COLIMA_PROFILE, colimaResources, Engine } from '../src/client/engine.ts';
-import colimaIdle from '../src/client/colima-idle.sh';
 import { imageRepository, latestEnvironments, releaseVersions } from '../src/client/build.ts';
 import { positronTag } from '../src/client/variant.ts';
 import { newer } from '../src/client/update.ts';
@@ -19,7 +16,6 @@ import { fetchFailure, imageFromFile, projectSource } from '../src/client/projec
 import { parseSshTarget, sshConfigEntry, writeSshConfig } from '../src/client/ssh.ts';
 import { LocalDockerUnsupported, NoAnswer, SshTransport, transportFor } from '../src/client/transport.ts';
 import { CAPABILITIES, CTL_VERSION, PROTOCOL_VERSION } from '../src/protocol.ts';
-import { tarOf } from '../src/tar.ts';
 import { checkImage, checkSshKey } from '../src/validate.ts';
 
 const quiet = { info() {}, warn() {} };
@@ -128,7 +124,9 @@ test('without a configured host every command that needs one says so, and nothin
   // Listing is quietly empty (the panels show their welcome instead)
   assert.deepEqual(await listProjects(cfg, quiet), []);
   assert.match(NO_HOSTS, /~\/\.config\/fnkc-ctl-sh\/config\.json/);
-  assert.match(NO_HOSTS, /"hosts": \[\{ "name": "local" \}\]/);
+  // First run points to the team's servers and Import Configuration, never to Docker on this computer
+  assert.match(NO_HOSTS, /team's servers.*Import Configuration/);
+  assert.doesNotMatch(NO_HOSTS, /"name": "local"|this computer/);
 });
 
 test('automatic host selection reports only no-answer failures as unreachable', async (t) => {
@@ -200,60 +198,9 @@ esac
   rmSync(dir, { recursive: true, force: true });
 });
 
-test('tar archives unpack with system tar, modes kept', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'pctl-tar-'));
-  const big = 'x'.repeat(1000);
-  writeFileSync(join(dir, 'a.tar'), tarOf([
-    { name: 'usr/bin/run', mode: 0o755, data: '#!/bin/sh\necho hi\n' },
-    { name: 'data.txt', mode: 0o644, data: big },
-  ]));
-  execFileSync('tar', ['-xf', 'a.tar'], { cwd: dir });
-  assert.equal(readFileSync(join(dir, 'usr/bin/run'), 'utf8'), '#!/bin/sh\necho hi\n');
-  if (process.platform !== 'win32') assert.equal(statSync(join(dir, 'usr/bin/run')).mode & 0o777, 0o755);
-  assert.equal(readFileSync(join(dir, 'data.txt'), 'utf8'), big);
-});
-
-test('local engine setting', () => {
-  assert.deepEqual(clientConfig({ localEngine: 'wsl', wslDistro: 'pos2' }).engine, { engine: 'wsl', wslDistro: 'pos2' });
-  assert.equal(clientConfig().engine.engine, 'auto');
-  assert.throws(() => clientConfig({ localEngine: 'podman' }), /localEngine/);
-});
-
-test('Colima runs its own profile, sized to half of this computer', () => {
-  assert.deepEqual(new Engine('colima', {}, '/tmp/c').docker.command, ['docker', '--context', `colima-${COLIMA_PROFILE}`]);
-  assert.notEqual(COLIMA_PROFILE, 'colima');
-  assert.deepEqual(colimaResources(10, 32 * 2 ** 30), { cpu: 5, memory: 16 });
-  assert.deepEqual(colimaResources(2, 4 * 2 ** 30), { cpu: 2, memory: 2 });
-});
-
-/** Runs colima-idle.sh against fake colima and docker commands; returns what colima was asked to do. */
-function colimaIdleRun(o: { containers?: string; lease?: boolean; stopped?: boolean }) {
-  const dir = mkdtempSync(join(tmpdir(), 'fnkc-colima-idle-'));
-  writeFileSync(join(dir, 'colima'), `#!/bin/sh\necho "$@" >> "${dir}/calls"\ncase "$1" in status) [ ! -e "${dir}/down" ];; stop) touch "${dir}/down";; esac\n`, { mode: 0o755 });
-  writeFileSync(join(dir, 'docker'), `#!/bin/sh\nprintf '%s' '${o.containers ?? ''}'\n`, { mode: 0o755 });
-  writeFileSync(join(dir, 'idle.sh'), colimaIdle);
-  if (o.lease) writeFileSync(join(dir, 'lease'), '');
-  if (o.stopped) writeFileSync(join(dir, 'down'), '');
-  const r = spawnSync('/bin/sh', [join(dir, 'idle.sh'), 'fnkc', 'colima-fnkc', join(dir, 'lease'), join(dir, 'pid'), '3'], {
-    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, FNKC_COLIMA_IDLE_INTERVAL: '0.05' }, timeout: 3000,
-  });
-  const calls = existsSync(join(dir, 'calls')) ? readFileSync(join(dir, 'calls'), 'utf8').trim().split('\n') : [];
-  const pidLeft = existsSync(join(dir, 'pid'));
-  rmSync(dir, { recursive: true, force: true });
-  return { calls, timedOut: r.error !== undefined || r.signal !== null, pidLeft };
-}
-
-test('the Colima profile stops only when quiet', { skip: process.platform === 'win32' && 'Colima runs on Unix' }, () => {
-  const quiet = colimaIdleRun({});
-  assert.equal(quiet.calls.filter((c) => c === 'status -p fnkc').length, 3);
-  assert.equal(quiet.calls.at(-1), 'stop -p fnkc');
-  assert.equal(quiet.pidLeft, false);
-  const running = colimaIdleRun({ containers: 'abc123' });
-  assert.ok(running.timedOut && !running.calls.includes('stop -p fnkc'), 'a running container keeps the profile up');
-  const pulling = colimaIdleRun({ lease: true });
-  assert.ok(pulling.timedOut && !pulling.calls.includes('stop -p fnkc'), 'a fresh lease keeps the profile up');
-  const stopped = colimaIdleRun({ stopped: true });
-  assert.deepEqual(stopped.calls, ['status -p fnkc'], 'a profile stopped by someone else ends the watch');
+test('local Docker mode settings are gone: the config ignores them and has no engine or local agent part', () => {
+  const cfg = clientConfig({ localEngine: 'podman', wslDistro: 'x', local: { idleMinutes: 5 } }) as unknown as Record<string, unknown>;
+  for (const k of ['engine', 'local']) assert.equal(cfg[k], undefined, k);
 });
 
 test('Gitea ssh target from gitRemotes', async () => {
@@ -298,7 +245,8 @@ test('the user\'s GPG key finds its copy of the project key', () => {
   assert.equal(keyFileFor([`${P}.gpg`, `${B.toUpperCase()}.gpg`], secretFingerprints(colons)), `${B.toUpperCase()}.gpg`);
   assert.equal(keyFileFor([`${P}.gpg`, 'README', ''], [A]), undefined);
   const cfg = clientConfig({ hosts: [{ name: 'local' }, { name: 'server', ssh: 'fnkc@server' }] });
-  assert.equal(decryptionApproved(cfg, cfg.hosts[0]), true);
+  // No Docker on this computer in v1: a host without ssh is not approved by default either
+  assert.equal(decryptionApproved(cfg, cfg.hosts[0]), false);
   assert.equal(decryptionApproved(cfg, cfg.hosts[1]), false);
   const approved = clientConfig({ hosts: cfg.hosts, decryptionHosts: ['server'] });
   assert.equal(decryptionApproved(approved, approved.hosts[1]), true);
@@ -387,30 +335,4 @@ test('the same repository written in different forms is recognized; another owne
     assert.ok(!sameRepository(a, other), other);
   }
   assert.ok(sameRepository('git@gitea.test:2024/study.git', 'ssh://git@gitea.test:2221/2024/study'), 'a numeric owner is not a port');
-});
-
-test('container events from Docker reach the Projects panel, with the label filters, until disposed', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'fnkc-events-'));
-  const fake = join(dir, 'docker.cjs');
-  // Writes its arguments, reports one stopped container and keeps the stream open like docker events
-  writeFileSync(fake, `require('fs').writeFileSync(${JSON.stringify(join(dir, 'args'))}, process.argv.slice(2).join(' '));
-    process.stdout.write('die\\n'); setInterval(() => {}, 1000);`);
-  try {
-    let events = 0;
-    const seen = new Promise<void>((resolve) => {
-      const w = new Docker([process.execPath, fake]).watchContainers(['fnkc.managed=1', 'fnkc.user=alice'], () => {
-        events++;
-        w.dispose();
-        resolve();
-      });
-    });
-    await seen;
-    assert.equal(events, 1);
-    const args = readFileSync(join(dir, 'args'), 'utf8');
-    assert.match(args, /^events /);
-    assert.match(args, /--filter event=die/);
-    assert.match(args, /--filter label=fnkc.managed=1 --filter label=fnkc.user=alice/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
 });

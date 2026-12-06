@@ -129,7 +129,7 @@ const log: Logger = {
 const host: HostConfig = { name: 'parity', ssh: env('PARITY_SSH') };
 const cfg = {
   hosts: [host], gitRemotes: [], sshKey: env('PARITY_SSH_KEY'), decryptionHosts: [], envRepository: '',
-  templateRepository: '', local: {}, engine: { localEngine: 'auto', wslDistro: 'fnkc' },
+  templateRepository: '',
   cacheDir: '/tmp/parity-cache', sshDir: '/tmp/parity-ssh', imageCacheLimit: 0,
 } as unknown as ClientConfig;
 const t = new SshTransport(host, cfg, log);

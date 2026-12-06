@@ -11,7 +11,8 @@ setup() {
   export FNKC_IDLE_STAT="$T/cpu.stat" FNKC_IDLE_STATE="$T/idle" FNKC_IDLE_KEEP="$T/keep" FNKC_IDLE_JOBS="$T/jobs"
   echo 'usage_usec 1000' >"$FNKC_IDLE_STAT"
   fake_reply -- sleep
-  fake_reply -- ps
+  # No window: only root processes (ps lists itself, so its output is never empty)
+  fake_reply -o $'root ps\nroot sshd' -- ps
   # The process the watch stops (PID 1 in a container)
   "$REAL_SLEEP" 300 &
   TARGET=$!
@@ -65,7 +66,7 @@ target_stopped() {
 }
 
 @test "idle-watch never stops while a window is open" {
-  fake_reply -o $'bash\nsshd-session' -- ps
+  fake_reply -o $'analyst bash\nanalyst sshd-session\nroot sshd-session\nroot ps' -- ps
   fake_reply -n 5 -s 1 -- sleep
   FNKC_IDLE_MINUTES=2 run "$W"
   assert_status 0
@@ -81,6 +82,24 @@ target_stopped() {
   assert_status 0
   assert_output_contains "cannot count SSH sessions"
   kill -0 "$TARGET"
+}
+
+@test "idle-watch counts empty ps output as a failure, never as idle" {
+  fake_reply -o '' -- ps
+  fake_reply -n 4 -s 1 -- sleep
+  FNKC_IDLE_MINUTES=1 run "$W"
+  assert_status 0
+  assert_output_contains "cannot count SSH sessions"
+  kill -0 "$TARGET"
+}
+
+@test "idle-watch counts only the analyst's sshd processes, listing all processes" {
+  fake_reply -o $'root sshd-session\nanalyst sshd-session\nanalyst sshd\nanalyst bash\nroot ps' -- ps
+  fake_reply -n 2 -s 1 -- sleep
+  FNKC_IDLE_MINUTES=5 run "$W"
+  assert_status 0
+  grep -qx 'sessions=2' "$FNKC_IDLE_STATE"
+  assert_called ps -e -o user=,comm=
 }
 
 @test "idle-watch stops a busy container the limit after the last window, with a notice before" {

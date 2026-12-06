@@ -125,7 +125,7 @@ release_holder() {
   hold project-alice-p
   run run_lock 'lock_acquire "$(project_lock alice p)" 0.3; echo SHOULD-NOT-RUN'
   assert_status 75
-  assert_output_contains "fnkc-ctl: operation is busy; timed out waiting for $FNKC_LOCK_DIR/project-alice-p.kernel"
+  assert_output_contains "fnkc-ctl-sh: operation is busy; timed out waiting for $FNKC_LOCK_DIR/project-alice-p.kernel"
   [[ "$output" != *SHOULD-NOT-RUN* ]]
   # Other locks stay free
   run run_lock 'lock_acquire project-alice-q 0.3; lock_acquire host 0.3; echo ok'
@@ -147,7 +147,7 @@ release_holder() {
   wait "$HOLDER"
   HOLDER=""
   assert_status 0
-  assert_output_contains 'fnkc-ctl: Waiting for another image upload to this host to finish'
+  assert_output_contains 'fnkc-ctl-sh: Waiting for another image upload to this host to finish'
   assert_output_contains got
   [[ "$(grep -c Waiting <<<"$output")" == 1 ]]
 }

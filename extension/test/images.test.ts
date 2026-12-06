@@ -357,7 +357,8 @@ test('the panel: words, icons and the buttons on each line', async () => {
   assert.deepEqual(menuOf(serverUnused.contextValue, true), ['copyPin', 'copyRemoval'], 'a server image is removed by its administrator');
   assert.ok(menuOf(serverUsed.contextValue, true).includes('copyPin'));
   assert.equal(serverUsed.label, '2026-11-18 · Positron 2026.11.1-4 server');
-  assert.ok(menuOf(shown[2].children[0].contextValue, true).includes('remove'), 'an image on this computer can be removed here');
+  // No Remove from This Computer (local Docker mode is gone): an unused image anywhere offers its removal command
+  assert.deepEqual(menuOf(shown[2].children[0].contextValue, true), ['copyPin', 'copyRemoval']);
   assert.match(shown[2].children[0].description!, /R 4\.6\.2 · Positron 2026\.11\.1-4 · 1\.6 GB · template · unused/);
 
   // A failed load is one line that says so, never an exception
@@ -387,7 +388,7 @@ test('a server with the fnkc-ctl from before images is shown as such, not as an 
   assert.equal((tree.getTreeItem(host) as unknown as { description: string }).description, 'update fnkc-ctl on the server to list its images');
 });
 
-test("a local host's listing error says what is wrong, not always that Docker is not running", async () => {
+test("a host's listing error: unreachable, an error, or not supported without an ssh address", async () => {
   const row = async (error: string, ssh?: string, unreachable?: boolean) => {
     const tree = new ImagesTree(async () => overview({ repository: REPO, images: [], problems: [] }, [], [{ host: 'local', ssh, images: [], error, unreachable }], []),
       () => ({ envRepository: 'x/y' }));
@@ -395,15 +396,9 @@ test("a local host's listing error says what is wrong, not always that Docker is
     const t = tree.getTreeItem(host) as unknown as { description?: string; tooltip?: string };
     return { description: t.description, tooltip: String(t.tooltip) };
   };
-  const denied = await row('connect EACCES /var/run/docker.sock');
-  assert.equal(denied.description, 'no access to Docker');
-  assert.match(denied.tooltip, /^connect EACCES/);
-  assert.match(denied.tooltip, /docker group/);
-  assert.doesNotMatch(denied.tooltip, /starts by itself/);
-  const offline = await row('docker image ls: Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?');
-  assert.equal(offline.description, 'Docker is not running');
-  assert.equal((await row('spawn docker ENOENT')).description, 'Docker is not set up');
-  assert.equal((await row('something odd')).description, 'cannot list images');
+  const local = await row("'local' is Docker on this computer, which this version does not support");
+  assert.equal(local.description, 'not supported');
+  assert.doesNotMatch(local.tooltip, /docker group|starts by itself/);
   const server = await row('Connection refused', 'fnkc@stats.lan', true);
   assert.equal(server.description, 'unreachable');
   assert.equal(server.tooltip, 'Connection refused');

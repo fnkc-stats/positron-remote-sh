@@ -96,7 +96,8 @@ test('without the server for this Positron, Open says how to add it', async () =
     assert.ok(e instanceof NoPositronImage);
     assert.equal(e.environment, pin);
     assert.equal(e.positron, MINE.version);
-    assert.match(e.message, /R 4\.2.*fnkc-ctl build .* --positron 2026\.07\.1-5/);
+    assert.match(e.message, /R 4\.2.*Build Environment \(.*, Positron 2026\.07\.1-5\)/);
+    assert.doesNotMatch(e.message, /fnkc-ctl/);
     return true;
   });
 });
