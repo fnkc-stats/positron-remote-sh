@@ -226,7 +226,7 @@ EOF
   FNKC_CTL="$FAKE_BIN/fnkc-ctl" run rr resolve "$IMAGE"
   [[ "$output" == 'REFUSED approved image cannot be used: the tag now names another image; refusing it' ]]
   rm -r -- "$(fake_dir fnkc-ctl admin resolve-image)"
-  fake_reply -o "${IMAGE%@*}:sha256-$(printf 'a%.0s' {1..64})" -- fnkc-ctl admin resolve-image
+  fake_reply -o "fnkcsh.local/${IMAGE%@*}:sha256-$(printf 'a%.0s' {1..64})" -- fnkc-ctl admin resolve-image
   FNKC_CTL="$FAKE_BIN/fnkc-ctl" run rr resolve "$IMAGE"
   [[ "$output" == 'REFUSED unexpected image ID for '* ]]
   refute_called docker

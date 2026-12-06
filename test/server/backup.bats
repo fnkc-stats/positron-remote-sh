@@ -130,7 +130,7 @@ x" fnkcsh-anna-..-project ''; do
   assert_status 1
   [[ "$stderr" == *'the tag now names another image'* && "$stderr" == *"cannot be used for the helper"* ]]
   rm -r -- "$(fake_dir fnkc-ctl admin resolve-image)"
-  fake_reply -o "ghcr.io/fnkc-stats/r-env:sha256-$(printf 'a%.0s' {1..64})" -- fnkc-ctl admin resolve-image
+  fake_reply -o "fnkcsh.local/ghcr.io/fnkc-stats/r-env:sha256-$(printf 'a%.0s' {1..64})" -- fnkc-ctl admin resolve-image
   run --separate-stderr vb backup "$VOL" "$IMAGE"
   assert_status 1
   [[ "$stderr" == *'unexpected image ID'* ]]

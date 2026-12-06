@@ -100,7 +100,8 @@ sshd контейнера через `docker exec`). Сервер Positron в к
 3. Хост в `imageStagingDir` сверяет манифест с закреплённым дайджестом, каждый слой — с манифестом, архитектуру — с
    архитектурой хоста, проверяет границы (`maxUnpackedImage`, `maxImageStorage`, `imageReserve`; не больше одной
    загрузки за раз, блокировка `image-upload`) и только потом выполняет `docker load` под тегом
-   `<repository>:sha256-<digest>`. Несовпадение — код `image-rejected`. ID загруженного образа записывается в
+   `fnkcsh.local/<registry>/<path>:sha256-<digest>` (свой тег: образ positron-remote под общим тегом
+   `<repository>:sha256-<digest>` не трогается). Несовпадение — код `image-rejected`. ID загруженного образа записывается в
    `imageStagingDir/loaded/<digest>`; по этой записи fnkc-ctl, `volume-backup.sh` и `render-reviewed.py` (через
    `fnkc-ctl admin resolve-image`) проверяют, что тег не перенесён на другой образ, и запускают только этот ID.
    Загруженный образ без записи или с тегом, указывающим на другой образ, не используется: хост отвечает, что образа
@@ -323,6 +324,7 @@ verification failed.`; **Check Setup** пишет, что ключ хоста с
    sudo sshd -t && (sudo systemctl reload ssh.service || sudo systemctl reload sshd.service)
    sudo rm -rf /opt/fnkc-ctl-sh /etc/fnkc-ctl-sh /var/lib/fnkc-ctl-sh
    sudo docker image ls ghcr.io/fnkc-stats/r-env   # образы окружений: удалите docker image rm, если их не использует positron-remote
+   sudo docker image ls | grep '^fnkcsh\.local/'   # загруженные нами (свой тег): docker image rm <тег> снимает только его
    ```
 
    Если в `agent.json` заданы свои `lockDir`, `imageStagingDir` или `verifiedDir` вне домашнего каталога учётной
