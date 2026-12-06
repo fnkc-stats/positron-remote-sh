@@ -88,6 +88,23 @@ _docker_why() {
   printf '%s' "${why:-exit code $DOCKER_STATUS}"
 }
 
+# docker_exec_why <status> <stderr>: why a `docker exec` in the user's own, ownership-checked container failed, for
+# a reply (R99). The command's own stderr is the user's own text and stays visible, as positron-remote shows it.
+# Docker's errors go through _docker_why (in a gateway request: to the journal only): the CLI's exit statuses
+# 125-127 (exec could not run the command) and any stderr line in the form of a Docker CLI or daemon error. A
+# timeout is "operation timed out". Empty when the command failed without a message.
+docker_exec_why() {
+  local DOCKER_STATUS="$1" DOCKER_ERR="$2"
+  local docker_line=$'\n''(Error( response from daemon)?:|OCI runtime |Cannot connect to the Docker daemon|error during connect|permission denied while trying to connect to the Docker daemon)'
+  if ((DOCKER_STATUS >= 124 && DOCKER_STATUS <= 127)) || [[ $'\n'"$DOCKER_ERR" =~ $docker_line ]]; then
+    _docker_why
+    return
+  fi
+  local why="$DOCKER_ERR"
+  why="${why#"${why%%[![:space:]]*}"}"
+  printf '%s' "${why%"${why##*[![:space:]]}"}"
+}
+
 docker_ok() {
   docker_capture "$@"
   if ((DOCKER_STATUS != 0)); then

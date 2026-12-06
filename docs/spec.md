@@ -139,6 +139,14 @@ in the server journal)` in the reply, in `die` text on stderr and in warnings; a
 out`. Docker's stderr goes to the request's journal line, as a `docker: …` entry of `warnings`. Admin commands
 (trusted operators) keep docker's text (`_docker_why` in `server/lib/docker.sh`).
 
+A `docker exec` in the user's own, ownership-checked container (`busy`, the readiness checks of `start`) splits its
+stderr (R99, `docker_exec_why`): the command's own message is the user's own text and stays in the reply (the last
+line for `busy`, the readiness log for `start`), as in positron-remote; Docker's is handled as above. Docker's is
+exit status 124-127 (timeout; exec could not run the command) or any stderr line that starts like a Docker CLI or
+daemon error (`Error:`, `Error response from daemon:`, `OCI runtime `, `Cannot connect to the Docker daemon`,
+`error during connect`, `permission denied while trying to connect to the Docker daemon`); a command message that
+looks like one is hidden too. Readiness journals Docker's text once, for the last check.
+
 Refusals carry their message (changed, R105): what the libraries refuse for the user (an object under the project's
 name that is not the user's, a restored-archive volume, an image the host does not allow or whose digest Docker's
 image does not carry, a failed docker call such as `docker create: docker failed with exit code 1 (details in the
