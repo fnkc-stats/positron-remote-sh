@@ -298,7 +298,9 @@ fake_run() {
   local script="$1" d
   shift 2
   d="$(fake_dir "$@")"
-  printf '#!/usr/bin/env bash\nset -euo pipefail\n%s\n' "$script" >"$d/run"
+  # set_clock <seconds>: replaces the clock file in one step, so a concurrent date never reads it half written.
+  printf '#!/usr/bin/env bash\nset -euo pipefail\n%s\n%s\n' \
+    'set_clock() { echo "$1" >"$FAKE_DIR/clock.$$"; mv -f -- "$FAKE_DIR/clock.$$" "$FAKE_DIR/clock"; }' "$script" >"$d/run"
   chmod +x -- "$d/run"
 }
 
@@ -307,7 +309,7 @@ fake_run() {
   containers "$(ctr "$NAME" alice proj true)" "$(ctr fnkcsh-alice-other alice other true)" \
     "$(ctr fnkcsh-alice-old alice old false)"
   fake_clock 1000
-  fake_run 'echo 1015 >"$FAKE_DIR/clock"; exit 124' -- docker stats
+  fake_run 'set_clock 1015; exit 124' -- docker stats
   run --separate-stderr gateway 'agent list'
   assert_status 0
   local want
@@ -323,7 +325,7 @@ fake_run() {
   set_config '.idleMinutes = 120'
   containers "$(ctr "$NAME" alice proj true)" "$(ctr fnkcsh-alice-other alice other true)"
   fake_clock 1000
-  fake_run 'echo 1012 >"$FAKE_DIR/clock"; printf "%s\t1GiB / 8GiB\nfnkcsh-alice-other\t2GiB / 8GiB\n" "$6"' -- docker stats
+  fake_run 'set_clock 1012; printf "%s\t1GiB / 8GiB\nfnkcsh-alice-other\t2GiB / 8GiB\n" "$6"' -- docker stats
   idle_file "$NAME" $'no_window=0\nbusy=1'
   fake_reply -s 124 -- docker exec -- fnkcsh-alice-other
   run --separate-stderr gateway 'agent list'
@@ -348,7 +350,7 @@ for ((n = 0; n < 200; n++)); do
   ((${#started[@]} < 8)) || break
   sleep 0.05
 done
-echo 1015 >"$FAKE_DIR/clock"
+set_clock 1015
 printf "no_window=0\nbusy=0\n"' -- docker exec
   run --separate-stderr gateway 'agent list'
   assert_status 0
