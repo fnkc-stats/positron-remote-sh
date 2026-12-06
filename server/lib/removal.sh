@@ -50,7 +50,9 @@ source "$FNKC_LIB/images.sh"
 
 # The project folder in the container (layout.ts CONTAINER_HOME).
 readonly REMOVAL_HOME=/home/analyst
-# The helper's read of all volumes (REMOVAL_READ_MS) and each leaf of the writable layer (writableContent).
+# The helper's read of all volumes (REMOVAL_READ_MS), and the copy of all leaves of the writable layer together
+# (writableContent; R156: one budget, not one per leaf, so a hostile container with many slow leaves cannot keep an
+# inspection, and the project lock `remove` holds, for leaves x 600 s).
 readonly REMOVAL_READ_SECONDS=600
 # The most `docker diff` output read (R148): it lists every changed path of the writable layer, which a hostile
 # container can grow without bound. More refuses the inspection; a partial list is never fingerprinted.
@@ -221,9 +223,12 @@ removal_outside() {
 
 # _removal_writable <container id> <dir>: writableContent. Prints the root hash; leaves docker diff in <dir>/diff.
 # The leaves are the changed paths with no changed path below them (docker diff lists changed ancestors too), so a
-# changed /usr does not copy every installed R package; each is copied out as a tar stream and hashed.
+# changed /usr does not copy every installed R package; each is copied out as a tar stream and hashed. All copies
+# share REMOVAL_READ_SECONDS: past it the inspection is refused, never fingerprinted from part of the leaves.
 _removal_writable() {
-  local id="$1" dir="$2" path digest rc=0 sum size
+  local id="$1" dir="$2" path digest rc=0 sum size deadline left
+  local budget="cannot read the container's changes: copying its changed files took longer than"
+  budget+=" $REMOVAL_READ_SECONDS s; deletion is unavailable"
   local -a leaves=()
   _docker_secs "$FNKC_DOCKER_TIMEOUT"
   # Written straight to a file under a file-size limit (as run_helper), never into a shell variable; one extra
@@ -250,15 +255,18 @@ _removal_writable() {
     | $a[$i].p' <"$dir/diff" >"$dir/leaf-paths"
   mapfile -t leaves <"$dir/leaf-paths"
   : >"$dir/leaves"
+  deadline=$((SECONDS + REMOVAL_READ_SECONDS))
   for path in "${leaves[@]}"; do
     [[ "$path" == /* ]] && ((${#path} <= 4096)) || refuse "unexpected path in docker diff"
+    left=$((deadline - SECONDS))
+    ((left > 0)) || refuse "$budget"
     printf '0' >"$dir/cp.status"
     # The tar stream goes straight into sha256sum (binary, possibly large); docker's status is kept in a file.
-    digest="$({ timeout -k 5 -- "$REMOVAL_READ_SECONDS" docker cp -- "$id:$path" - 2>"$dir/cp.err" ||
+    digest="$({ timeout -k 5 -- "$left" docker cp -- "$id:$path" - 2>"$dir/cp.err" ||
       printf '%s' "$?" >"$dir/cp.status"; } | sha256sum)"
     rc="$(<"$dir/cp.status")"
     if [[ "$rc" != 0 ]]; then
-      [[ "$rc" != 137 ]] || rc=124
+      [[ "$rc" != 124 && "$rc" != 137 ]] || refuse "$budget"
       DOCKER_STATUS="$rc" DOCKER_ERR="$(tail -n 1 -- "$dir/cp.err")"
       refuse "cannot read the container's changes: $(_docker_why)"
     fi

@@ -441,7 +441,11 @@ writes to private, size-limited files. Excess output is refused before parsing a
 `docker diff` of the project container is bounded the same way at 8 MiB (R148, `_removal_writable` in
 `server/lib/removal.sh`): it goes straight to a size-limited file, and more output refuses `remove-check` and
 `remove` with "docker diff output exceeded 8388608 bytes; deletion is unavailable" before any path is parsed or
-copied, so a partial change list is never fingerprinted.
+copied, so a partial change list is never fingerprinted. The leaves of that list are copied out one `docker cp`
+each, all within one 600 s budget rather than 600 s per leaf (R156), so a container with very many or slow changed
+files cannot keep an inspection, or the project lock `remove` holds, for hours: past the budget `remove-check` and
+`remove` refuse with "copying its changed files took longer than 600 s; deletion is unavailable" and nothing is
+fingerprinted or removed.
 
 | Behaviour | Status | Source | Task | Done |
 | --- | --- | --- | --- | --- |
