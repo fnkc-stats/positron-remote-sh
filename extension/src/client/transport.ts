@@ -112,7 +112,12 @@ export class SshTransport implements Transport {
     if (!this.capabilities?.includes(QUALIFIED_STOP)) throw new QualifiedStopUnsupported(this.host.name);
     return this.call<StopResult>(['stop', project, repository], undefined, 10, true);
   }
-  list() { return this.call<ContainerInfo[]>(['list']); }
+  async list() {
+    const r = await this.call<ContainerInfo[]>(['list']);
+    // A reply without the list is the host's error, not an empty host or a crash later in the caller
+    if (!Array.isArray(r)) throw new Error(`host '${this.host.name}': its list reply has no containers`);
+    return r;
+  }
   busy(project: string) { return this.call<BusyProcess[]>(['busy', project], undefined, 10); }
   checkout(project: string) { return this.call<CheckoutState>(['checkout', project], undefined, 10); }
   keep(project: string) { return this.call<{ until: string }>(['keep', project]); }
