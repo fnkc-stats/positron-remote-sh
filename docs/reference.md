@@ -140,7 +140,7 @@ positron-remote, которых здесь нет).
 | sshd | `/etc/ssh/sshd_config.d/00-fnkc-ctl-sh.conf` |
 | Учётная запись | `fnkcsh` (группа `docker`), `~fnkcsh/.ssh/authorized_keys`: строки `command="/opt/fnkc-ctl-sh/fnkc-ctl serve --user <user>",restrict <ключ> fnkc-ctl-sh:<user>` |
 | Контейнер, тома, сеть проекта | `fnkcsh-<user>-<project>`; `fnkcsh-<user>-<project>-project`, `-data`, `-library`; `fnkcsh-ext-<user>-<project>-<arch>-<12 hex>`; `fnkcsh-<user>-<project>-net` |
-| Контейнер восстановления, вспомогательные | `fnkcsh.recovery.<user>.<project>`; `fnkcsh.read.<user>.<project>.<12 hex>` (чтение томов; имена `fnkcsh.ext.…` того же вида тоже считаются вспомогательными) |
+| Контейнер восстановления, вспомогательные | `fnkcsh.recovery.<user>.<project>`; `fnkcsh.stale.<user>.<project>` (заменённый контейнер, который не удалось удалить; его удаляет следующее открытие); `fnkcsh.read.<user>.<project>.<12 hex>` (чтение томов; имена `fnkcsh.ext.…` того же вида тоже считаются вспомогательными) |
 | Метки | `fnkcsh.managed=1`, `fnkcsh.user`, `fnkcsh.project`, …; тома восстановления — `fnkcsh.restore`; вспомогательные — `fnkcsh.helper*` |
 | Тома восстановления | `fnkcsh.restore.<имя>` |
 | Блокировки | `<lockDir>/{host,project-<user>-<project>,image-upload,image-store,restore-<имя>}.kernel` |

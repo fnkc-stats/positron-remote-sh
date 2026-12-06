@@ -294,7 +294,7 @@ verification failed.`; **Check Setup** пишет, что ключ хоста с
    ```bash
    sudo /opt/fnkc-ctl-sh/fnkc-ctl admin list-users
    sudo /opt/fnkc-ctl-sh/fnkc-ctl admin status --sizes        # проекты всех пользователей, и удалённых тоже; тома восстановления
-   sudo docker ps -a --filter name=fnkcsh    # в том числе fnkcsh.read.*, fnkcsh.recovery.*
+   sudo docker ps -a --filter name=fnkcsh    # в том числе fnkcsh.read.*, fnkcsh.recovery.*, fnkcsh.stale.*
    sudo docker volume ls --filter name=fnkcsh
    sudo docker volume ls --filter label=fnkcsh.restore
    ```
@@ -410,6 +410,12 @@ sudo /opt/fnkc-ctl-sh/fnkc-ctl admin support-export --since "2026-11-22 10:00" -
   отвечает `replacement-not-ready`, и аналитик может нажать **Discard and Retry**: неготовый контейнер удаляется и
   создаётся заново, а `fnkcsh.recovery.<user>.<project>` остаётся для разбора (`docker inspect`, `docker logs`) до
   следующего успешного запуска. Вторая неудача приходит к вам: новое окружение не запускается на этом сервере.
+- Старый контейнер, который не удалось удалить после успешной замены: открытие предупреждает и переименовывает его в
+  `fnkcsh.stale.<user>.<project>`. Он больше не запускается; следующее открытие проекта удаляет его (при неудаче снова
+  только предупреждение), удаление проекта удаляет его вместе с проектом. Если не удалось и переименование, старый
+  контейнер остаётся как `fnkcsh.recovery.<user>.<project>`, и предупреждение просит вас удалить его
+  (`sudo docker rm fnkcsh.recovery.<user>.<project>`, тома не трогаются), пока проект не остановлен: иначе следующее
+  открытие вернёт старый контейнер вместо нового.
 - Вспомогательные контейнеры: рабочую копию (при открытии и `agent checkout`) и тома перед удалением проекта шлюз
   читает в контейнерах `fnkcsh.read.<user>.<project>.<12 hex>` без сети и привилегий, с меткой `fnkcsh.helper=read`;
   объём вывода ограничен 8 МиБ для каждого потока. При превышении лимита или времени шлюз удаляет контейнер и

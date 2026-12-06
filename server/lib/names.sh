@@ -12,6 +12,7 @@
 #   project_network <user> <project>                fnkcsh-<user>-<project>-net
 #   extensions_volume <user> <project> <x64|arm64> <commit>
 #   recovery_container <user> <project>             fnkcsh.recovery.<user>.<project>
+#   stale_container <user> <project>                fnkcsh.stale.<user>.<project>
 #   helper_container <read|ext> <user> <project> <12 hex>
 #   is_helper_of <user> <project> <name>            the anchored helperPattern, without building a regex from input
 #   is_project_object_name <kind> <user> <project> <name>   <name> is one of the names above for this kind
@@ -112,6 +113,13 @@ recovery_container() {
   printf '%s\n' "$FNKC_PREFIX.recovery.$1.$2"
 }
 
+# The predecessor of a ready replacement that could not be removed (replace.sh): never started again, removed by the
+# next start or the deletion of the project.
+stale_container() {
+  _names_check "${1-}" "${2-}"
+  printf '%s\n' "$FNKC_PREFIX.stale.$1.$2"
+}
+
 helper_container() {
   is_match "$FNKC_HELPER_KIND_RE" "${1-}" 4 || die "helper_container: unknown helper kind"
   _names_check "${2-}" "${3-}"
@@ -139,7 +147,10 @@ is_project_object_name() {
   is_user "$user" && is_project "$project" || return 1
   base="$FNKC_PREFIX-$user-$project"
   case "$kind" in
-    container) [[ "$name" == "$base" || "$name" == "$FNKC_PREFIX.recovery.$user.$project" ]] ;;
+    container)
+      [[ "$name" == "$base" || "$name" == "$FNKC_PREFIX.recovery.$user.$project" ||
+        "$name" == "$FNKC_PREFIX.stale.$user.$project" ]]
+      ;;
     network) [[ "$name" == "$base-net" ]] ;;
     volume)
       case "$name" in

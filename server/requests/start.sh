@@ -14,7 +14,9 @@
 #      with a running one, that replacement must pass readiness before the recovery container is removed. One that
 #      does not is answered with code replacement-not-ready and its readiness log, unless the request carries
 #      discardReplacement: true (discard-replacement-v1), which removes it (never its volumes) and creates the
-#      container afresh; the recovery container then stays until a start succeeds;
+#      container afresh; the recovery container then stays until a start succeeds. Before that, the stale container
+#      (fnkcsh.stale.<user>.<project>: a ready replacement's predecessor that could not be removed) is removed; a
+#      failure only warns, and the container under the project's name is started as it is;
 #   2. the image to run (the pinned image, or positronImage.image with its r-env.base label equal to the pin) is
 #      resolved by images_environment (images.sh): missing → code image-missing with {image, arch} (unless the
 #      container runs and the host has no such image at all: step 4); then the existing checkout is read
@@ -41,7 +43,8 @@
 #      its entrypoint finished the setup and `sshd -t` passes); a failure ends with the tail of the container's log.
 # A container this request created and that did not become ready is removed again (never its volumes), and a container
 # set aside goes back under the project's name. Readiness is the commit point of a replacement: only then is its
-# predecessor removed. A replacement that fails readiness answers code replacement-not-ready.
+# predecessor removed (or, failing that, renamed to the stale name). A replacement that fails readiness answers code
+# replacement-not-ready.
 #
 # StartResult: {container, sshPort: 22, created, image, revision, hostKey} and pinnedImage (the pin) when a
 # positronImage runs; with an update pending, image is what the container runs, pinnedImage the request's pin and
@@ -195,9 +198,11 @@ inspect_project() {
   fi
 }
 
-# recover: a recovery container left by an interrupted replacement (agent.ts startLocked). predecessor stays set only
-# after a discard: the recovery container then stays until this start succeeds.
+# recover: first the stale container of an earlier replacement whose predecessor could not be removed (replace.sh;
+# a failure only warns), then a recovery container left by an interrupted replacement (agent.ts startLocked).
+# predecessor stays set only after a discard: the recovery container then stays until this start succeeds.
 recover() {
+  replace_remove_stale "$FNKC_USER" "$project"
   replace_recovery "$FNKC_USER" "$project"
   predecessor="$REPLACE_RECOVERY_ID"
   [[ -n "$predecessor" ]] || return 0

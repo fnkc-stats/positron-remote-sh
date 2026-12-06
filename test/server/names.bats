@@ -36,6 +36,7 @@ labels() { # labels <user> <project> [extra-json]
   [ "$(call project_network alice thesis)" = fnkcsh-alice-thesis-net ]
   [ "$(call extensions_volume alice thesis arm64 "$C")" = fnkcsh-ext-alice-thesis-arm64-0123456789ab ]
   [ "$(call recovery_container alice a.b)" = fnkcsh.recovery.alice.a.b ]
+  [ "$(call stale_container alice a.b)" = fnkcsh.stale.alice.a.b ]
   [ "$(call helper_container read alice a.b 0123456789ab)" = fnkcsh.read.alice.a.b.0123456789ab ]
   # shellcheck disable=SC2016 # expanded by the inner bash
   [ "$(bash -c 'source "$FNKC_LIB/names.sh"; echo "$LABEL_MANAGED $LABEL_USER $LABEL_PROJECT $LABEL_RESTORE $HELPER_LABEL_KIND"')" = \
@@ -109,12 +110,13 @@ labels() { # labels <user> <project> [extra-json]
     "$(call extensions_volume alice x x64 "$C")"; do
     [[ "$n" == fnkcsh-* && "$n" != fnkc-* ]]
   done
-  for n in "$(call recovery_container alice x)" "$(call helper_container ext alice x 0123456789ab)"; do
+  for n in "$(call recovery_container alice x)" "$(call stale_container alice x)" "$(call helper_container ext alice x 0123456789ab)"; do
     [[ "$n" == fnkcsh.* && "$n" != fnkc.* ]]
   done
   # positron-remote's objects for the same user and project are not ours
   refute call is_project_object_name container alice x fnkc-alice-x
   refute call is_project_object_name container alice x fnkc.recovery.alice.x
+  refute call is_project_object_name container alice x fnkc.stale.alice.x
   refute call is_project_object_name volume alice x fnkc-alice-x-project
   refute call is_project_object_name volume alice x "fnkc-ext-alice-x-x64-0123456789ab"
   refute call is_helper_of alice x fnkc.read.alice.x.0123456789ab
@@ -141,6 +143,11 @@ labels() { # labels <user> <project> [extra-json]
 @test "is_project_object_name: only the computed names, per kind" {
   call is_project_object_name container alice a fnkcsh-alice-a
   call is_project_object_name container alice a fnkcsh.recovery.alice.a
+  call is_project_object_name container alice a fnkcsh.stale.alice.a
+  refute call is_project_object_name container alice a fnkcsh.stale.alice.a.b
+  refute call is_project_object_name container alice a.b fnkcsh.stale.alice.a
+  refute call is_project_object_name volume alice a fnkcsh.stale.alice.a
+  refute call is_project_object_name network alice a fnkcsh.stale.alice.a
   call is_project_object_name network alice a fnkcsh-alice-a-net
   call is_project_object_name volume alice a fnkcsh-alice-a-data
   call is_project_object_name volume alice a fnkcsh-ext-alice-a-arm64-0123456789ab
@@ -159,6 +166,7 @@ labels() { # labels <user> <project> [extra-json]
   call is_owned container alice a "$(obj container fnkcsh-alice-a "$(labels alice a)")"
   call is_owned volume alice a "$(obj volume fnkcsh-alice-a-project "$(labels alice a)")"
   call is_owned network alice a "$(obj network fnkcsh-alice-a-net "$(labels alice a)")"
+  call is_owned container alice a "$(obj container fnkcsh.stale.alice.a "$(labels alice a)")"
   # one object rather than an array of one is fine too
   call is_owned volume alice a "$(obj volume fnkcsh-alice-a-data "$(labels alice a)" | jq -c '.[0]')"
 }
@@ -167,6 +175,8 @@ labels() { # labels <user> <project> [extra-json]
   # B's labels on A's name, and A's labels on B's name
   refute call is_owned container alice a "$(obj container fnkcsh-alice-a "$(labels bob a)")"
   refute call is_owned container alice a "$(obj container fnkcsh-bob-a "$(labels alice a)")"
+  refute call is_owned container alice a "$(obj container fnkcsh.stale.alice.a "$(labels bob a)")"
+  refute call is_owned container alice a "$(obj container fnkcsh.stale.bob.a "$(labels alice a)")"
   # project a vs a.b, both ways
   refute call is_owned container alice a "$(obj container fnkcsh-alice-a.b "$(labels alice a)")"
   refute call is_owned container alice a "$(obj container fnkcsh-alice-a "$(labels alice a.b)")"

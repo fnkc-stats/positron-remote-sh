@@ -9,10 +9,12 @@
 #       the caller holds the project lock. Its temporary files go to a new folder in <dir> (a private folder the
 #       caller removes, for a caller with a cleanup of its own); without <dir>, to a temporary folder that an
 #       on_exit handler removes. Sets REMOVAL_JSON (the RemovalCheck of src/protocol.ts, fingerprint
-#       included; volume sizes only with <sizes> 1), REMOVAL_CONTAINER_ID and REMOVAL_NETWORK_ID (the inspected IDs
-#       of the owned container and network, or empty). Returns 0; any refusal ends the process (see below).
-#   removal_delete [--warn-stderr]   the caller still holds the lock of the inspection: delete what REMOVAL_JSON lists,
-#                               without force (container and network by their inspected IDs, volumes by name); sets
+#       included; volume sizes only with <sizes> 1), REMOVAL_CONTAINER_ID, REMOVAL_STALE_ID and REMOVAL_NETWORK_ID
+#       (the inspected IDs of the owned container, stale container and network, or empty) and REMOVAL_STALE (the
+#       stale container's name when there is one). Returns 0; any refusal ends the process (see below).
+#   removal_delete [--warn-stderr]   the caller still holds the lock of the inspection: delete the stale container
+#                               and what REMOVAL_JSON lists, without force (containers and network by their inspected
+#                               IDs, volumes by name); sets
 #                               REMOVAL_REMOVED. A docker failure logs what was deleted before it and refuses.
 #                               With --warn-stderr, also show the warning to the admin when logging to the journal.
 #   removal_parse           stdin: the helper's output; stdout: {sizes, git?, content?} (parseRemovalOutput)
@@ -26,6 +28,11 @@
 # names only), plus the volumes' content hash from REMOVAL_SCRIPT, the hash of the container's writable layer and the
 # container's image ID. remove recomputes it under the same lock and refuses on any difference, so nothing is deleted
 # that the user did not see. To the client it is an opaque 64-hex string, as before.
+#
+# The stale container (fnkcsh.stale.<user>.<project>, replace.sh: the predecessor of a ready replacement that could
+# not be removed) is no refusal and not part of the RemovalCheck: its replacement took its place and start would have
+# removed it. It counts as a project object (alone, it is still a project to delete), its ID is in the fingerprint,
+# and removal_delete removes it first.
 #
 # Volumes are found by name (`docker volume ls -q`, the names names.sh computes) and each must be the project's by
 # labels too (is_owned): a volume under a project's name without them is refused, as R10's ensure_volumes does. A
@@ -252,12 +259,12 @@ _removal_cleanup() {
 
 removal_inspect() {
   local user="${1-}" project="${2-}" sizes="${3-}" parent="${4-}" name net container='' volumes image='' dir
-  local content root='' network='' fingerprint v pvol recovery helper
+  local content root='' network='' fingerprint v pvol recovery stale helper
   local -a mounts=()
   check_user "$user"
   check_project "$project"
   [[ "$sizes" == 0 || "$sizes" == 1 ]] || die "removal_inspect: sizes must be 0 or 1"
-  REMOVAL_JSON='' REMOVAL_CONTAINER_ID='' REMOVAL_NETWORK_ID=''
+  REMOVAL_JSON='' REMOVAL_CONTAINER_ID='' REMOVAL_STALE_ID='' REMOVAL_STALE='' REMOVAL_NETWORK_ID=''
   name="$(project_container "$user" "$project")"
   net="$(project_network "$user" "$project")"
   pvol="$(project_volume "$user" "$project" project)"
@@ -277,6 +284,15 @@ removal_inspect() {
   recovery="$(_removal_object container "$user" "$project" "$v")"
   [[ -z "$recovery" ]] ||
     refuse "a recovery container $v exists; reopen the project to recover it before removal"
+  v="$(stale_container "$user" "$project")"
+  stale="$(_removal_object container "$user" "$project" "$v")"
+  if [[ -n "$stale" ]]; then
+    [[ "$(jq -r '.[0].State.Running == true' <<<"$stale")" != true ]] ||
+      refuse "the replaced container $v is running; ask the administrator to inspect it"
+    REMOVAL_STALE_ID="$(jq -r '.[0].Id // "" | strings' <<<"$stale")"
+    [[ "$REMOVAL_STALE_ID" =~ ^[0-9a-f]{64}$ ]] || die "cannot inspect container: unexpected output from docker"
+    REMOVAL_STALE="$v"
+  fi
 
   volumes="$(_removal_volumes "$user" "$project")"
   network="$(_removal_object network "$user" "$project" "$net")"
@@ -285,7 +301,7 @@ removal_inspect() {
     [[ "$REMOVAL_NETWORK_ID" =~ ^[0-9a-f]{64}$ ]] || die "cannot inspect network: unexpected output from docker"
     network="$net"
   fi
-  [[ -n "$container" || "$volumes" != '[]' ]] || refuse "there is no project $project on this host"
+  [[ -n "$container" || -n "$stale" || "$volumes" != '[]' ]] || refuse "there is no project $project on this host"
 
   helper=''
   if [[ -n "$container" ]]; then
@@ -331,6 +347,7 @@ removal_inspect() {
   # Large values (the git lists) come from files, never from the command line.
   jq -c --arg project "$project" --arg container "${container:+$name}" --arg network "$network" --arg pvol "$pvol" \
     --argjson sizes "$sizes" --arg content "$content" --arg root "$root" --arg id "$image" \
+    --arg stale "$REMOVAL_STALE_ID" \
     --slurpfile volumes "$dir/volumes" --slurpfile outside "$dir/outside" '
     .sizes as $z | $volumes[0] as $volumes
     | (if .git == null and any($volumes[]; .name == $pvol) then
@@ -348,7 +365,8 @@ removal_inspect() {
     | {check: ., doc: (. + {volumes: [.volumes[].name]}
         + (if $content != "" then {content: $content} else {} end)
         + (if $root != "" then {root: $root} else {} end)
-        + (if $container != "" then {id: $id} else {} end))}' <"$dir/parsed" >"$dir/check"
+        + (if $container != "" then {id: $id} else {} end)
+        + (if $stale != "" then {stale: $stale} else {} end))}' <"$dir/parsed" >"$dir/check"
   fingerprint="$(jq -cS '.doc' <"$dir/check" | sha256sum)"
   fingerprint="${fingerprint%% *}"
   [[ "$fingerprint" =~ ^[0-9a-f]{64}$ ]] || die "cannot compute the fingerprint"
@@ -381,6 +399,7 @@ removal_delete() {
   local -a volumes=()
   [[ -n "$REMOVAL_JSON" ]] || die "removal_delete: nothing inspected"
   REMOVAL_REMOVED=()
+  [[ -z "$REMOVAL_STALE_ID" ]] || _removal_delete_one "$warning_output" "$REMOVAL_STALE" -- rm -- "$REMOVAL_STALE_ID"
   container="$(jq -r '.container // ""' <<<"$REMOVAL_JSON")"
   [[ -z "$container" ]] || _removal_delete_one "$warning_output" "$container" -- rm -- "$REMOVAL_CONTAINER_ID"
   names="$(jq -r '.volumes[].name' <<<"$REMOVAL_JSON")"

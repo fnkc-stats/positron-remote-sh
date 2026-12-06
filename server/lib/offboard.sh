@@ -41,6 +41,7 @@ offboard_projects() {
       n="${n//[[:space:]]/}"
       case "$n" in
         "$FNKC_PREFIX.recovery.$user."*) p="${n#"$FNKC_PREFIX.recovery.$user."}" ;;
+        "$FNKC_PREFIX.stale.$user."*) p="${n#"$FNKC_PREFIX.stale.$user."}" ;;
         *) p="${n#"$FNKC_PREFIX-$user-"}" ;;
       esac
       if is_project "$p" && is_project_object_name container "$user" "$p" "$n"; then printf '%s\n' "$p"; fi

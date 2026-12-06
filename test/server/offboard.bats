@@ -96,6 +96,7 @@ helper() {
 case "$1 ${2-}" in
   'ps -a' | 'ps -aq') ls -- "$o/container"; exit 0 ;;
   'volume ls') ls -- "$o/volume"; exit 0 ;;
+  'image ls') exit 0 ;; # no environment image: a project without volumes needs no helper
   'container inspect' | 'volume inspect' | 'network inspect') inspect "$1" "${@:4}" ;;
   'diff --') exit 0 ;;
   'rm -f') exit 0 ;;
@@ -269,6 +270,9 @@ Details: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin remove-project alice <project>" ]
   project p3
   # Under alice's name but without her labels: not hers, so the inspection refuses it, and it is not missed.
   volume fnkcsh-alice-p4-project p4 '{}'
+  # A stale container alone: checked as a project (nothing in it to lose), never refused.
+  jq -cn '{Id: ("5" * 64), Name: "/fnkcsh.stale.alice.p6", Config: {Labels: {"fnkcsh.managed": "1",
+    "fnkcsh.user": "alice", "fnkcsh.project": "p6"}}, State: {Running: false}}' >"$FAKE_DIR/obj/container/fnkcsh.stale.alice.p6"
   # A recovery container alone.
   jq -cn '{Name: "/fnkcsh.recovery.alice.p5", Config: {Labels: {"fnkcsh.managed": "1", "fnkcsh.user": "alice",
     "fnkcsh.project": "p5"}}, State: {Running: false}}' >"$FAKE_DIR/obj/container/fnkcsh.recovery.alice.p5"

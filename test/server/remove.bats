@@ -505,6 +505,58 @@ real_checkout() {
   refute_removed
 }
 
+# stale [labels-json] [running]: the stopped predecessor of a ready replacement under the stale name (replace.sh).
+STALE=fnkcsh.stale.alice.proj
+stale() {
+  jq -cn --arg id "$(printf '5%.0s' {1..64})" --arg n "/$STALE" --argjson l "${1:-null}" --argjson r "${2:-false}" '
+    {Id: $id, Name: $n, Image: "sha256:\("b" * 64)", State: {Running: $r},
+     Config: {Labels: ($l // {"fnkcsh.managed": "1", "fnkcsh.user": "alice", "fnkcsh.project": "proj"})}}' \
+    >"$FAKE_DIR/obj/container/$STALE"
+}
+
+@test "remove: a stale container is no refusal, is in the fingerprint and is deleted first, without force" {
+  project
+  stale
+  check
+  [[ "$(field '.result | has("stale")')" == false ]]
+  run --separate-stderr gateway "agent remove proj $FP"
+  assert_status 0
+  [[ "$(reply_field .result.removed)" == "$(jq -cn --arg b "$B" --arg s "$STALE" \
+    '[$s, $b, "\($b)-data", "\($b)-library", "\($b)-project", "\($b)-net"]')" ]]
+  assert_called docker rm -- "$(printf '5%.0s' {1..64})"
+  refute grep -qE '^docker (rm|volume rm|network rm) .*(-f|--force)' "$FAKE_DIR/calls.log"
+  # One that appeared since the check changes the fingerprint.
+  rm -f -- "$FAKE_DIR/obj/container/$STALE"
+  check
+  stale
+  : >"$FAKE_DIR/calls.log"
+  run --separate-stderr gateway "agent remove proj $FP"
+  assert_status 1
+  assert_output_contains 'proj changed since it was checked'
+  refute_removed
+}
+
+@test "remove: a stale container alone is still a project to delete" {
+  stale
+  check
+  run --separate-stderr gateway "agent remove proj $FP"
+  assert_status 0
+  [[ "$(reply_field .result.removed)" == "[\"$STALE\"]" ]]
+}
+
+@test "remove-check: a stale container of another user, or running, is refused and nothing is read" {
+  project
+  stale '{"fnkcsh.managed": "1", "fnkcsh.user": "bob", "fnkcsh.project": "proj"}'
+  run --separate-stderr gateway 'agent remove-check proj'
+  assert_status 1
+  [[ "$(field .error)" == "refusing container not owned by this user/project: $STALE" ]]
+  refute grep -q '^docker run ' "$FAKE_DIR/calls.log"
+  stale '' true
+  run --separate-stderr gateway 'agent remove-check proj'
+  assert_status 1
+  [[ "$(field .error)" == "the replaced container $STALE is running; ask the administrator to inspect it" ]]
+}
+
 @test "remove: a recovery container created since is refused" {
   project
   check
