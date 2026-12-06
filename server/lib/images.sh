@@ -474,13 +474,21 @@ images_record_existing() {
 # (agent.ts environment: 20 and 35 minutes).
 readonly IMAGES_PULL_TIMEOUT=1200 IMAGES_STORE_LOCK_TIMEOUT=2100
 
+# Keep the environment warning in the start request's journal as well as the existing log.
+_images_environment_warn() {
+  log warning "$*"
+  if [[ -n "${FNKC_REQ_DIR-}" ]] && declare -F journal_warn >/dev/null; then
+    journal_warn "$*" || true
+  fi
+}
+
 # _images_untag_stray <image>: untagStray for IMAGE_TAG naming IMAGE_STRAY_ID, not the pulled image in use.
 _images_untag_stray() {
   local image="$1" tag="$IMAGE_TAG" stray="$IMAGE_STRAY_ID" what why nl=$'\n'
   what="$tag names $stray, not the image Docker pulled for $image, which is used"
   docker_capture -- image rm --no-prune -- "$tag"
   if ((DOCKER_STATUS == 0)); then
-    log warning "$what; the stray tag was removed"
+    _images_environment_warn "$what; the stray tag was removed"
     return 0
   fi
   why="$(_docker_why)"
@@ -489,7 +497,7 @@ _images_untag_stray() {
     log info "$what; the stray tag stays while a container uses that image, and is removed on a later start"
     return 0
   fi
-  log warning "$what; could not remove the stray tag (${why##*"$nl"})"
+  _images_environment_warn "$what; could not remove the stray tag (${why##*"$nl"})"
 }
 
 # _images_env_id <image> <warn|quiet> [running-id]: imageId; sets ENV_ID and ENV_TRUSTED (ENV_ID empty: none usable).
@@ -505,7 +513,7 @@ _images_env_id() {
   fi
   if [[ "$IMAGE_STATE" == unrecorded && -n "$running" && "$IMAGE_ID" == "$running" ]]; then
     if [[ "$warn" == warn ]]; then
-      log warning "$IMAGE_TAG on this host has no record of its upload; the running project keeps it until it stops," \
+      _images_environment_warn "$IMAGE_TAG on this host has no record of its upload; the running project keeps it until it stops," \
         "then the image will be sent from your computer again"
     fi
     ENV_ID="$IMAGE_ID"
@@ -517,7 +525,7 @@ _images_env_id() {
     invalid) why='has a damaged record of its upload' ;;
     *) why='has no record of its upload' ;;
   esac
-  log warning "$IMAGE_TAG on this host $why; it is not used, and the image will be sent from your computer again"
+  _images_environment_warn "$IMAGE_TAG on this host $why; it is not used, and the image will be sent from your computer again"
 }
 
 # _images_env_pull <image>: under the image-store lock, check again, then pull by digest and check once more.
@@ -537,7 +545,7 @@ _images_env_pull() {
     why="$(_docker_why)"
     why="${why##*"$nl"}"
   fi
-  log warning "could not pull $pin ($why); it will be sent from your computer"
+  _images_environment_warn "could not pull $pin ($why); it will be sent from your computer"
 }
 
 images_environment() {
