@@ -22,7 +22,7 @@ import { PendingUpdates } from './pending-updates.ts';
 import { type Item, ProjectsTree } from './sidebar.ts';
 import { buildLinks, compareLink, loadOverview, type PublishedImage, removalCommand } from './client/images.ts';
 import { type ImageItem, ImagesTree } from './images-view.ts';
-import { LocalDockerUnsupported, SshTransport } from './client/transport.ts';
+import { SshTransport } from './client/transport.ts';
 import { Cancelled, extendPath, run } from './exec.ts';
 import { HostCapacity, HostFault, Incompatible, LockBusy, QuotaExceeded } from './errors.ts';
 import { setLockLossHandler } from './lock.ts';
@@ -54,7 +54,6 @@ export function activate(ctx: vscode.ExtensionContext) {
     // Not passed directly: a view's title button hands the command its own argument, which is no preset
     command('fnkcshProjects.buildEnvironment', () => buildEnvironment()),
     vscode.commands.registerCommand('fnkcshProjects.showLog', () => output.show()),
-    vscode.commands.registerCommand('fnkcshProjects.setupWindows', () => setupWindows(ctx)),
     command('fnkcshProjects.stopCurrent', () => stopCurrent(ctx)),
   );
   showStopButton(ctx);
@@ -341,11 +340,6 @@ function showImagesPanel(ctx: vscode.ExtensionContext) {
       await vscode.env.clipboard.writeText(cmd);
       vscode.window.showInformationMessage(`Copied. Run it on ${item.group.ssh ?? item.group.host} as an administrator: ${cmd}`);
     }),
-    command('fnkcshProjects.images.remove', async (item?: ImageItem) => {
-      // Only Docker on this computer had images to remove here; a server's are the administrator's (copyRemoval)
-      if (item?.kind !== 'hostImage' || item.group.ssh) return;
-      throw new LocalDockerUnsupported(item.group.host);
-    }),
   );
 }
 
@@ -512,10 +506,11 @@ async function importConfiguration() {
     vscode.window.showErrorMessage(`${basename(from)} was not imported: ${why}. Ask your administrator for a corrected file.`);
     return;
   }
+  // Projects run only on the team's servers (no Docker on this computer in v1): a file without one cannot work
   if (!parsed.hosts.some((h) => h.ssh)) {
-    const go = await vscode.window.showWarningMessage(`${basename(from)} names no server: projects could run only on this computer.`,
-      { modal: true, detail: 'The config.json from your administrator names the team\'s servers. Import this file anyway?' }, 'Import Anyway');
-    if (go !== 'Import Anyway') return;
+    vscode.window.showErrorMessage(`${basename(from)} was not imported: it names no server (no host has an ssh address). ` +
+      'Projects run on the team\'s servers: ask your administrator for the config.json that names them.');
+    return;
   }
   const to = clientConfigPath();
   let kept = '';
@@ -553,7 +548,7 @@ function settingValues(): SettingValues {
   const s = vscode.workspace.getConfiguration('fnkcshProjects');
   const user: Record<string, unknown> = {};
   const workspace: string[] = [];
-  for (const k of [...SETTING_KEYS, 'idleMinutes']) {
+  for (const k of SETTING_KEYS) {
     const i = s.inspect<unknown>(k);
     if (i?.globalValue !== undefined) user[k] = i.globalValue;
     if (i?.workspaceValue !== undefined || i?.workspaceFolderValue !== undefined) workspace.push(k);
@@ -927,17 +922,6 @@ async function stop() {
   vscode.window.showInformationMessage(stoppedMessage(pick.label, pick.host, results));
 }
 
-/** Runs the one-time WSL + Docker setup (windows/setup-wsl.ps1, shipped with the extension) in a terminal. */
-function setupWindows(ctx: vscode.ExtensionContext) {
-  const script = vscode.Uri.joinPath(ctx.extensionUri, 'windows', 'setup-wsl.ps1').fsPath;
-  const t = vscode.window.createTerminal({
-    name: 'FNKC Projects SH setup',
-    shellPath: 'powershell.exe',
-    shellArgs: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-NoExit', '-File', script],
-  });
-  t.show();
-}
-
 /**
  * The project of this window, if it is connected to a project container (its Remote SSH host, see sshAlias): the
  * first workspace folder on such a host, so a multi-root window whose first folder is elsewhere still finds it.
@@ -1139,12 +1123,8 @@ async function fixCheck(c: Check): Promise<void> {
     vscode.window.showInformationMessage('Automatic Positron updates are off (update.mode: none). Restart Positron to apply.');
     return;
   }
-  if (c.name === CONFIGURATION_CHECK && c.fix === GET_CONFIG) {
+  if (c.fix === GET_CONFIG) {
     await vscode.commands.executeCommand('fnkcshProjects.importConfig');
-    return;
-  }
-  if (/Set Up Docker on This Computer/.test(c.fix ?? '')) {
-    await vscode.commands.executeCommand('fnkcshProjects.setupWindows');
     return;
   }
   if (!c.command) {

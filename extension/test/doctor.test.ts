@@ -3,7 +3,7 @@
 // so, and have a way to do it by hand). The tools the checks run are stubs on PATH, so each case is a computer of
 // its own; macOS, Linux and Windows are each checked on any system.
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -65,7 +65,7 @@ function sshKey(home: string, name = 'id_ed25519') {
 }
 
 const GITEA = 'ssh://git@gitea.test:2221/stats';
-// This computer as a host by choice (Docker is checked); without "hosts" nothing is configured yet
+// A host without an ssh address (Docker on this computer, unsupported: reported, nothing runs); without "hosts" nothing is configured yet
 const cfg = (extra: Record<string, unknown> = {}) => clientConfig({ hosts: [{ name: 'local' }], gitRemotes: [GITEA], ...extra });
 const check = (all: Check[], name: string) => {
   const c = all.find((x) => x.name === name);
@@ -84,11 +84,11 @@ const PLATFORMS: { name: string; platform: NodeJS.Platform; osRelease?: string }
 for (const p of PLATFORMS) {
   test(`${p.name} with nothing installed: every problem is found and said clearly, with a fix`, { skip }, async () => {
     computer();
-    const all = await runChecks(cfg(), quiet, { appRoot: join(root, 'no-positron'), platform: p.platform, osRelease: p.osRelease ?? '', exists: () => false });
+    const all = await runChecks(cfg(), quiet, { appRoot: join(root, 'no-positron'), platform: p.platform, osRelease: p.osRelease ?? '' });
     const failed = all.filter((c) => !c.ok);
     for (const c of failed) assertClear(c, p.platform);
     const names = failed.map((c) => c.name);
-    for (const name of ['Configuration', 'Positron', 'git', 'SSH key', 'ssh-agent', 'Gitea (gitea.test)', 'Docker on this computer', 'GnuPG']) {
+    for (const name of ['Configuration', 'Positron', 'git', 'SSH key', 'ssh-agent', 'Gitea (gitea.test)', "Server 'local'", 'GnuPG']) {
       assert.ok(names.includes(name), `${p.name}: '${name}' not reported among ${names.join(', ')}`);
     }
     // Locks need PowerShell on Windows only; elsewhere the extension takes them itself (no python3)
@@ -100,18 +100,14 @@ for (const p of PLATFORMS) {
       assert.equal(all[0].name, 'Homebrew');
       assert.equal(all[0].command, HOMEBREW_INSTALL);
       assert.equal(git.command, 'xcode-select --install');
-      assert.equal(check(all, 'Docker on this computer').command, 'brew install colima docker');
     } else if (p.platform === 'win32') {
       assert.equal(git.command, 'winget install --id Git.Git -e');
       assert.equal(git.admin, false);
       // No ssh-add: the OpenSSH Client feature, which needs administrator rights
       assert.match(check(all, 'ssh-agent').command!, /^Add-WindowsCapability/);
       assert.equal(check(all, 'ssh-agent').admin, true);
-      assert.match(check(all, 'Docker on this computer').fix!, /Set Up Docker on This Computer/);
     } else if (p.osRelease === UBUNTU) {
       assert.equal(git.command, 'sudo apt-get update && sudo apt-get install -y git');
-      assert.equal(check(all, 'Docker on this computer').detail, 'Docker is not installed');
-      assert.match(check(all, 'Docker on this computer').command!, /docker\.io && sudo usermod -aG docker "\$USER"/);
     } else if (p.osRelease === FEDORA) {
       assert.equal(git.command, 'sudo dnf install -y git');
       assert.match(check(all, 'GnuPG').command!, /gnupg2 pinentry-gnome3/);
@@ -133,15 +129,13 @@ test('a computer with everything set up: all checks pass', { skip }, async () =>
       *) echo "Hi there, alice! You've successfully authenticated with the key named test, but Gitea does not provide shell access." >&2; exit 1;; esac`,
     gpg: { stdout: 'sec:u:255:22:ABCDEF:1700000000:::u:::scESC:::+:::23::0:\n' },
     gpgconf: 'case "$1" in --list-components) echo "pinentry:Passphrase Entry:/usr/bin/pinentry-gnome3";; --list-dirs) echo "$HOME/.gnupg";; esac',
-    docker: { stdout: '27.3.1\n' },
   });
   sshKey(home);
-  const c = cfg({ hosts: [{ name: 'stats', ssh: 'fnkc@stats.test' }, { name: 'local' }] });
+  const c = cfg({ hosts: [{ name: 'stats', ssh: 'fnkc@stats.test' }] });
   const all = await runChecks(c, quiet, { appRoot: positronApp(dir), platform: 'linux', osRelease: UBUNTU });
   assert.deepEqual(all.filter((x) => !x.ok), []);
   assert.equal(check(all, 'Configuration').detail, 'server: stats');
   assert.equal(check(all, "Server 'stats'").detail, "fnkc@stats.test: you are 'alice', fnkc-ctl 0.4.0");
-  assert.equal(check(all, 'Docker on this computer').detail, 'Docker, running');
 });
 
 test('a rejected server key points its administrator to the installed add-user command', { skip }, async () => {
@@ -216,12 +210,19 @@ test('no configuration yet: the first row says to get one; nothing is said about
   assert.equal(all[0].detail, 'no configuration yet: no server is configured');
   assert.equal(all[0].fix, GET_CONFIG);
   assertClear(all[0], 'linux');
-  for (const name of ['Docker on this computer', 'Gitea']) assert.ok(!all.some((x) => x.name === name), `'${name}' reported without a configuration`);
+  for (const name of ["Server 'local'", 'Gitea']) assert.ok(!all.some((x) => x.name === name), `'${name}' reported without a configuration`);
 
-  // Only this computer, chosen: said differently, and Docker here is checked
+  // A host without an ssh address (Docker on this computer, which v1 does not support): reported with the way to the
+  // team's configuration, and no docker command is run
+  const { dir } = computer({ docker: `touch ${sq(join(root, 'docker-ran'))}` });
   const local = await runChecks(cfg(), quiet, { platform: 'linux', osRelease: UBUNTU });
-  assert.equal(check(local, 'Configuration').detail, 'no server is configured (only this computer)');
-  check(local, 'Docker on this computer');
+  assert.equal(check(local, 'Configuration').detail, 'no server is configured (no host has an ssh address)');
+  const host = check(local, "Server 'local'");
+  assertClear(host, 'linux');
+  assert.match(host.detail, /'local' is Docker on this computer, which this version does not support/);
+  assert.equal(host.fix, GET_CONFIG);
+  assert.ok(!local.some((x) => /Docker on this computer|Colima/.test(x.name)), 'no local Docker check');
+  assert.ok(!existsSync(join(root, 'docker-ran')), `docker was run (${dir})`);
 });
 
 test('Gitea: an unknown or changed host key is not reported as a network problem', { skip }, async () => {
@@ -305,47 +306,11 @@ test('ssh-agent: no agent, an agent without keys, and no key at all each get the
   assert.equal(quotePath('/home/jane/.ssh/id_ed25519', 'linux'), '/home/jane/.ssh/id_ed25519');
 });
 
-test('Docker on Linux: not installed, not allowed and not running are told apart', { skip }, async () => {
-  computer();
-  let d = check(await runChecks(cfg(), quiet, { platform: 'linux', osRelease: 'ID=arch\n' }), 'Docker on this computer');
-  assertClear(d, 'linux');
-  assert.match(d.fix!, /docs\.docker\.com/);
-
-  computer({ docker: { code: 1, stderr: 'permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock\n' } });
-  d = check(await runChecks(cfg(), quiet, { platform: 'linux', osRelease: UBUNTU }), 'Docker on this computer');
-  assertClear(d, 'linux');
-  assert.equal(d.command, 'sudo usermod -aG docker "$USER"');
-  assert.match(d.fix!, /log out and back in/);
-
-  // The permission line followed by another one: still the docker group, not "not running"
-  computer({ docker: { code: 1, stderr: 'permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock\nerrors pretty printing info\n' } });
-  d = check(await runChecks(cfg(), quiet, { platform: 'linux', osRelease: UBUNTU }), 'Docker on this computer');
-  assert.equal(d.command, 'sudo usermod -aG docker "$USER"');
-
-  computer({ docker: { code: 1, stderr: 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?\n' } });
-  d = check(await runChecks(cfg(), quiet, { platform: 'linux', osRelease: UBUNTU }), 'Docker on this computer');
-  assertClear(d, 'linux');
-  assert.equal(d.command, 'sudo systemctl enable --now docker');
-
-  // As a real docker CLI (27) did on CI with the daemon stopped: exit 0 and an empty server version
-  computer({ docker: { code: 0, stdout: '\n' } });
-  d = check(await runChecks(cfg(), quiet, { platform: 'linux', osRelease: UBUNTU }), 'Docker on this computer');
-  assert.equal(d.detail, 'Docker is not running');
-});
-
-test('macOS: Docker, Colima and Homebrew', { skip }, async () => {
-  // Colima without the docker command
-  computer({ colima: { stdout: 'colima version 0.8.1\n' }, brew: { stdout: 'Homebrew 4.4.0\n' } });
-  let all = await runChecks(cfg(), quiet, { platform: 'darwin', exists: () => false });
-  const d = check(all, 'Docker on this computer');
-  assertClear(d, 'darwin');
-  assert.equal(d.command, 'brew install docker');
+test('macOS: Homebrew is reported only when it is missing', { skip }, async () => {
+  computer({ brew: { stdout: 'Homebrew 4.4.0\n' } });
+  const all = await runChecks(cfg(), quiet, { platform: 'darwin' });
+  assert.ok(all.some((c) => !c.ok && c.command?.startsWith('brew ')), 'a fix that uses brew');
   assert.ok(!all.some((c) => c.name === 'Homebrew'), 'Homebrew is installed: not reported');
-
-  // Docker Desktop installed (not running): fine, it starts when a project runs
-  computer();
-  all = await runChecks(cfg(), quiet, { platform: 'darwin', exists: (p) => p === '/Applications/Docker.app' });
-  assert.equal(check(all, 'Docker on this computer').ok, true);
 });
 
 test('GPG passphrase window: the command writes to the right gpg-agent.conf, quoted', { skip }, async () => {
@@ -402,26 +367,24 @@ test('Settings section: each setting with its value, the source that won, and th
   const settingKey = sshKey(home, 'id_setting');
   const path = join(home, 'team', 'config.json');
   const at = `config.json at ${path}`;
-  const file = { hosts: [{ name: 'stats', ssh: 'fnkc@stats.test' }], gitRemotes: [GITEA], sshKey: fileKey, local: { idleMinutes: 10 } };
+  const file = { hosts: [{ name: 'stats', ssh: 'fnkc@stats.test' }], gitRemotes: [GITEA], sshKey: fileKey };
   const lines = (sources: ReturnType<typeof settingSources>, user: Record<string, unknown> = {}) =>
     Object.fromEntries(settingLines(clientConfig(withSettings(file, user)), sources).map((l) => [l.key, `${l.value} (${settingSourceText(l)})`]));
 
   // In Positron: the user's setting wins over config.json, and both are named; a workspace value is never used
-  const user = { sshKey: settingKey, idleMinutes: 5 };
+  const user = { sshKey: settingKey };
   const ext = lines(settingSources(file, path, { user, workspace: ['gitRemotes'] }), user);
   assert.equal(ext.sshKey, `${settingKey} (from Positron user settings; overrides ${at})`);
-  assert.equal(ext.idleMinutes, `5 (from Positron user settings; overrides ${at} (local.idleMinutes))`);
   assert.equal(ext.gitRemotes, `${GITEA} (from ${at}; the workspace value is ignored (only user settings count))`);
   assert.equal(ext.hosts, `stats (fnkc@stats.test) (from ${at})`);
-  assert.equal(ext.localEngine, 'auto (from the built-in default)');
+  // Local Docker mode is gone: its settings are not listed
+  for (const k of ['localEngine', 'wslDistro', 'idleMinutes']) assert.equal(ext[k], undefined, k);
 
   // The command line reads only the file: the file or the built-in default
   const cli = lines(settingSources(file, path));
   assert.equal(cli.sshKey, `${fileKey} (from ${at})`);
-  assert.equal(cli.idleMinutes, `10 (from ${at} (local.idleMinutes))`);
   const none = Object.fromEntries(settingLines(clientConfig({}), settingSources({}, path)).map((l) => [l.key, `${l.value} (${settingSourceText(l)})`]));
   assert.equal(none.sshKey, 'none found in ~/.ssh (from the built-in default)');
-  assert.equal(none.idleMinutes, '30 (from the built-in default)');
   assert.equal(none.hosts, 'none (from the built-in default)');
 
   // The checks themselves say what they said before: the sources are only in the Settings section

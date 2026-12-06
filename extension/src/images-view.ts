@@ -6,7 +6,7 @@ import {
   buildLinks, contentsText, dayOf, type HostGroup, type HostImageRow, type ImageRow, type LayerRow, type Overview, type SeriesGroup,
   shortCommit, sizeText, TEMPLATE_STATE,
 } from './client/images.ts';
-import { localProblem } from './sidebar.ts';
+import { hostProblem } from './sidebar.ts';
 
 export type ImageItem =
   | { kind: 'registry'; overview: Overview }
@@ -203,7 +203,7 @@ export class ImagesTree implements vscode.TreeDataProvider<ImageItem> {
     const used: string[] = r.hosts.map((h) => `on **${h.host}**: ${h.containers ? `${plural(h.containers, 'project container')} (${h.running} running)` : 'stored, no containers'}`);
     if (r.projects.length) used.push(`your projects: ${r.projects.map((p) => `${p.project} (${p.host})`).join(', ')}`);
     lines.push(used.length ? `Used: ${used.join('; ')}` : 'No container on the reachable hosts runs it.');
-    if (r.unused) lines.push('Unused: fnkc-ctl images --cleanup lists it for removal; Build Environment makes it again if needed.');
+    if (r.unused) lines.push('Unused: no project container or template needs it; Build Environment makes it again if needed.');
     t.tooltip = new vscode.MarkdownString(lines.join('\n\n'));
     return t;
   }
@@ -216,9 +216,8 @@ export class ImagesTree implements vscode.TreeDataProvider<ImageItem> {
       t.description = 'update fnkc-ctl on the server to list its images';
       t.tooltip = h.error;
     } else if (h.error) {
-      const p = h.ssh ? { description: h.unreachable ? 'unreachable' : 'error' } : localProblem(h.error, 'images');
-      t.description = p.description;
-      t.tooltip = `${h.error}${p.hint ? `\n\n${p.hint}` : ''}`;
+      t.description = hostProblem(h);
+      t.tooltip = h.error;
     } else {
       const unused = h.rows.filter((r) => !r.containers);
       t.description = h.rows.length ? `${plural(h.rows.length, 'image')} · ${sizeText(h.size)}${unused.length ? ` · ${unused.length} unused` : ''}` : 'no environment images yet';
@@ -235,7 +234,7 @@ export class ImagesTree implements vscode.TreeDataProvider<ImageItem> {
     const use = r.containers ? `${plural(r.containers, 'container')}${r.running ? ` (${r.running} running)` : ''}` : 'unused';
     t.description = [contentsText(r.labels), sizeText(r.size), r.templates.length && 'template', use].filter(Boolean).join(' · ');
     t.iconPath = new vscode.ThemeIcon(r.containers ? 'vm' : 'circle-outline', r.containers ? undefined : grey);
-    t.contextValue = ['hostImage', r.containers ? '' : h.ssh ? 'unused-server' : 'unused-local', p?.runId ? 'run' : '', p?.commit ? 'commit' : ''].filter(Boolean).join('-');
+    t.contextValue = ['hostImage', r.containers ? '' : 'unused-server', p?.runId ? 'run' : '', p?.commit ? 'commit' : ''].filter(Boolean).join('-');
     const lines = [
       `**${contentsText(r.labels) || 'Environment image'}** on ${h.host}, ${sizeText(r.size)} on disk`,
       `Pin${r.references.length > 1 ? 's' : ''}: ${r.references.map((x) => `\`${x}\``).join(', ')}`,

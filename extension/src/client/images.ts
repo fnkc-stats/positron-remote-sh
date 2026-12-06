@@ -436,7 +436,7 @@ export async function loadOverview(
   return overview(registry, templates, hosts, listed, templatesError, { teamPositron: team });
 }
 
-// ---- Cleanup of the registry (fnkc-ctl images --cleanup) ----
+// ---- Cleanup of the registry (the old CLI's images cleanup; no command calls it now, only tests) ----
 
 /** One image to delete from the registry, with all its tags (and those of its architectures). */
 export interface Removal {

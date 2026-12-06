@@ -1,7 +1,7 @@
 {
   "name": "fnkcsh-projects",
   "displayName": "FNKC Projects SH",
-  "description": "Opens projects in their own containers, on a server or on this computer",
+  "description": "Opens projects in their own containers on the team's servers",
   "version": "0.4.0",
   "publisher": "fnkc-stats",
   "icon": "media/icon.png",
@@ -42,12 +42,6 @@
         "command": "fnkcshProjects.showLog",
         "title": "Show Log",
         "category": "FNKC Projects SH"
-      },
-      {
-        "command": "fnkcshProjects.setupWindows",
-        "title": "Set Up Docker on This Computer (Windows, one time)",
-        "category": "FNKC Projects SH",
-        "enablement": "isWindows"
       },
       {
         "command": "fnkcshProjects.stopCurrent",
@@ -154,12 +148,6 @@
         "icon": "$(terminal)"
       },
       {
-        "command": "fnkcshProjects.images.remove",
-        "title": "Remove from This Computer",
-        "category": "FNKC Projects SH",
-        "icon": "$(trash)"
-      },
-      {
         "command": "fnkcshProjects.checkForUpdates",
         "title": "Check for Updates",
         "category": "FNKC Projects SH",
@@ -183,15 +171,16 @@
             "properties": {
               "name": {
                 "type": "string",
-                "description": "Short name, e.g. server or local"
+                "description": "Short name, e.g. stats"
               },
               "ssh": {
                 "type": "string",
-                "description": "user@host[:port]; leave out for this computer"
+                "description": "user@host[:port] of the server's gateway account"
               }
             },
             "required": [
-              "name"
+              "name",
+              "ssh"
             ]
           },
           "default": [],
@@ -213,43 +202,10 @@
           "default": "",
           "scope": "machine"
         },
-        "fnkcshProjects.localEngine": {
-          "type": "string",
-          "enum": [
-            "auto",
-            "colima",
-            "docker-desktop",
-            "wsl",
-            "system"
-          ],
-          "enumDescriptions": [
-            "Detect: Colima or Docker Desktop on macOS, Docker in WSL (fnkc) or Docker Desktop on Windows",
-            "Colima (macOS): its own profile fnkc, stopped after 10 quiet minutes",
-            "Docker Desktop",
-            "Docker Engine in a WSL2 distribution (Windows, set up with windows/setup-wsl.ps1)",
-            "The system's Docker service (Linux)"
-          ],
-          "markdownDescription": "Docker engine to start for local projects. Colima runs its own profile `fnkc` (Docker context `colima-fnkc`), which stops itself 10 minutes after its last container: other Colima profiles are never touched. Docker Desktop, WSL and system Docker are shared and left running.",
-          "default": "auto",
-          "scope": "machine"
-        },
-        "fnkcshProjects.wslDistro": {
-          "type": "string",
-          "markdownDescription": "WSL distribution with Docker Engine (Windows).",
-          "default": "fnkc",
-          "scope": "machine"
-        },
         "fnkcshProjects.gitCryptKey": {
           "type": "string",
           "markdownDescription": "A git-crypt key file for projects encrypted with a shared key. Leave empty for projects encrypted for personal GPG keys (git-crypt add-gpg-user): your GPG key on this computer is used.",
           "default": "",
-          "scope": "machine"
-        },
-        "fnkcshProjects.idleMinutes": {
-          "type": "integer",
-          "minimum": 0,
-          "default": 30,
-          "markdownDescription": "Minutes after which a local project container stops when no Positron window is connected and it uses almost no CPU (0: never). A long computation keeps it running; run unattended work that waits without CPU with `fnkc-projects run <command>`. Applies to containers created after the change. Server policy is configured by its administrator.",
           "scope": "machine"
         },
         "fnkcshProjects.decryptionHosts": {
@@ -259,7 +215,7 @@
           },
           "default": [],
           "scope": "machine",
-          "markdownDescription": "Servers where project data may be decrypted (Open asks before decrypting). Docker on this computer is always allowed."
+          "markdownDescription": "Servers where project data may be decrypted (Open asks before decrypting)."
         },
         "fnkcshProjects.envRepository": {
           "type": "string",
@@ -283,10 +239,6 @@
     },
     "menus": {
       "commandPalette": [
-        {
-          "command": "fnkcshProjects.setupWindows",
-          "when": "isWindows"
-        },
         {
           "command": "fnkcshProjects.openItem",
           "when": "false"
@@ -329,10 +281,6 @@
         },
         {
           "command": "fnkcshProjects.images.copyRemoval",
-          "when": "false"
-        },
-        {
-          "command": "fnkcshProjects.images.remove",
           "when": "false"
         }
       ],
@@ -410,11 +358,6 @@
           "group": "inline@2"
         },
         {
-          "command": "fnkcshProjects.images.remove",
-          "when": "view == fnkcshProjects.images && viewItem =~ /^hostImage-unused-local/",
-          "group": "inline@3"
-        },
-        {
           "command": "fnkcshProjects.images.copyRemoval",
           "when": "view == fnkcshProjects.images && viewItem =~ /^hostImage-unused-server/",
           "group": "inline@3"
@@ -448,11 +391,6 @@
           "command": "fnkcshProjects.images.compare",
           "when": "view == fnkcshProjects.images && viewItem =~ /^image.*-older/",
           "group": "2_github@4"
-        },
-        {
-          "command": "fnkcshProjects.images.remove",
-          "when": "view == fnkcshProjects.images && viewItem =~ /^hostImage-unused-local/",
-          "group": "3_host@1"
         },
         {
           "command": "fnkcshProjects.images.copyRemoval",
