@@ -15,6 +15,8 @@ export const ui = {
   inputBox: (_opts: { title?: string; value?: string }) => undefined as string | undefined,
   /** Whether the user cancels a cancellable progress (by its title) right away. */
   cancelProgress: (_title: string) => false,
+  /** The Cancel buttons of the cancellable progresses shown, for a test to press later. */
+  cancels: [] as (() => void)[],
   /** Answer for showWarningMessage: one of the buttons, or undefined. */
   warning: (_message: string, _buttons: string[], _options?: { modal?: boolean; detail?: string }) => undefined as string | undefined,
   /** Documents the extension showed through its content providers: uri path -> text. */
@@ -44,6 +46,7 @@ export const ui = {
     this.info = () => undefined;
     this.inputBox = () => undefined;
     this.cancelProgress = () => false;
+    this.cancels = [];
     this.warning = () => undefined;
     this.documents = new Map();
     this.shown = [];
@@ -118,7 +121,11 @@ export const window = {
   showOpenDialog: async () => { const p = ui.openDialog(); return p ? [Uri.file(p)] : undefined; },
   showErrorMessage: async (message: string) => { ui.shown.push({ kind: 'error', message }); return undefined; },
   withProgress: async (opts: { title?: string; cancellable?: boolean }, fn: (p: { report(v: unknown): void }, t: { onCancellationRequested(f: () => void): void }) => unknown) =>
-    fn({ report() {} }, { onCancellationRequested(f) { if (opts.cancellable && ui.cancelProgress(opts.title ?? '')) f(); } }),
+    fn({ report() {} }, { onCancellationRequested(f) {
+      if (!opts.cancellable) return;
+      ui.cancels.push(f);
+      if (ui.cancelProgress(opts.title ?? '')) f();
+    } }),
   createTreeView: (id: string, opts: { treeDataProvider: unknown }) => {
     const view = { visible: false, badge: undefined as unknown, message: undefined as string | undefined, dispose() {}, onDidChangeVisibility: () => disposable };
     trees.set(id, { provider: opts.treeDataProvider, view });
