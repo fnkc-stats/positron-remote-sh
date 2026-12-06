@@ -304,6 +304,37 @@ helper_run_line() { fake_calls docker | grep '^docker run --rm --name '; }
   assert_called docker rm -f -- "$name"
 }
 
+@test "run_helper: oversized stdout and stderr independently refuse and remove the helper" {
+  fake_reply -o '' -- docker ps -a --format
+  fake_reply -s 0 -- docker rm
+  local d stream name
+  d="$(fake_dir docker run)"
+  for stream in 1 2; do
+    printf '#!/usr/bin/env bash\nhead -c 9437184 /dev/zero >&%s\nexit 0\n' "$stream" >"$d/run"
+    chmod +x "$d/run"
+    : >"$FAKE_DIR/calls.log"
+    run call run_helper -o "$BATS_TEST_TMPDIR/out" -e "$BATS_TEST_TMPDIR/err" read alice a 30 0 -- img
+    assert_status 1
+    assert_output_contains 'helper output exceeded 8388608 bytes'
+    [ ! -s "$BATS_TEST_TMPDIR/out" ]
+    [ ! -s "$BATS_TEST_TMPDIR/err" ]
+    name="$(helper_run_line | awk '{print $5}')"
+    assert_called docker rm -f -- "$name"
+  done
+}
+
+@test "run_helper: accepts output exactly at the byte limit" {
+  fake_reply -o '' -- docker ps -a --format
+  local d
+  d="$(fake_dir docker run)"
+  printf '#!/usr/bin/env bash\nhead -c 8388608 /dev/zero\n' >"$d/run"
+  chmod +x "$d/run"
+  run call run_helper -o "$BATS_TEST_TMPDIR/out" read alice a 30 0 -- img
+  assert_status 0
+  [ "$(stat -c '%s' -- "$BATS_TEST_TMPDIR/out")" -eq 8388608 ]
+  refute grep -q '^docker rm' "$FAKE_DIR/calls.log"
+}
+
 @test "run_helper: a helper that never finishes is cut off and removed" {
   fake_reply -o '' -- docker ps -a --format
   sleeper docker run

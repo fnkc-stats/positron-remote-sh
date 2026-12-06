@@ -89,7 +89,7 @@ write_manifest() {
 }
 
 pin() {
-  IMAGE="$REPO@$1" TAG="$REPO:sha256-${1#sha256:}" RECORD="$STAGING/loaded/${1#sha256:}"
+  IMAGE="$REPO@$1" TAG="fnkcsh.local/$REPO:sha256-${1#sha256:}" RECORD="$STAGING/loaded/${1#sha256:}"
 }
 
 # write_index <arch...>: index.json listing manifest.json for each arch; IMAGE pins it.
@@ -423,6 +423,24 @@ EOF
   assert_status 0
   [[ "$stderr" == *"Warning: $TAG names $ID_X, with no record of its upload; loading the checked upload again"* ]]
   assert_called docker image rm --no-prune -- "$TAG"
+  [[ "$(<"$RECORD")" == "$CONFIG" ]]
+}
+
+@test "install-image: positron-remote's image under the shared tag is never removed or retagged by an upload" {
+  # positron-remote loads uploads under <repository>:sha256-<hex>; on the containerd store its load gets another
+  # image ID than ours. Our upload goes under our own tag and leaves that one alone.
+  local shared="$REPO:sha256-${IMAGE##*:}"
+  printf '{"Id":"%s","RepoTags":["%s"]}\n' "$ID_X" "$shared" >"$FAKE_DIR/objects/${shared//\//_}"
+  [[ "$TAG" == "fnkcsh.local/$shared" ]]
+  stream "$W/manifest.json" "$W/config.json" "$W/layer.tgz" >"$W/s"
+  loads_as "$CONFIG"
+  upload "$W/s"
+  assert_status 0
+  [[ "$(reply_field .result)" == '{"installed":true}' ]]
+  [[ "$stderr" != *Warning* ]]
+  refute grep -qE '^docker image rm( |$)' "$FAKE_DIR/calls.log"
+  refute grep -qF -- " $shared" "$FAKE_DIR/calls.log"
+  [[ "$(tar -xOf "$FAKE_DIR/load.tar" manifest.json | jq -c '.[0].RepoTags')" == "[\"$TAG\"]" ]]
   [[ "$(<"$RECORD")" == "$CONFIG" ]]
 }
 

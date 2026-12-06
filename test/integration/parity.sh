@@ -7,12 +7,11 @@
 # stop, remove-check and remove, and checks each reply against its interface in extension/src/protocol.ts
 # (docs/spec.md «Requests») and against positron-remote's outcome for that sequence.
 #
-# The project runs the Positron image as Open sends it: positronImage built on the pinned environment (the image of
-# positron-remote's project template). The test builds that variant (the pinned environment plus the positron.* and
-# r-env.base labels) and pushes it to a local registry, so the host pulls it by digest like a published one.
+# The project runs the published Positron image that Open sends as positronImage. Its r-env.base label matches the
+# project's pinned environment (the image of positron-remote's project template).
 #
-# Fixed names (containers fnkcsh-it-parity-*, user pty, registry port 5000): do not run this next to another copy of
-# itself on one Docker host.
+# Fixed names (containers fnkcsh-it-parity-*, user pty): do not run this next to another copy of itself on one Docker
+# host.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -21,15 +20,12 @@ REPO="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$REPO/test/helpers/versions.bash"
 # Node of extension/.nvmrc (type stripping, so the driver runs the extension's TypeScript without a build)
 NODE=node:22.18.0-bookworm@sha256:3266bc9e8bee1acc8a77386eefaf574987d2729b8c5ec35b0dbd6ddbc40b0ce2
-REGISTRY=registry:3@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c
 # The environment image of positron-remote's project template (project-template/container.json @ 9ff6fca)
 ENV_IMAGE=ghcr.io/fnkc-stats/r-env@sha256:13f9a16cc0fdae21e96a08d3fb7b1e937360de80991c0318ac7dda512514e24d
-VARIANT_REPO=localhost:5000/r-env-positron
-POSITRON_VERSION=2026.01.0-1
-POSITRON_COMMIT=0123456789abcdef0123456789abcdef01234567
+# The published Positron build used by test/integration/connect.sh.
+POSITRON_IMAGE=ghcr.io/fnkc-stats/r-env@sha256:9c100ee5a4d6d6641e6e370a6e8510a70c95b72764dce2575496d2fe0a2f72c2
 SRV=fnkcsh-it-parity-server
 CLI=fnkcsh-it-parity-client
-REG=fnkcsh-it-parity-registry
 NET=fnkcsh-it-parity-net
 USER_NAME=pty
 PROJECT=paritydemo
@@ -48,7 +44,7 @@ remove_project_objects() {
   done
 }
 cleanup() {
-  docker rm -f -- "$CLI" "$SRV" "$REG" >/dev/null 2>&1 || true
+  docker rm -f -- "$CLI" "$SRV" >/dev/null 2>&1 || true
   remove_project_objects
   docker network rm -- "$NET" >/dev/null 2>&1 || true
   [[ -z "$work" ]] || rm -rf -- "$work"
@@ -67,31 +63,16 @@ sx() { docker exec -i -- "$SRV" "$@"; }
 cleanup
 work="$(mktemp -d)"
 
-step "environment image and its Positron variant in a local registry"
+step "pull the pinned environment and its published Positron build"
 docker pull --platform linux/amd64 -- "$ENV_IMAGE" >/dev/null
-# Every fixture container has --memory: the capacity check counts a running container without a limit as the whole host.
-docker run -d --name "$REG" --memory 128m -p 127.0.0.1:5000:5000 -- "$REGISTRY" >/dev/null
-up=0
-for _ in $(seq 30); do
-  if curl -fsS -o /dev/null http://127.0.0.1:5000/v2/; then
-    up=1
-    break
-  fi
-  sleep 1
-done
-((up)) || fail "the local registry did not start"
-printf 'FROM %s\n' "$ENV_IMAGE" | docker build -q --platform linux/amd64 \
-  --label "positron.version=$POSITRON_VERSION" --label "positron.commit=$POSITRON_COMMIT" \
-  --label "r-env.base=$ENV_IMAGE" -t "$VARIANT_REPO:parity" - >/dev/null
-docker push -q -- "$VARIANT_REPO:parity" >/dev/null
-variant="$(docker image inspect -f '{{json .RepoDigests}}' -- "$VARIANT_REPO:parity" |
-  jq -r --arg r "$VARIANT_REPO@" 'map(select(startswith($r))) | first // ""')"
-[[ "$variant" =~ ^localhost:5000/r-env-positron@sha256:[0-9a-f]{64}$ ]] || fail "variant digest: $variant"
-# Only the pin remains, as on a host that pulled the published image
-docker image rm -- "$VARIANT_REPO:parity" >/dev/null
-docker pull -q -- "$variant" >/dev/null
-echo "variant: $variant"
+docker pull --platform linux/amd64 -- "$POSITRON_IMAGE" >/dev/null
+labels="$(docker image inspect -f '{{json .Config.Labels}}' -- "$POSITRON_IMAGE")"
+positron_version="$(jq -er '."positron.version" | strings' <<<"$labels")" || fail "missing positron.version on $POSITRON_IMAGE"
+positron_commit="$(jq -er '."positron.commit" | strings' <<<"$labels")" || fail "missing positron.commit on $POSITRON_IMAGE"
+[[ "$positron_version" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]+-[0-9]+$ && "$positron_commit" =~ ^[0-9a-f]{40}$ ]] ||
+  fail "invalid Positron build labels on $POSITRON_IMAGE"
 
+# Every fixture container has --memory: the capacity check counts a running container without a limit as the whole host.
 step "server container with the bash server"
 docker network create -- "$NET" >/dev/null
 docker run -d --name "$SRV" --memory 512m --hostname "$SRV" --network "$NET" -v /var/run/docker.sock:/var/run/docker.sock \
@@ -120,8 +101,8 @@ sx chown -R root:root /bundle
 sx ssh-keygen -A >/dev/null
 sx mkdir -p /run/sshd
 sx /bundle/server/install.sh >/dev/null
-jq -n --arg keys "$ETC/keys" --arg env "${ENV_IMAGE%@*}" --arg variant "$VARIANT_REPO" '{
-  allowedImages: [$env, $variant], keysDir: $keys, limits: {memory: "2g", cpus: "1", pids: 512}, idleMinutes: 0,
+jq -n --arg keys "$ETC/keys" --arg env "${ENV_IMAGE%@*}" '{
+  allowedImages: [$env], keysDir: $keys, limits: {memory: "2g", cpus: "1", pids: 512}, idleMinutes: 0,
   maxProjectsPerUser: 2, pullImages: false, requireProvenance: false, reserveMemory: "1g"
 }' | sx sh -c "cat >$ETC/agent.json"
 sx "$P/fnkc-ctl" admin check-config >/dev/null || fail "check-config"
@@ -150,8 +131,8 @@ if ! docker exec \
   -e "PARITY_SSH=fnkcsh@$SRV" -e PARITY_SSH_KEY=/root/.ssh/id_ed25519 -e "PARITY_USER=$USER_NAME" \
   -e "PARITY_PROJECT=$PROJECT" -e "PARITY_REPOSITORY=ssh://git@git.example.invalid/$USER_NAME/$PROJECT.git" \
   -e "PARITY_OTHER_REPOSITORY=ssh://git@git.example.invalid/someone/$PROJECT.git" \
-  -e "PARITY_IMAGE=$ENV_IMAGE" -e "PARITY_VARIANT=$variant" -e PARITY_REVISION=1111111111111111111111111111111111111111 \
-  -e "PARITY_POSITRON_VERSION=$POSITRON_VERSION" -e "PARITY_POSITRON_COMMIT=$POSITRON_COMMIT" \
+  -e "PARITY_IMAGE=$ENV_IMAGE" -e "PARITY_VARIANT=$POSITRON_IMAGE" -e PARITY_REVISION=1111111111111111111111111111111111111111 \
+  -e "PARITY_POSITRON_VERSION=$positron_version" -e "PARITY_POSITRON_COMMIT=$positron_commit" \
   -- "$CLI" node --disable-warning=ExperimentalWarning /work/test/integration/parity/driver.mts; then
   # The transport keeps only the reply: show the server's stderr for a plain list and the user's containers
   echo '--- list over plain ssh, with the server stderr'

@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { after, before, mock, test } from 'node:test';
 import { CAPABILITIES, PROTOCOL_VERSION } from '../src/protocol.ts';
+import { SETTING_KEYS } from '../src/client/config.ts';
 import * as vscode from './fake-vscode.ts';
 
 const ROOT = join(__dirname, '..', '..');
@@ -106,9 +107,20 @@ test('the extension registers exactly the commands package.json contributes', ()
 
 test('every setting the extension reads is declared in package.json', () => {
   const src = readFileSync(join(ROOT, 'src', 'extension.ts'), 'utf8');
-  const keys = /for \(const k of \[([^\]]+)\]\)/.exec(src)![1].match(/'([^']+)'/g)!.map((k) => k.slice(1, -1));
+  assert.match(src, /for \(const k of SETTING_KEYS\)/, 'settingValues reads SETTING_KEYS');
   const declared = Object.keys(manifest.contributes.configuration.properties ?? manifest.contributes.configuration[0].properties);
-  for (const k of [...keys, 'idleMinutes']) assert.ok(declared.includes(`fnkcshProjects.${k}`), `setting fnkcshProjects.${k} is not declared`);
+  for (const k of SETTING_KEYS) assert.ok(declared.includes(`fnkcshProjects.${k}`), `setting fnkcshProjects.${k} is not declared`);
+});
+
+test('no local Docker mode in the package: its settings, commands and scripts are gone (decision 7)', () => {
+  const declared = Object.keys(manifest.contributes.configuration.properties ?? manifest.contributes.configuration[0].properties);
+  for (const k of ['localEngine', 'wslDistro', 'idleMinutes']) assert.ok(!declared.includes(`fnkcshProjects.${k}`), `setting ${k} is still declared`);
+  const commands = (manifest.contributes.commands as { command: string }[]).map((c) => c.command);
+  for (const c of ['fnkcshProjects.setupWindows', 'fnkcshProjects.images.remove']) assert.ok(!commands.includes(c), `command ${c} is still contributed`);
+  // The package ships only what .vscodeignore lets through: nothing in package.json may name another file of it
+  const shipped = readFileSync(join(ROOT, '.vscodeignore'), 'utf8').split('\n').filter((l) => l.startsWith('!')).map((l) => l.slice(1));
+  assert.deepEqual(shipped.filter((f) => /\.(ps1|sh)$/.test(f)), [], 'no setup scripts are packaged');
+  assert.doesNotMatch(JSON.stringify(manifest), /setup-wsl|\.ps1|colima/i);
 });
 
 test('Build Environment: an environment and a Positron release, a dispatched run, the published image found by its tag', async () => {

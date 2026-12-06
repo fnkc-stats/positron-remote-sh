@@ -181,6 +181,44 @@ iso_s() {
   [[ "$(reply_field '.result[1] | has("busy")')" == false ]]
 }
 
+@test "list: running containers' idle files are read concurrently" {
+  set_config '.idleMinutes = 120'
+  containers "$(ctr "$NAME" alice proj true)" "$(ctr fnkcsh-alice-other alice other true)" \
+    "$(ctr fnkcsh-alice-slow alice slow true)"
+  fake_reply -o '' -- docker stats
+  fake_reply -o 'no_window=0' -s 124 -- docker exec -- fnkcsh-alice-slow
+
+  local fixture
+  fixture="$(fake_dir docker exec -- "$NAME")/run"
+  cat >"$fixture" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+shopt -s inherit_errexit
+
+case "$3" in
+  fnkcsh-alice-proj) self=proj peer=other busy=1 ;;
+  fnkcsh-alice-other) self=other peer=proj busy=0 ;;
+  *) exit 99 ;;
+esac
+: >"$FAKE_DIR/$self.started"
+# Each successful read requires the other read to have started before it finishes.
+for ((attempt = 0; attempt < 100; attempt++)); do
+  if [[ -f "$FAKE_DIR/$peer.started" ]]; then
+    printf 'no_window=0\nbusy=%s\n' "$busy"
+    exit 0
+  fi
+  sleep 0.05
+done
+exit 1
+SH
+  chmod +x -- "$fixture"
+  cp -- "$fixture" "$(fake_dir docker exec -- fnkcsh-alice-other)/run"
+
+  run --separate-stderr gateway 'agent list'
+  assert_status 0
+  [[ "$(reply_field '[.result[] | [.project, .busy]]')" == '[["proj",true],["other",false],["slow",null]]' ]]
+}
+
 @test "list: quiet without a window: the idle rule comes first; idleCheckSeconds scales the times" {
   set_config '.idleMinutes = 120 | .idleCheckSeconds = 30'
   containers "$(ctr "$NAME" alice proj true)"

@@ -31,7 +31,7 @@
 | `check-config [файл]` | Действующие настройки с подставленными значениями по умолчанию (JSON); предупреждения о неизвестных ключах — с подсказкой, на какой ключ похоже; код 1 и причина, если файл неверен. Root не нужен. |
 | `resolve-image <репозиторий@sha256:…>` | Печатает неизменяемый ID разрешённого и проверенного образа на этом хосте или отказывает с причиной ([подробно](operations.md#резервные-копии-и-восстановление-сервера)). Если запись о загрузке недоступна, команда предлагает повторить запуск через `sudo`. |
 | `record-image <репозиторий@sha256:…>` | Записывает ID образа, загруженного без записи о загрузке, если его использует ровно такой контейнер проекта; запись от имени служебной учётной записи. |
-| `support-export` | Есть в positron-remote; в этом выпуске ещё нет. |
+| `support-export [--since <время>] [--identifiers] [--json]` | Обезличенная выдержка из журнала запросов за последние сутки. `--since` задаёт начало периода в формате `journalctl`, `--json` выдаёт JSON, `--identifiers` включает исходные поля журнала ([подробно](operations.md#журнал-запросов)). |
 
 ## Запросы шлюза
 
@@ -91,7 +91,7 @@ positron-remote, которых здесь нет).
 | `pullImages` | `false` | Пробовать `docker pull` недостающего образа до загрузки с клиента. |
 | `imageStagingDir` | `~/.cache/fnkc-ctl/images` | Где принимаются и проверяются загруженные образы; в `loaded/` — ID каждого загруженного образа. |
 | `imageReserve`, `maxUnpackedImage`, `maxImageStorage` | `2g`, `64g`, `128g` | Свободное место, которое загрузка оставляет; наибольший распакованный образ; сколько места могут занимать образы. |
-| `lockDir` | `~/.cache/fnkc-ctl/locks` | Каталог блокировок; один на демон Docker. |
+| `lockDir` | `~/.cache/fnkc-ctl/locks` | Каталог блокировок, один на демон Docker. Владелец — служебная учётная запись, права — `0700`. |
 | `extraHosts` | `{}` | Имена хостов для контейнеров (`--add-host`), например только из DNS VPN. |
 | `cranMirror` | `https://mirror.truenetwork.ru/CRAN/` | Зеркало CRAN для пакетов, которых нет в образе. |
 | `requireProvenance` | `true`, если задан `keysDir` | Требовать GitHub Artifact Attestation образа перед созданием контейнера. |
@@ -144,7 +144,7 @@ positron-remote, которых здесь нет).
 | Метки | `fnkcsh.managed=1`, `fnkcsh.user`, `fnkcsh.project`, …; тома восстановления — `fnkcsh.restore`; вспомогательные — `fnkcsh.helper*` |
 | Тома восстановления | `fnkcsh.restore.<имя>` |
 | Блокировки | `<lockDir>/{host,project-<user>-<project>,image-upload,image-store,restore-<имя>}.kernel` |
-| Загруженные образы | тег `<repository>:sha256-<digest>`, запись `<imageStagingDir>/loaded/<digest>` |
+| Загруженные образы | собственный тег `fnkcsh.local/<registry>/<path>:sha256-<digest>` (не общий с positron-remote `<repository>:sha256-<digest>`), запись `<imageStagingDir>/loaded/<digest>` |
 | Журнал | `journalctl -t fnkc-ctl-sh` |
 
 ## Скрипты

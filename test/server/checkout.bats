@@ -222,7 +222,7 @@ refute_read() {
   helper_out "$REPOSITORY" "$REV" "{\"image\": \"$PIN\"}"
   # An uploaded tag without a record: not trusted.
   local tag
-  tag="ghcr.io/fnkc-stats/r-env:sha256-$(printf 'f%.0s' {1..64})"
+  tag="fnkcsh.local/ghcr.io/fnkc-stats/r-env:sha256-$(printf 'f%.0s' {1..64})"
   printf '%s\n' "$IMG" >>"$FAKE_DIR/image-ids"
   jq -cn --arg id "$IMG" --arg t "$tag" '{Id: $id, Created: "2026-09-01", RepoDigests: [], RepoTags: [$t]}' |
     tee "$FAKE_DIR/obj/image/$IMG" >"$FAKE_DIR/obj/image/${tag//\//_}"

@@ -63,6 +63,10 @@ on Windows; checked by `fnkc doctor`). `fnkc` runs under macOS's bash 3.2 as wel
    account `fnkcsh`, `/opt/fnkc-ctl-sh` (releases, `current`), `/etc/fnkc-ctl-sh` (`agent.json`, `keys/`,
    `trusted-root.jsonl`), journal tag and `authorized_keys` marker `fnkc-ctl-sh`. The program keeps the name `fnkc-ctl`
    (decision 6).
+9. **Own upload tag (user, 2026-12-03; R147):** uploads are loaded under `fnkcsh.local/<registry>/<path>:sha256-<hex>`,
+   not positron-remote's shared `<repository>:sha256-<hex>`: on the containerd image store the two tools' loads of one
+   upload get different image IDs, so a shared tag would look moved and each would untag the other's image. Layers stay
+   shared (no extra space); no migration (decision 4).
 
 ## Parallel work rules
 

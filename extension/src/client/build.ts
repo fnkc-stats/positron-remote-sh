@@ -1,4 +1,4 @@
-// The Positron server for an R environment, on request (fnkc-ctl build, the extension's Build Environment): starts
+// The Positron server for an R environment, on request (the extension's Build Environment): starts
 // the positron workflow of the infrastructure repository on GitHub with an environment image (what container.json
 // pins) and a Positron version, follows the run, and returns the published image (positron-<version>-<environment
 // digest>, see variant.ts). Projects on that environment then open from that Positron by themselves; nothing is
@@ -47,7 +47,7 @@ export async function gh(args: string[]): Promise<string> {
 export function buildRequest(req: Partial<BuildRequest>): string {
   const positron = req.positron ?? '<Positron version>';
   return `Please build the environment ${req.environment ?? '<environment image or R series>'} for Positron ${positron} ` +
-    `(FNKC Projects SH: Build Environment, or: fnkc-ctl build ${req.environment ?? '<environment>'} --positron ${positron}).`;
+    '(FNKC Projects SH: Build Environment).';
 }
 
 /** This computer cannot start builds: what is missing, for whom the fix is, and the request for an administrator. */
@@ -181,8 +181,8 @@ export class WatchStopped extends Error {
 
 /**
  * Waits for the run to finish (a few minutes: one layer on the environment) and returns the published image.
- * Stopping the wait (signal) rejects with WatchStopped and leaves the run going: fnkc-ctl build --wait <run id>
- * (or finishBuild with the same run id) waits again.
+ * Stopping the wait (signal) rejects with WatchStopped and leaves the run going: finishBuild with the same run id
+ * waits again.
  */
 export async function finishBuild(cfg: ClientConfig, req: BuildRequest, runId: number, log: Logger, signal?: AbortSignal): Promise<string> {
   const repo = repository(cfg);

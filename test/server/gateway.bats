@@ -43,7 +43,10 @@ ISO='^"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z"$'
 
 @test "not an agent command: Error on stderr, exit 1, no reply, journalled" {
   local cmd
-  for cmd in '' 'ls -la' 'agentping' 'fnkc-ctl fnkc-ctl agent ping' 'sh -c id' "$(printf 'x%.0s' {1..5000})"; do
+  run --separate-stderr gateway 'ls -la'
+  assert_status 1
+  [[ -z "$output" && "$stderr" == "Error: unsupported command: "*'connect <project>'* ]]
+  for cmd in '' 'agentping' 'fnkc-ctl fnkc-ctl agent ping' 'sh -c id' "$(printf 'x%.0s' {1..5000})"; do
     run --separate-stderr gateway "$cmd"
     assert_status 1
     [[ -z "$output" && "$stderr" == "Error: unsupported command: "* ]]
@@ -58,9 +61,33 @@ ISO='^"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z"$'
     run --separate-stderr gateway "$cmd"
     assert_status 1
     [[ "$(reply_field '[.ok, .code]')" == '[false,"unknown-command"]' ]]
-    [[ "$(reply_field .error)" == '"unknown agent command: '* ]]
+    local error
+    error="$(reply_field .error)"
+    [[ "$error" == '"unknown agent command: '* && "$error" == *'connect <project>'* ]]
+    [[ "$error" != *', list,'* ]]
   done
   journal_lines | grep -q 'command=frobnicate .*result=error code=unknown-command'
+}
+
+@test "agent --help lists installed requests without dispatching them" {
+  rm -f -- "$GW/requests/list.sh"
+  run --separate-stderr gateway 'fnkc-ctl agent --help' <<<'unread input'
+  assert_status 0
+  local usage
+  usage="$(reply_field .result.usage)"
+  [[ "$usage" == *'connect <project>'* && "$usage" == *'stop <project> [<repository>]'* ]]
+  [[ "$usage" != *', list,'* && -z "$stderr" ]]
+  [[ "$(journal_lines)" == *'command=--help '*result=ok* ]]
+
+  run --separate-stderr gateway 'agent --help ping'
+  assert_status 1
+  [[ "$(reply_field .error)" == '"too many arguments"' ]]
+
+  rm -f -- "$GW_KEYS/alice.pub"
+  run --separate-stderr gateway 'agent --help'
+  assert_status 1
+  [[ "$(reply_field .error)" == *"no SSH key for user 'alice' on this host"* ]]
+  refute_called docker
 }
 
 @test "wrong word counts: src/serve.ts messages without a code" {

@@ -1,6 +1,6 @@
 // Delete Project: what a stopped project would lose (agent remove-check), the report the user reads before deciding,
 // and the deletion itself with this computer's SSH entries for the project. The extension and the CLI share it.
-import { legacySshAlias, sshAlias } from '../layout.ts';
+import { sshAlias } from '../layout.ts';
 import type { Logger } from '../log.ts';
 import type { RemovalCheck } from '../protocol.ts';
 import { checkProject } from '../validate.ts';
@@ -23,7 +23,7 @@ export async function checkRemoval(cfg: ClientConfig, project: string, host: str
 export async function deleteProject(cfg: ClientConfig, check: RemovalCheck, host: string, log: Logger): Promise<string[]> {
   const { removed } = await transport(cfg, host, log).remove(check.project, check.fingerprint);
   await removeProjectSshEntries(cfg.sshDir, cfg.cacheDir, check.project, host,
-    [sshAlias(check.project, host, cfg.hosts), legacySshAlias(check.project, host)]);
+    [sshAlias(check.project, host, cfg.hosts)]);
   return removed;
 }
 

@@ -55,6 +55,8 @@
 # image-provenance-v1: provenance_verify before any create or replacement (step 5).
 # fnkc-capabilities: explicit-snapshot-v1 project-locks-v1 discard-replacement-v1 image-provenance-v1 resumable-init-v1
 source "$FNKC_LIB/request.sh"
+# shellcheck source=server/lib/keys.sh
+source "$FNKC_LIB/keys.sh"
 # shellcheck source=server/lib/lock.sh
 source "$FNKC_LIB/lock.sh"
 # shellcheck source=server/lib/images.sh
@@ -76,17 +78,6 @@ readonly READY_HEALTH='kill -0 "$(cat /run/fnkc-sshd.pid)" && /usr/sbin/sshd -t'
 readonly ID_RE='[0-9a-f]{64}' IMAGE_ID_RE='sha256:[0-9a-f]{64}'
 
 # --- helpers ----------------------------------------------------------------------------------------------------
-
-# enrolled_key: the user's key as serve.sh reads it (first 16 KiB, trimmed), checked; empty when gone or invalid.
-enrolled_key() {
-  local file="$FNKC_KEYS_DIR/$FNKC_USER.pub" key
-  [[ -f "$file" && -r "$file" ]] || return 0
-  key="$(head -c 16385 -- "$file" 2>/dev/null)" || return 0
-  key="${key#"${key%%[![:space:]]*}"}"
-  key="${key%"${key##*[![:space:]]}"}"
-  grammar_value sshkey "$key" || return 0
-  printf '%s' "$key"
-}
 
 # repository_name <repository>: the last path part without .git (repository.ts repositoryName).
 repository_name() {
@@ -176,7 +167,9 @@ not_ready() {
 # admit_and_start: under the host lock. The key again (an offboarding may have run since the request began), then
 # admission and docker start of the checked container ID.
 admit_and_start() {
-  [[ "$(enrolled_key)" == "$key" ]] || fail "no SSH key for user '$FNKC_USER' on this host"
+  if ! enrolled_key "$FNKC_KEYS_DIR" "$FNKC_USER" || [[ "$GRAMMAR_VALUE" != "$key" ]]; then
+    fail "no SSH key for user '$FNKC_USER' on this host"
+  fi
   capacity_admit "$FNKC_USER" "$HOST_MEMORY"
   docker_ok -- start -- "$id" >/dev/null
 }
@@ -313,8 +306,8 @@ check_value version "${f[5]}"
 version="$GRAMMAR_VALUE"
 check_value commit "${f[6]}"
 commit="$GRAMMAR_VALUE"
-key="$(enrolled_key)"
-[[ -n "$key" ]] || fail "no SSH key for user '$FNKC_USER' on this host"
+enrolled_key "$FNKC_KEYS_DIR" "$FNKC_USER" || fail "no SSH key for user '$FNKC_USER' on this host"
+key="$GRAMMAR_VALUE"
 run="${variant:-$image}"
 discard=false
 [[ "${f[10]}" != 1 ]] || discard=true
@@ -405,7 +398,7 @@ img="$DOCKER_OUT"
 jq -e 'type == "array" and length == 1 and (.[0] | type) == "object"' <<<"$img" >/dev/null 2>&1 ||
   die "cannot inspect image: unexpected output from docker"
 arch="$(image_arch "$img")"
-[[ "$arch" == "$HOST_ARCH" ]] || fail 'image architecture differs from host; use a native image or the remote server'
+[[ "$arch" == "$HOST_ARCH" ]] || fail "project image architecture $arch does not match server architecture $HOST_ARCH; use an image built for $HOST_ARCH"
 if [[ -n "$variant" ]]; then
   base="$(jq -r --arg k "$IMAGE_LABEL_BASE" '.[0].Config.Labels // {} | .[$k] // "" | strings' <<<"$img")"
   if [[ "$base" != "$image" ]]; then

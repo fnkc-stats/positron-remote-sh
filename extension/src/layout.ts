@@ -16,9 +16,6 @@ export function sshAlias(project: string, host: string, hosts: readonly { name: 
   return hosts.find((h) => h.ssh)?.name === host ? project : `${host}-${project}`;
 }
 
-/** The name of fnkc-ctl 0.3 and before, still recognized for windows opened with it. */
-export const legacySshAlias = (project: string, host: string) => `fnkc-${host}--${project}`;
-
 export const projectFolder = (project: string) => `${CONTAINER_HOME}/${project}`;
 
 /** Labels of environment images (env/Dockerfile): the Positron build whose server the image contains. */

@@ -38,17 +38,17 @@ test('opening the same project on another host leaves the first window identity 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('windows opened under the old name are still recognized; reopening replaces the old entry', () => {
+test('an entry counts only under the alias its metadata names: no positron-remote 0.3 name (fnkc-<host>--<project>)', () => {
   const dir = mkdtempSync(join(tmpdir(), 'pctl-alias-'));
   try {
     mkdirSync(join(dir, 'fnkcsh'));
     writeFileSync(join(dir, 'fnkcsh', 'fnkc-local--study.json'), JSON.stringify({ project: 'study', host: 'local' }));
     writeFileSync(join(dir, 'fnkcsh', 'fnkc-local--study.conf'), 'Host fnkc-local--study\n');
-    assert.deepEqual(connectionOfAlias(dir, 'fnkc-local--study'), { project: 'study', host: 'local' });
-    assert.equal(connectionOfAlias(dir, 'local-study'), undefined);
+    assert.equal(connectionOfAlias(dir, 'fnkc-local--study'), undefined);
     writeSshConfig(dir, 'study', 'local', { alias: 'local-study', project: 'study', port: 4000, knownHosts: join(dir, 'fnkcsh', 'k'), hostKey: 'ssh-ed25519 AAAA' });
     assert.deepEqual(connectionOfAlias(dir, 'local-study'), { project: 'study', host: 'local' });
-    assert.ok(!existsSync(join(dir, 'fnkcsh', 'fnkc-local--study.conf')));
+    // An Open does not touch a file it did not write under another name
+    assert.ok(existsSync(join(dir, 'fnkcsh', 'fnkc-local--study.conf')));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

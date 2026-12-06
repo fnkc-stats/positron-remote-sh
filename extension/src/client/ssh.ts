@@ -1,6 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { CONTAINER_USER, legacySshAlias } from '../layout.ts';
+import { CONTAINER_USER } from '../layout.ts';
 import { withLock } from '../lock.ts';
 import { checkProject, checkSshKey } from '../validate.ts';
 
@@ -167,10 +167,6 @@ export function writeSshConfig(sshDir: string, project: string, hostName: string
   writeAtomic(c.knownHosts, `${alias} ${checkSshKey(c.hostKey).split(' ').slice(0, 2).join(' ')}\n`);
   writeAtomic(join(dir, `${alias}.conf`), sshConfigEntry(project, hostName, c));
   writeAtomic(join(dir, `${alias}.json`), JSON.stringify({ project, host: hostName, alias }));
-  // The same project and host under the name of older versions: no second entry in the Remote Explorer. Only if its
-  // metadata says so: that name can also be another project's current alias ("fnkc-team--study" on the team server)
-  const legacy = legacySshAlias(project, hostName);
-  if (legacy !== alias) removeOwnSshConfig(sshDir, legacy, project, hostName);
   return include ? addSshInclude(sshDir) : undefined;
 }
 
@@ -186,7 +182,7 @@ export function withSshEntries<T>(cacheDir: string, work: () => T | Promise<T>):
 
 /**
  * Removes the entry `alias` only if its metadata names exactly this project and host: a name can also be another
- * project's (a legacy alias equals a current one, "local-x" here equals "x" on another host). Call under withSshEntries.
+ * project's ("local-x" here equals "x" on another host). Call under withSshEntries.
  */
 export function removeOwnSshConfig(sshDir: string, alias: string, project: string, hostName: string): boolean {
   const owner = connectionOfAlias(sshDir, alias);
@@ -195,7 +191,7 @@ export function removeOwnSshConfig(sshDir: string, alias: string, project: strin
   return true;
 }
 
-/** Delete Project on this computer: the project's entries under its current and legacy names, if they are its own. */
+/** Delete Project on this computer: the project's entries under these names, if they are its own. */
 export function removeProjectSshEntries(sshDir: string, cacheDir: string, project: string, hostName: string, aliases: string[]): Promise<void> {
   return withSshEntries(cacheDir, () => { for (const a of new Set(aliases)) removeOwnSshConfig(sshDir, a, project, hostName); });
 }
@@ -238,7 +234,7 @@ export function connectionOfAlias(sshDir: string, alias: string): { project: str
   try {
     const v = JSON.parse(readFileSync(join(sshDir, SSH_ENTRY_DIR, `${alias}.json`), 'utf8')) as { project: string; host: string; alias?: string };
     checkProject(v.project);
-    if ((v.alias ?? legacySshAlias(v.project, v.host)) !== alias) return undefined;
+    if (v.alias !== alias) return undefined;
     return { project: v.project, host: v.host };
   } catch { return undefined; }
 }

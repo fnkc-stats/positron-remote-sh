@@ -11,7 +11,8 @@
 #   images_check <image>              checkImage: pinned form and repository in allowedImages, or die
 #   images_repository <image>         the repository: the part before "@", minus a ":tag"
 #   images_pin <image>                <repository>@sha256:<hex>, as project containers are pinned (pinOf)
-#   images_uploaded_tag <image>       <repository>:sha256-<hex>, the tag an upload is loaded under (uploadedTag)
+#   images_uploaded_tag <image>       fnkcsh.local/<registry>/<path>:sha256-<hex>, the tag an upload is loaded under
+#                                     (uploadedTag, in a name space only fnkc-ctl uses; see IMAGES_UPLOAD_NS)
 #   images_loaded_record <image>      <imageStagingDir>/loaded/<hex>, this host's record of loading the upload
 #   image_inspect <reference>         one image's inspect object, or nothing when Docker has no such image
 #   image_on_host <image>             how the host holds the pinned image (imageOnHost); sets IMAGE_STATE, see below
@@ -85,6 +86,12 @@ readonly IMAGES_ID_RE='sha256:[0-9a-f]{64}'
 readonly IMAGES_REF_RE='[a-z0-9][a-z0-9._/:-]*(@sha256:[0-9a-f]{64}|:sha256-[0-9a-f]{64})'
 # Docker inspects at most this many objects per call (docker.ts images).
 readonly IMAGES_INSPECT_CHUNK=200
+# Uploads are loaded under fnkcsh.local/<registry>/<path>:sha256-<hex>, never under positron-remote's shared
+# <repository>:sha256-<hex>: on the containerd image store a load writes its own manifest, so two tools loading one
+# upload get different image IDs, and a shared tag would look moved to each (docs/plan.md decision 9). ".local" is the
+# mDNS name space (RFC 6762), never a public registry, and nothing is ever pushed to or pulled from this name. Layers
+# stay shared, so the own tag costs no space.
+readonly IMAGES_UPLOAD_NS=fnkcsh.local
 
 declare -a IMAGES_RUN_AS=()
 IMAGE_STATE='' IMAGE_ID='' IMAGE_TAG='' IMAGE_RECORDED='' IMAGE_STRAY_ID=''
@@ -92,17 +99,19 @@ IMAGE_PROVENANCE_OK=false
 ENV_ID='' ENV_TRUSTED=false
 RECORD_STATE='' RECORD_ERROR='' RECORD_CONTAINERS=''
 
-# pinsOf on one inspect object: the digests it was pulled by and the upload tags it carries, both only in the
-# allowed repositories, as repository@sha256:<hex>, sorted and unique. $allowed: the allowedImages array.
+# pinsOf on one inspect object: the digests it was pulled by and our upload tags it carries, both only in the
+# allowed repositories, as repository@sha256:<hex>, sorted and unique. $allowed: _images_allowed_json, {repos: the
+# allowedImages array, tags: {<upload tag repository>: <allowed repository>}}. positron-remote's shared upload tags
+# (<repository>:sha256-<hex>) are no pins here: this host neither trusts, lists nor removes them.
 # shellcheck disable=SC2016 # a jq program, not shell
 readonly IMAGES_PINS_JQ='
   def pins($allowed):
     ([(.RepoDigests // [])[] | strings
-      | capture("\\A(?<r>[^@]+)@(?<d>sha256:[0-9a-f]{64})\\z") | select(.r as $r | any($allowed[]; . == $r))
+      | capture("\\A(?<r>[^@]+)@(?<d>sha256:[0-9a-f]{64})\\z") | select(.r as $r | any($allowed.repos[]; . == $r))
       | "\(.r)@\(.d)"]
      + [(.RepoTags // [])[] | strings
-      | capture("\\A(?<r>.+):sha256-(?<h>[0-9a-f]{64})\\z") | select(.r as $r | any($allowed[]; . == $r))
-      | "\(.r)@sha256:\(.h)"])
+      | capture("\\A(?<t>.+):sha256-(?<h>[0-9a-f]{64})\\z") | select(.t as $t | $allowed.tags | has($t))
+      | "\($allowed.tags[.t])@sha256:\(.h)"])
     | unique;'
 
 # isProjectContainer and containerPin (image-store.ts) on one container inspect object. Label values are checked
@@ -144,9 +153,23 @@ images_pin() {
   printf '%s@%s\n' "$(images_repository "$1")" "${1##*@}"
 }
 
+# _images_upload_repo <repository>: the repository part of its upload tag, fnkcsh.local/<registry>/<path>. The first
+# component is the registry when Docker reads it as one (a "/" follows it and it has a "." or ":" or is localhost),
+# else docker.io. A registry port's ":" becomes "_", which no allowed repository has (images_check), so two
+# repositories never share an upload tag.
+_images_upload_repo() {
+  local repository="$1" first
+  first="${repository%%/*}"
+  if [[ "$repository" == */* && ("$first" == *[.:]* || "$first" == localhost) ]]; then
+    printf '%s/%s%s\n' "$IMAGES_UPLOAD_NS" "${first//:/_}" "${repository#"$first"}"
+  else
+    printf '%s/docker.io/%s\n' "$IMAGES_UPLOAD_NS" "$repository"
+  fi
+}
+
 images_uploaded_tag() {
   local digest="${1##*@}"
-  printf '%s:sha256-%s\n' "$(images_repository "$1")" "${digest#sha256:}"
+  printf '%s:sha256-%s\n' "$(_images_upload_repo "$(images_repository "$1")")" "${digest#sha256:}"
 }
 
 images_loaded_record() {
@@ -350,8 +373,15 @@ _images_managed_containers() {
   _images_inspect_all container "${list[@]}"
 }
 
+# _images_allowed_json: {repos: allowedImages, tags: {<upload tag repository>: <allowed repository>}}; when two
+# spellings of one Docker repository (r-env, docker.io/r-env) share an upload tag repository, the first listed wins.
 _images_allowed_json() {
-  jq -c '.allowedImages' <<<"$CFG_JSON"
+  local a
+  local -a pairs=()
+  for a in "${CFG_ALLOWED_IMAGES[@]}"; do pairs+=("$a" "$(_images_upload_repo "$a")"); done
+  jq -cn '$ARGS.positional as $p | {repos: [$p[range(0; $p | length; 2)]],
+    tags: ([range(0; $p | length; 2) as $i | {key: $p[$i + 1], value: $p[$i]}] | reverse | from_entries)}' \
+    --args "${pairs[@]}" # allowedImages entries start with [a-z0-9] (config.sh), never read as options
 }
 
 images_pins_of() {
@@ -447,13 +477,21 @@ images_record_existing() {
 # (agent.ts environment: 20 and 35 minutes).
 readonly IMAGES_PULL_TIMEOUT=1200 IMAGES_STORE_LOCK_TIMEOUT=2100
 
+# Keep the environment warning in the start request's journal as well as the existing log.
+_images_environment_warn() {
+  log warning "$*"
+  if [[ -n "${FNKC_REQ_DIR-}" ]] && declare -F journal_warn >/dev/null; then
+    journal_warn "$*" || true
+  fi
+}
+
 # _images_untag_stray <image>: untagStray for IMAGE_TAG naming IMAGE_STRAY_ID, not the pulled image in use.
 _images_untag_stray() {
   local image="$1" tag="$IMAGE_TAG" stray="$IMAGE_STRAY_ID" what why nl=$'\n'
   what="$tag names $stray, not the image Docker pulled for $image, which is used"
   docker_capture -- image rm --no-prune -- "$tag"
   if ((DOCKER_STATUS == 0)); then
-    log warning "$what; the stray tag was removed"
+    _images_environment_warn "$what; the stray tag was removed"
     return 0
   fi
   why="$(_docker_why)"
@@ -462,7 +500,7 @@ _images_untag_stray() {
     log info "$what; the stray tag stays while a container uses that image, and is removed on a later start"
     return 0
   fi
-  log warning "$what; could not remove the stray tag (${why##*"$nl"})"
+  _images_environment_warn "$what; could not remove the stray tag (${why##*"$nl"})"
 }
 
 # _images_env_id <image> <warn|quiet> [running-id]: imageId; sets ENV_ID and ENV_TRUSTED (ENV_ID empty: none usable).
@@ -478,7 +516,7 @@ _images_env_id() {
   fi
   if [[ "$IMAGE_STATE" == unrecorded && -n "$running" && "$IMAGE_ID" == "$running" ]]; then
     if [[ "$warn" == warn ]]; then
-      log warning "$IMAGE_TAG on this host has no record of its upload; the running project keeps it until it stops," \
+      _images_environment_warn "$IMAGE_TAG on this host has no record of its upload; the running project keeps it until it stops," \
         "then the image will be sent from your computer again"
     fi
     ENV_ID="$IMAGE_ID"
@@ -490,7 +528,7 @@ _images_env_id() {
     invalid) why='has a damaged record of its upload' ;;
     *) why='has no record of its upload' ;;
   esac
-  log warning "$IMAGE_TAG on this host $why; it is not used, and the image will be sent from your computer again"
+  _images_environment_warn "$IMAGE_TAG on this host $why; it is not used, and the image will be sent from your computer again"
 }
 
 # _images_env_pull <image>: under the image-store lock, check again, then pull by digest and check once more.
@@ -510,7 +548,7 @@ _images_env_pull() {
     why="$(_docker_why)"
     why="${why##*"$nl"}"
   fi
-  log warning "could not pull $pin ($why); it will be sent from your computer"
+  _images_environment_warn "could not pull $pin ($why); it will be sent from your computer"
 }
 
 images_environment() {

@@ -60,12 +60,12 @@ exec_runs() {
 @test "connect: absent or stopped container is refused before any exec" {
   fake_reply -s 1 -e 'Error: No such object: fnkcsh-alice-p' -- docker container inspect -- fnkcsh-alice-p
   run --separate-stderr gateway 'agent connect p'
-  [[ "$status" -eq 1 && -z "$output" && "$stderr" == 'Error: project is not running' ]]
+  [[ "$status" -eq 1 && -z "$output" && "$stderr" == "Error: project 'p' is not running; reopen it from Positron and try again" ]]
 
   inspect_reply "$(container fnkcsh-alice-p "$(labels)" false)"
   run --separate-stderr gateway 'agent connect p'
-  [[ "$status" -eq 1 && -z "$output" && "$stderr" == 'Error: project is not running' ]]
-  [[ "$(journal_lines)" =~ user.warning\ .*command=connect\ project=p\ .*result=error\ error=\"project\ is\ not\ running\" ]]
+  [[ "$status" -eq 1 && -z "$output" && "$stderr" == "Error: project 'p' is not running; reopen it from Positron and try again" ]]
+  [[ "$(journal_lines)" =~ user.warning\ .*command=connect\ project=p\ .*result=error\ error="\"project 'p' is not running; reopen it from Positron and try again\"" ]]
   refute_exec
 }
 
