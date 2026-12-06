@@ -131,3 +131,13 @@ RENV_CONFIG_REPOS_OVERRIDE=https://m.example/CRAN/" ]]
   assert_status 0
   assert_output_contains 'could not set autosave'
 }
+
+@test "clear_run_state removes the previous run's pid, keep, job leases and OOM marker, nothing else" {
+  local r="$BATS_TEST_TMPDIR/run" t="$BATS_TEST_TMPDIR/tmp"
+  mkdir -p "$r" "$t/fnkc-jobs"
+  touch "$r/fnkc-sshd.pid" "$r/fnkc-keep" "$r/other" "$t/fnkc-jobs/123" "$t/.fnkc-oom-seen" "$t/other"
+  RUN_DIR="$r" TMP_DIR="$t" run step clear_run_state
+  assert_status 0
+  [[ ! -e "$r/fnkc-sshd.pid" && ! -e "$r/fnkc-keep" && ! -e "$t/fnkc-jobs" && ! -e "$t/.fnkc-oom-seen" ]]
+  [[ -e "$r/other" && -e "$t/other" ]]
+}

@@ -367,7 +367,7 @@ test('the panel: words, icons and the buttons on each line', async () => {
   assert.equal((broken.getTreeItem(lines[0]) as unknown as { tooltip: string }).tooltip, 'config: "hosts" must be a non-empty list');
 });
 
-test('a server with the fnkc-ctl from before images is shown as such, not as an error', async (t) => {
+test('a server with the fnkc-ctl from before images is shown as such, not as an error', { skip: process.platform === 'win32' && 'fake SSH is a POSIX script' }, async (t) => {
   const { chmodSync } = await import('node:fs');
   const { delimiter } = await import('node:path');
   const { listHostImages } = await import('../src/client/images.ts');
@@ -388,8 +388,8 @@ test('a server with the fnkc-ctl from before images is shown as such, not as an 
 });
 
 test("a local host's listing error says what is wrong, not always that Docker is not running", async () => {
-  const row = async (error: string, ssh?: string) => {
-    const tree = new ImagesTree(async () => overview({ repository: REPO, images: [], problems: [] }, [], [{ host: 'local', ssh, images: [], error }], []),
+  const row = async (error: string, ssh?: string, unreachable?: boolean) => {
+    const tree = new ImagesTree(async () => overview({ repository: REPO, images: [], problems: [] }, [], [{ host: 'local', ssh, images: [], error, unreachable }], []),
       () => ({ envRepository: 'x/y' }));
     const [, host] = await tree.getChildren();
     const t = tree.getTreeItem(host) as unknown as { description?: string; tooltip?: string };
@@ -404,7 +404,8 @@ test("a local host's listing error says what is wrong, not always that Docker is
   assert.equal(offline.description, 'Docker is not running');
   assert.equal((await row('spawn docker ENOENT')).description, 'Docker is not set up');
   assert.equal((await row('something odd')).description, 'cannot list images');
-  const server = await row('Connection refused', 'fnkc@stats.lan');
+  const server = await row('Connection refused', 'fnkc@stats.lan', true);
   assert.equal(server.description, 'unreachable');
   assert.equal(server.tooltip, 'Connection refused');
+  assert.equal((await row('host answered with an error', 'fnkc@stats.lan')).description, 'error');
 });

@@ -18,7 +18,8 @@ setup() {
   CONF="$BATS_TEST_TMPDIR/agent.json"
   mkdir -p -- "$HOME_DIR" "$FAKE_DIR"/obj/{container,volume,network}
   jq -n --arg k "$BATS_TEST_TMPDIR/keys" --arg l "$LOCKS" --arg s "$BATS_TEST_TMPDIR/staging" \
-    '{keysDir: $k, lockDir: $l, imageStagingDir: $s, allowedImages: ["ghcr.io/fnkc-stats/r-env"]}' >"$CONF"
+    '{keysDir: $k, lockDir: $l, imageStagingDir: $s, allowedImages: ["ghcr.io/fnkc-stats/r-env"],
+      requireProvenance: false}' >"$CONF"
   fake_reply -o "fnkcsh:x:$(id -u):$(id -g)::$HOME_DIR:/usr/sbin/nologin" -- getent passwd -- fnkcsh
   local d
   d="$(fake_dir logger)"
@@ -145,7 +146,7 @@ key_gone() { [ ! -e "$BATS_TEST_TMPDIR/keys/alice.pub" ] && ! grep -q 'fnkc-ctl-
   a: unknown; volumes fnkcsh-alice-a-project
   b.x: unknown; volumes fnkcsh-alice-b.x-project
   bob-like: unknown; volumes fnkcsh-alice-bob-like-project
-See what deleting one would lose: fnkc-ctl admin remove-project alice <project>" ]
+See what deleting one would lose: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin remove-project alice <project>" ]
   key_gone
   [ "$(sort "$FAKE_DIR/locks.log")" = $'locked a\nlocked b.x\nlocked bob-like' ]
   no_call stop
@@ -167,8 +168,8 @@ See what deleting one would lose: fnkc-ctl admin remove-project alice <project>"
   a: 2 commits not pushed to Gitea; 1 file with uncommitted changes; 1 untracked file or folder
   b: not checked: b is running: stop it first
   d: not checked: refusing volume fnkcsh-alice-d-data: it holds a restored archive (label fnkcsh.restore), not the project's own data; ask an administrator to inspect and remove it (docs/operations.md, restore)
-Details: fnkc-ctl admin remove-project alice <project>" ]
-  [[ "$stderr" == *"not revoked: ask alice to push the work to Gitea and stop the running projects (or stop them: fnkc-ctl admin stop-all alice), then run this again; or add --lose-work"* ]]
+Details: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin remove-project alice <project>" ]
+  [[ "$stderr" == *"not revoked: ask alice to push the work to Gitea and stop the running projects (or stop them: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin stop-all alice), then run this again; or add --lose-work"* ]]
   key_kept
   no_call stop
   run cat "$FAKE_DIR/journal"
@@ -204,7 +205,7 @@ Details: fnkc-ctl admin remove-project alice <project>" ]
   run --separate-stderr admin remove-user alice
   assert_status 0
   [ "$(head -n 2 <<<"$output")" = $'stopped: b\nalice revoked; containers stopped, volumes kept for you to decide' ]
-  [[ "$stderr" == *"warning: opened after the check: b; see what is not on Gitea: fnkc-ctl admin remove-project alice <project>"* ]]
+  [[ "$stderr" == *"warning: opened after the check: b; see what is not on Gitea: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin remove-project alice <project>"* ]]
   key_gone
   [ "$(sort "$FAKE_DIR/locks.log")" = $'locked a\nlocked b' ]
   assert_called docker stop --time 90 -- fnkcsh-alice-b
@@ -215,11 +216,12 @@ Details: fnkc-ctl admin remove-project alice <project>" ]
   project a
   # A start of a holds its project lock for a moment; the inspection of a must come after it, never alongside.
   flock "$LOCKS/project-alice-a.kernel" bash -c 'sleep 2; : >"$1"' _ "$FAKE_DIR/start-done" &
+  local start_pid=$!
   sleep 0.5
   # The helper notes whether the start had finished when it ran.
   : >"$FAKE_DIR/check-start.a"
   run --separate-stderr admin remove-user alice
-  wait
+  wait "$start_pid"
   assert_status 0
   key_gone
   [ "$(cat "$FAKE_DIR/start-seen")" = 'a done' ]

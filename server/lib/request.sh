@@ -7,11 +7,11 @@
 #   FNKC_AGENT_CONFIG  the agent.json serve read (empty: none, all defaults)
 #   FNKC_STDIN_FILE    for requests with json stdin: the request document, at most 2 MiB, without NUL bytes
 #
-# request.sh loads that same agent.json with config.sh, so every CFG_* setting is set (a later config_require in the
-# file is a no-op), and names three of them:
+# request.sh loads that same agent.json with config.sh, so every CFG_* setting is set (request files do not load it
+# again), and names four of them (readonly):
 #
 #   FNKC_KEYS_DIR=$CFG_KEYS_DIR  FNKC_REQUIRE_PROVENANCE=$CFG_REQUIRE_PROVENANCE (true|false)
-#   FNKC_TRUSTED_ROOT_FILE=$CFG_TRUSTED_ROOT_FILE
+#   FNKC_TRUSTED_ROOT_FILE=$CFG_TRUSTED_ROOT_FILE  FNKC_LOCK_DIR=$CFG_LOCK_DIR (lock.sh takes its locks there)
 #
 # The result: one JSON value on stdout (written with jq), exit 0. A refusal: one of
 #
@@ -20,7 +20,12 @@
 #   fail_image_missing <message> <image> <arch>  code image-missing with imageMissing {image, arch}
 #   fail_checkout_pins <message> <image>         code checkout-pins with checkoutPins
 #
+#   refuse [--code <code>] <message...>         (core.sh) the same seam for library code: fail_code with a code,
+#                                                else fail
+#
 # They record the error and exit 1; they work inside subshells and command substitutions too (the first one counts).
+# A check whose refusal the caller handles itself (a background job it reads the stderr of, a subshell whose failure
+# only skips a candidate) sets FNKC_REFUSE_DIES=1 inside: refuse then dies as outside a request and records nothing.
 # Any other failure (set -e) answers "internal error". Also:
 #
 #   info <message>          progress on stderr
@@ -44,7 +49,7 @@ _FNKC_JOURNAL_DIR="$FNKC_REQ_DIR"
 config_require "${FNKC_AGENT_CONFIG-}"
 # shellcheck disable=SC2034 # for the request files that source this one
 readonly FNKC_KEYS_DIR="$CFG_KEYS_DIR" FNKC_REQUIRE_PROVENANCE="$CFG_REQUIRE_PROVENANCE" \
-  FNKC_TRUSTED_ROOT_FILE="$CFG_TRUSTED_ROOT_FILE"
+  FNKC_TRUSTED_ROOT_FILE="$CFG_TRUSTED_ROOT_FILE" FNKC_LOCK_DIR="$CFG_LOCK_DIR"
 
 # _request_error <json-object>: keep the first error and stop.
 _request_error() {
@@ -70,6 +75,19 @@ fail_image_missing() {
 fail_checkout_pins() {
   _request_error "$(jq -cn --arg error "${1-}" --arg image "${2-}" \
     '{error: $error, code: "checkout-pins", checkoutPins: $image}')"
+}
+
+# refuse: core.sh's, here the request's error reply (see above).
+FNKC_REFUSE_DIES=''
+refuse() {
+  local code=''
+  if [[ "${1-}" == --code ]]; then
+    code="${2-}"
+    shift 2 || shift
+  fi
+  [[ "${FNKC_REFUSE_DIES-}" != 1 ]] || die "$@"
+  [[ -z "$code" ]] || fail_code "$code" "$*"
+  fail "$*"
 }
 
 info() {

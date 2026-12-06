@@ -144,6 +144,54 @@ test('a computer with everything set up: all checks pass', { skip }, async () =>
   assert.equal(check(all, 'Docker on this computer').detail, 'Docker, running');
 });
 
+test('a rejected server key points its administrator to the installed add-user command', { skip }, async () => {
+  computer({ ssh: { code: 255, stderr: 'fnkcsh@stats.test: Permission denied (publickey).\n' } });
+  const c = cfg({ hosts: [{ name: 'stats', ssh: 'fnkcsh@stats.test' }] });
+  const server = check(await runChecks(c, quiet, { platform: 'linux', osRelease: UBUNTU }), "Server 'stats'");
+  assert.equal(server.ok, false);
+  assert.match(server.fix!, /sudo \/opt\/fnkc-ctl-sh\/fnkc-ctl admin add-user/);
+});
+
+test('server setup distinguishes replies from SSH connection failures', { skip }, async () => {
+  const c = cfg({ hosts: [{ name: 'stats', ssh: 'fnkcsh@stats.test' }] });
+  const serverCheck = async (ssh: Stub) => {
+    computer({ ssh });
+    const row = check(await runChecks(c, quiet, { platform: 'linux', osRelease: UBUNTU }), "Server 'stats'");
+    assertClear(row, 'linux');
+    assert.equal(row.ok, false);
+    return row;
+  };
+  const failedReply = (error: string, code?: string) => ({ code: 1, stdout: JSON.stringify({ ok: false, error, code }) });
+
+  const missingKey = await serverCheck(failedReply("no SSH key for user 'alice' on this host"));
+  assert.match(missingKey.detail, /no SSH key for user 'alice'/);
+  assert.match(missingKey.fix!, /sudo \/opt\/fnkc-ctl-sh\/fnkc-ctl admin add-user/);
+
+  const missing = CAPABILITIES.slice(-2);
+  const old = await serverCheck({ stdout: JSON.stringify({ ok: true, result: {
+    version: '0.4.0', user: 'alice', protocol: PROTOCOL_VERSION, capabilities: CAPABILITIES.slice(0, -2),
+  } }) });
+  assert.match(old.detail, new RegExp(`missing capabilities: ${missing.join(', ')}`));
+  assert.doesNotMatch(old.detail, new RegExp(CAPABILITIES[0]));
+  assert.match(old.fix!, /upgrade.*server/i);
+
+  const protocol = await serverCheck({ stdout: JSON.stringify({ ok: true, result: {
+    version: '0.3.0', user: 'alice', protocol: PROTOCOL_VERSION - 1, capabilities: CAPABILITIES,
+  } }) });
+  assert.match(protocol.detail, /protocol 0.*requires 1/);
+  assert.doesNotMatch(protocol.detail, /missing capabilities/);
+  assert.match(protocol.fix!, /upgrade.*server/i);
+
+  const unknown = await serverCheck(failedReply("unknown agent command: 'ping'", 'unknown-command'));
+  assert.match(unknown.fix!, /upgrade.*server/i);
+  const other = await serverCheck(failedReply('internal error: ping failed (status 1)'));
+  assert.match(other.fix!, /server.*admin/i);
+  assert.doesNotMatch(other.fix!, /VPN/);
+
+  const unreachable = await serverCheck({ code: 255, stderr: 'ssh: connect to host stats.test port 22: Connection refused\n' });
+  assert.match(unreachable.fix!, /network \(VPN\?\)/);
+});
+
 test("Positron: another version than the team's is information, not a failure", { skip }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'pctl-doctor-'));
   try {

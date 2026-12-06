@@ -29,7 +29,7 @@ setup_fakes() {
       return 1
     }
     printf '#!/usr/bin/env bash\nexec bash %q %q "$@"\n' "$REPO_ROOT/test/helpers/fake-command" "$cmd" >"$FAKE_BIN/$cmd"
-    chmod +x -- "$FAKE_BIN/$cmd"
+    chmod +x "$FAKE_BIN/$cmd"
   done
   PATH="$FAKE_BIN:$PATH"
   export FAKE_DIR FAKE_BIN PATH

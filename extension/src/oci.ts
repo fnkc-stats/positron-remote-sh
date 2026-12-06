@@ -46,15 +46,6 @@ export function parseReference(image: string): { registry: string; repository: s
   return { registry, repository, digest: m[2] };
 }
 
-/**
- * The tag a host gives an image that a client uploaded. Registries keep an image's digest, `docker load` does
- * not, so the host refers to an uploaded image by this tag. Only the agent creates it, after checking the image.
- */
-export function uploadedTag(image: string): string {
-  const [name, digest] = image.split('@');
-  return `${name.replace(/:[^/:]+$/, '')}:${digest.replace(':', '-')}`;
-}
-
 function descriptor(v: unknown, what: string): Descriptor {
   const d = v as Partial<Descriptor> | null;
   if (!d || typeof d.mediaType !== 'string' || typeof d.digest !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(d.digest)
@@ -107,11 +98,4 @@ export function imageManifest(body: Buffer): ImageManifest {
 export function uploadBlobs(m: ImageManifest): Descriptor[] {
   const seen = new Set<string>();
   return [m.config, ...m.layers].filter((d) => !seen.has(d.digest) && seen.add(d.digest));
-}
-
-/** The architecture an image config declares, as Docker reports it ("amd64", "arm64"). */
-export function configArchitecture(config: Buffer): string {
-  const a = json(config).architecture;
-  if (typeof a !== 'string') throw new Error('image: config names no architecture');
-  return a;
 }

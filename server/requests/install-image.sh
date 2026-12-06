@@ -8,10 +8,6 @@
 # under it, since the upload just finished may have been this one. The stream is read without the host lock, so
 # other projects keep starting meanwhile; only docker load takes the image-store lock (image-store.sh).
 source "$FNKC_LIB/request.sh"
-source "$FNKC_LIB/config.sh"
-config_file=''
-[[ ! -e "$FNKC_AGENT_CONFIG" ]] || config_file="$FNKC_AGENT_CONFIG"
-config_require "$config_file"
 source "$FNKC_LIB/images.sh"
 source "$FNKC_LIB/image-store.sh"
 
@@ -20,18 +16,12 @@ readonly UPLOAD_QUEUE_SECONDS=3600
 
 umask 077
 export LC_ALL=C
-# A dropped connection or a kill still runs the EXIT trap that removes the staging folder.
+# A dropped connection or a kill still runs the exit handler (on_exit) that removes the staging folder.
 trap 'exit 129' HUP
 trap 'exit 143' TERM
 
 image="$1"
-repository="$(images_repository "$image")"
-allowed=0 list=''
-for a in "${CFG_ALLOWED_IMAGES[@]}"; do
-  [[ "$repository" != "$a" ]] || allowed=1
-  list+="${list:+, }$a"
-done
-((allowed)) || fail "image not allowed on this host: $image (allowed: $list)"
+images_check "$image"
 
 image_on_host "$image"
 if [[ "$IMAGE_STATE" == ready ]]; then

@@ -1,11 +1,13 @@
 // The extension's commands, run against the stand-in vscode module (fake-vscode.ts): what is registered matches
 // package.json, and Build Environment works from the menus to container.json, with a fake gh command and registry.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { after, before, test } from 'node:test';
+import { after, before, mock, test } from 'node:test';
+import { CAPABILITIES, PROTOCOL_VERSION } from '../src/protocol.ts';
 import * as vscode from './fake-vscode.ts';
 
 const ROOT = join(__dirname, '..', '..');
@@ -21,8 +23,7 @@ let release: { version: string; vsix: Buffer; sum?: string } | undefined;
 const RELEASES = 'https://api.github.com/repos/fnkc-stats/positron-remote-sh/releases/latest';
 
 // gh as the build needs it: the repository's series and team Positron, Positron releases, a dispatched run
-const FAKE_GH = `#!/usr/bin/env node
-const fs = require('fs');
+const FAKE_GH = `const fs = require('fs');
 const a = process.argv.slice(2), j = a.join(' '), state = ${JSON.stringify(join(work, 'request'))};
 fs.appendFileSync(${JSON.stringify(ghLog)}, JSON.stringify(a) + '\\n');
 const out = (s) => process.stdout.write(s);
@@ -51,8 +52,15 @@ before(async () => {
   process.env.HOME = work;
   process.env.USERPROFILE = work;
   mkdirSync(join(work, 'bin'));
-  writeFileSync(join(work, 'bin', 'gh'), FAKE_GH);
-  chmodSync(join(work, 'bin', 'gh'), 0o755);
+  const fakeGh = join(work, 'bin', 'gh.cjs');
+  writeFileSync(fakeGh, FAKE_GH);
+  const childProcess: typeof import('node:child_process') = require('node:child_process');
+  const spawn = childProcess.spawn;
+  mock.method(childProcess, 'spawn', (file: string, args: string[], options: import('node:child_process').SpawnOptions) => {
+    if (file !== 'gh') return spawn(file, args, options);
+    if (process.env.PATH === pathWithGh) return spawn(process.execPath, [fakeGh, ...args], options);
+    return spawn(join(work, 'no-gh'), args, options);
+  });
   const app = join(work, 'positron');
   mkdirSync(app);
   writeFileSync(join(app, 'product.json'), JSON.stringify({ positronVersion: '2026.07.1', positronBuildNumber: 5, commit: 'd3cd' }));
@@ -87,7 +95,7 @@ before(async () => {
 });
 
 // As when Positron unloads the extension: the projects panel's refresh timer would keep the test running
-after(() => { for (const d of subscriptions) d.dispose(); });
+after(() => { for (const d of subscriptions) d.dispose(); mock.restoreAll(); });
 
 test('the extension registers exactly the commands package.json contributes', () => {
   const contributed = (manifest.contributes.commands as { command: string }[]).map((c) => c.command).sort();
@@ -306,6 +314,77 @@ test('The first missing-build message offers Copy Request at once: no access che
   assert.equal(readFileSync(ghLog, 'utf8'), '', 'gh is not called: no access check, no build');
 });
 
+test('Open hands the project SSH alias and Linux folder to Remote SSH', async (t) => {
+  vscode.ui.reset();
+  t.after(() => vscode.ui.reset());
+  const repository = 'https://git.example.test/team/handoff.git';
+  const revision = 'd'.repeat(40);
+  const digest = 'e'.repeat(64);
+  const image = `ghcr.io/fnkc-stats/r-env@sha256:${digest}`;
+  const hostKey = 'ssh-ed25519 AAAA';
+  const identity = join(work, 'SSH keys', 'analyst key');
+  const cache = join(work, '.cache', 'fnkc-ctl-sh');
+  mkdirSync(join(work, 'SSH keys'));
+  writeFileSync(identity, 'test identity');
+  writeFileSync(`${identity}.pub`, hostKey);
+  const labels = join(cache, 'images', 'labels');
+  mkdirSync(labels, { recursive: true });
+  writeFileSync(join(labels, `${digest}.json`), JSON.stringify({ 'positron.commit': 'd3cd' }));
+  vscode.ui.settings = { hosts: [{ name: 'team', ssh: 'gateway@gateway.example.test:2221' }], sshKey: identity };
+  vscode.ui.info = (_message, buttons) => buttons.find((b) => b === 'Add the Line');
+
+  const replies: Record<string, unknown> = {
+    ping: { protocol: PROTOCOL_VERSION, capabilities: [...CAPABILITIES, 'checkout-query-v1'], version: 'test', user: 'analyst' },
+    checkout: { checkout: 'present', repository, image, revision },
+    start: { container: 'fnkcsh-analyst-handoff', image, revision, created: false, sshPort: 22, hostKey },
+  };
+  const childProcess: typeof import('node:child_process') = require('node:child_process');
+  const spawn = childProcess.spawn;
+  t.mock.method(childProcess, 'spawn', (file: string, args: string[], options: import('node:child_process').SpawnOptions) => {
+    const reply = (stdout: string, code = 0) => spawn(process.execPath, ['-e',
+      `process.stdout.write(${JSON.stringify(stdout)}); process.exitCode = ${code}`], options);
+    // Remote HEAD is unnecessary because the host already has the checkout. No network is used.
+    if (file === 'git') return reply('', 1);
+    if (file !== 'ssh') return spawn(file, args, options);
+    const agent = args.indexOf('agent');
+    if (agent !== -1) {
+      const result = replies[args[agent + 1]];
+      assert.ok(result, `unexpected gateway request: ${args.slice(agent + 1).join(' ')}`);
+      return reply(JSON.stringify({ ok: true, result }));
+    }
+    const last = args.at(-1);
+    if (last === "cat 'handoff/container.json'") return reply(JSON.stringify({ image }));
+    if (last === "cd 'handoff' && fnkc-projects data") return reply('none');
+    assert.ok(last === 'true' || args.includes('init'), `unexpected container request: ${args.at(-1)}`);
+    return reply('');
+  });
+
+  await vscode.commands.executeCommand('fnkcshProjects.openItem', { kind: 'project', host: 'team', container: { repository } });
+  assert.deepEqual(vscode.ui.shown.filter((item) => item.kind === 'error'), []);
+  assert.deepEqual(vscode.ui.ran.find((call) => call.id === 'vscode.openFolder')?.args, [
+    vscode.Uri.from({ scheme: 'vscode-remote', authority: 'ssh-remote+handoff', path: '/home/analyst/handoff' }),
+    { forceNewWindow: false },
+  ]);
+
+  const ssh = join(work, '.ssh');
+  assert.match(readFileSync(join(ssh, 'config'), 'utf8'), /^Include fnkcsh\/\*\.conf$/m);
+  const dir = join(ssh, 'fnkcsh');
+  assert.equal(readFileSync(join(dir, 'handoff.known_hosts'), 'utf8'), `handoff ${hostKey}\n`);
+  if (process.platform === 'win32') {
+    // Ask the Windows OpenSSH parser to resolve the generated entry without connecting.
+    const windowsSsh = join(process.env.SystemRoot!, 'System32', 'OpenSSH', 'ssh.exe');
+    const config = execFileSync(windowsSsh, ['-G', '-F', join(dir, 'handoff.conf'), 'handoff'], { encoding: 'utf8' });
+    const lines = config.split(/\r?\n/);
+    assert.ok(lines.includes('hostname 127.0.0.1'));
+    assert.ok(lines.includes('port 22'));
+    assert.ok(lines.includes(`identityfile ${identity.replaceAll('\\', '/')}`));
+    const proxy = lines.find((line) => line.startsWith('proxycommand '));
+    assert.ok(proxy, 'missing Windows ProxyCommand');
+    assert.ok(proxy.includes(`-i" "${identity}"`), proxy);
+    assert.ok(proxy.endsWith('"-p" "2221" "gateway@gateway.example.test" "fnkc-ctl" "agent" "connect" "handoff"'), proxy);
+  }
+});
+
 test('Open cancelled during the image transfer offers Retry Open with the same repository and host; dismissing does nothing', async () => {
   for (const button of ['Retry Open', undefined]) {
     vscode.ui.reset();
@@ -464,6 +543,26 @@ test('error messages offer the action that helps with them', async () => {
     assert.deepEqual(labels(new Error(m)), ['Copy for the Administrator'], m);
   }
   assert.deepEqual(labels(new Error('a recovery container fnkc-x exists; reopen the project to recover it before removal')), ['Check Setup']);
+});
+
+test('a failure on the host itself offers Copy for the Administrator with the host, request, time and journal line', async () => {
+  const { errorActions } = await import('../src/extension.ts');
+  const { HostFault, isHostFault } = await import('../src/errors.ts');
+  assert.ok(isHostFault('internal error: start failed (status 1)'));
+  assert.ok(isHostFault('docker create: docker failed with exit code 1 (details in the server journal)'));
+  assert.ok(!isHostFault('refusing volume v: it holds a restored archive'));
+  const e = new HostFault("host 'srv': internal error: start failed (status 1)", 'srv', 'start',
+    new Date('2026-12-02T21:01:00.500Z'), new Date('2026-12-02T21:03:04.900Z'));
+  const actions = errorActions(e, async () => {});
+  assert.deepEqual(actions.map((a) => a.label), ['Copy for the Administrator']);
+  await actions[0].run();
+  assert.equal(vscode.ui.clipboard, [
+    "FNKC Projects SH: a request failed on the server 'srv'.",
+    'Request: start',
+    'Time: 2026-12-02 21:03:04 UTC',
+    "Error: host 'srv': internal error: start failed (status 1)",
+    "Server log: journalctl -t fnkc-ctl-sh --since '2026-12-02 21:00:00 UTC' --until '2026-12-02 21:04:04 UTC'",
+  ].join('\n'));
 });
 
 test('an Open with warnings sums them up in one line', () => {

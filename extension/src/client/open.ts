@@ -2,7 +2,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { forgetImage, imageUpload, pruneImageCache } from './image-download.ts';
-import { CodedError, UnknownCommand } from '../errors.ts';
+import { UnknownCommand } from '../errors.ts';
 import { withLock } from '../lock.ts';
 import { Cancelled, run, throwIfCancelled } from '../exec.ts';
 import { projectFolder, sshAlias } from '../layout.ts';
@@ -18,7 +18,7 @@ import { localPositron, type PositronClient } from './positron.ts';
 import { type ProjectSource, projectSource, readProjectRevision } from './project.ts';
 import { type OpenStart, resolveStart, type StartDeps, TransferCancelled } from './start.ts';
 import { addSshInclude, type ContainerSsh, containerSshArgs, gitSshTarget, pruneSshConfig, SSH_ENTRY_DIR, sshIncludePresent, withSshEntries, writeSshConfig } from './ssh.ts';
-import { type Transport, transportFor } from './transport.ts';
+import { NoAnswer, type Transport, transportFor } from './transport.ts';
 
 export interface OpenOptions {
   /** A host name from the config, or "auto" (default): the first configured host. */
@@ -82,21 +82,16 @@ export async function pickHost(cfg: ClientConfig, name: string, log: Logger, sig
     return t;
   }
   requireHosts(cfg);
-  const errors: string[] = [];
-  for (const h of cfg.hosts.slice(0, 1)) {
-    const t = transportFor(h, cfg, log);
-    t.signal = signal;
-    try {
-      await t.ping();
-      if (errors.length) log.warn(`using host '${h.name}': ${errors.join('; ')}`);
-      return t;
-    } catch (e) {
-      // A host that answered with a reason (incompatible, busy) is not unreachable: its error stays as it is
-      if (e instanceof CodedError || e instanceof Cancelled) throw e;
-      errors.push(`'${h.name}' is unreachable (${(e as Error).message})`);
-    }
+  const h = cfg.hosts[0];
+  const t = transportFor(h, cfg, log);
+  t.signal = signal;
+  try {
+    await t.ping();
+    return t;
+  } catch (e) {
+    if (!(e instanceof NoAnswer)) throw e;
+    throw new Error(`no host is reachable: '${h.name}' is unreachable (${e.message})`);
   }
-  throw new Error(`no host is reachable: ${errors.join('; ')}`);
 }
 
 export async function openProject(cfg: ClientConfig, projectArg: string, opts: OpenOptions, log: Logger): Promise<OpenResult> {
@@ -399,6 +394,8 @@ export async function keepProject(cfg: ClientConfig, project: string, host: stri
 export interface HostListing {
   host: string;
   error?: string;
+  /** The host gave no answer at all (the error is then about reaching it, not a reply from it). */
+  unreachable?: boolean;
   containers: ContainerInfo[];
 }
 
@@ -420,7 +417,7 @@ export async function listProjects(cfg: ClientConfig, log: Logger): Promise<Host
         }
         return { host: h.name, containers };
       } catch (e) {
-        return { host: h.name, error: (e as Error).message, containers: [] };
+        return { host: h.name, error: (e as Error).message, unreachable: e instanceof NoAnswer || undefined, containers: [] };
       }
     }),
   );

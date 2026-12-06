@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { Docker } from '../src/docker.ts';
-import { agentConfig } from '../src/agent-config.ts';
 import { clientConfig, hostByName, NO_HOSTS } from '../src/client/config.ts';
 import { listProjects, openProject, pickHost, stopProject } from '../src/client/open.ts';
 import { checkRemoval } from '../src/client/remove.ts';
@@ -18,11 +17,10 @@ import { graphicalPinentry, pinentryProgram } from '../src/client/doctor.ts';
 import { decryptionApproved, keyFileFor, secretFingerprints } from '../src/client/decrypt.ts';
 import { fetchFailure, imageFromFile, projectSource } from '../src/client/project.ts';
 import { parseSshTarget, sshConfigEntry, writeSshConfig } from '../src/client/ssh.ts';
-import { LocalDockerUnsupported, SshTransport, transportFor } from '../src/client/transport.ts';
-import { projectNames } from '../src/layout.ts';
+import { LocalDockerUnsupported, NoAnswer, SshTransport, transportFor } from '../src/client/transport.ts';
 import { CAPABILITIES, CTL_VERSION, PROTOCOL_VERSION } from '../src/protocol.ts';
 import { tarOf } from '../src/tar.ts';
-import { checkImage, checkSshKey, checkUser, sanitizeUser } from '../src/validate.ts';
+import { checkImage, checkSshKey } from '../src/validate.ts';
 
 const quiet = { info() {}, warn() {} };
 
@@ -34,24 +32,10 @@ test('images require immutable digests and exact approved repositories', () => {
     DIGEST.replace('r-env@', 'r-env-evil@'), DIGEST.slice(0, -1)]) assert.throws(() => checkImage(bad, allowed));
 });
 
-test('user names cannot make container names collide', () => {
-  assert.equal(sanitizeUser('Anna.Ivanova'), 'annaivanova');
-  assert.equal(sanitizeUser('1st'), 'u1st');
-  assert.throws(() => checkUser('a-b'));
-  assert.notEqual(projectNames('a', 'b-c').container, projectNames(sanitizeUser('a-b'), 'c').container);
-});
-
 test('ssh keys are one line of a known type', () => {
   assert.ok(checkSshKey('ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL alice@laptop\n'));
   assert.throws(() => checkSshKey('ssh-ed25519 AAAA\nssh-ed25519 BBBB'));
   assert.throws(() => checkSshKey('command="sh" ssh-ed25519 AAAA'));
-});
-
-test('agent config checks limits', () => {
-  const c = agentConfig('alice', { limits: { memory: '64g', cpus: 16 } });
-  assert.deepEqual(c.limits, { memory: '64g', cpus: '16', pids: 512 });
-  assert.deepEqual(c.allowedImages, ['ghcr.io/fnkc-stats/r-env']);
-  assert.throws(() => agentConfig('alice', { limits: { memory: '1g; rm -rf /' } }));
 });
 
 test('project source and image', () => {
@@ -147,6 +131,20 @@ test('without a configured host every command that needs one says so, and nothin
   assert.match(NO_HOSTS, /"hosts": \[\{ "name": "local" \}\]/);
 });
 
+test('automatic host selection reports only no-answer failures as unreachable', async (t) => {
+  const cfg = clientConfig({ hosts: [{ name: 'lab', ssh: 'u@lab.test' }] });
+  const answer = new Error("host 'lab': maintenance in progress");
+  const noAnswer = new NoAnswer('Connection refused');
+  const ping = t.mock.method(SshTransport.prototype, 'ping', async () => { throw answer; });
+  await assert.rejects(pickHost(cfg, 'auto', quiet), (e) => e === answer);
+
+  ping.mock.mockImplementation(async () => { throw noAnswer; });
+  await assert.rejects(pickHost(cfg, 'auto', quiet), {
+    message: "no host is reachable: 'lab' is unreachable (Connection refused)",
+  });
+  await assert.rejects(pickHost(cfg, 'lab', quiet), (e) => e === noAnswer);
+});
+
 test('background stop on every host: a host that could not be checked makes it fail (exit 1), the others are still stopped', { skip: process.platform === 'win32' }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'fnkc-cli-'));
   const cli = join(dir, 'background-stop.cjs');
@@ -211,7 +209,7 @@ test('tar archives unpack with system tar, modes kept', () => {
   ]));
   execFileSync('tar', ['-xf', 'a.tar'], { cwd: dir });
   assert.equal(readFileSync(join(dir, 'usr/bin/run'), 'utf8'), '#!/bin/sh\necho hi\n');
-  assert.equal(statSync(join(dir, 'usr/bin/run')).mode & 0o777, 0o755);
+  if (process.platform !== 'win32') assert.equal(statSync(join(dir, 'usr/bin/run')).mode & 0o777, 0o755);
   assert.equal(readFileSync(join(dir, 'data.txt'), 'utf8'), big);
 });
 
@@ -245,7 +243,7 @@ function colimaIdleRun(o: { containers?: string; lease?: boolean; stopped?: bool
   return { calls, timedOut: r.error !== undefined || r.signal !== null, pidLeft };
 }
 
-test('the Colima profile stops only when quiet', () => {
+test('the Colima profile stops only when quiet', { skip: process.platform === 'win32' && 'Colima runs on Unix' }, () => {
   const quiet = colimaIdleRun({});
   assert.equal(quiet.calls.filter((c) => c === 'status -p fnkc').length, 3);
   assert.equal(quiet.calls.at(-1), 'stop -p fnkc');
@@ -265,26 +263,15 @@ test('Gitea ssh target from gitRemotes', async () => {
   assert.equal(gitSshTarget('https://gitea.lan/stats'), undefined);
 });
 
-test('memory display and extension skip list', async () => {
+test('memory display', async () => {
   const { shortMemory } = await import('../src/protocol.ts');
   assert.equal(shortMemory('1.43GiB / 8GiB'), '1.4 of 8.0 GB');
   assert.equal(shortMemory('512MiB / 7.654GiB'), '0.5 of 7.7 GB');
   assert.equal(shortMemory('odd'), 'odd');
-  assert.ok(agentConfig('anna').skipExtensions.includes('ms-toolsai.'));
-  assert.deepEqual(agentConfig('anna', { skipExtensions: [] }).skipExtensions, []);
-  assert.throws(() => agentConfig('anna', { skipExtensions: ['x; rm -rf /'] }));
-  assert.equal(agentConfig('anna').idleMinutes, 0);
 });
 
-test('image settings', () => {
-  assert.equal(agentConfig('anna').pullImages, false);
-  assert.equal(agentConfig('anna', { pullImages: true }).pullImages, true);
-  assert.throws(() => agentConfig('anna', { pullImages: 'yes' }));
-  assert.equal(agentConfig('anna', { imageStagingDir: '/var/lib/fnkc-ctl/images' }).imageStagingDir, '/var/lib/fnkc-ctl/images');
-});
-
-test('image references, uploaded tags and manifest checks', async () => {
-  const { imageManifest, parseReference, platformManifest, uploadedTag } = await import('../src/oci.ts');
+test('image references and manifest checks', async () => {
+  const { imageManifest, parseReference, platformManifest } = await import('../src/oci.ts');
   const d = `sha256:${'a'.repeat(64)}`;
   assert.deepEqual(parseReference(`ghcr.io/fnkc-stats/r-env@${d}`), { registry: 'ghcr.io', repository: 'fnkc-stats/r-env', digest: d });
   assert.deepEqual(parseReference(`ghcr.io/fnkc-stats/r-env:v1@${d}`), { registry: 'ghcr.io', repository: 'fnkc-stats/r-env', digest: d });
@@ -292,8 +279,6 @@ test('image references, uploaded tags and manifest checks', async () => {
   assert.deepEqual(parseReference(`ubuntu@${d}`), { registry: 'registry-1.docker.io', repository: 'library/ubuntu', digest: d });
   assert.deepEqual(parseReference(`localhost:5000/r-env@${d}`), { registry: 'localhost:5000', repository: 'r-env', digest: d });
   assert.throws(() => parseReference('ghcr.io/fnkc-stats/r-env:latest'));
-  assert.equal(uploadedTag(`ghcr.io/fnkc-stats/r-env:v1@${d}`), `ghcr.io/fnkc-stats/r-env:sha256-${'a'.repeat(64)}`);
-  assert.equal(uploadedTag(`localhost:5000/r-env@${d}`), `localhost:5000/r-env:sha256-${'a'.repeat(64)}`);
   const layer = (mediaType: string) => ({ mediaType, digest: d, size: 1 });
   const manifest = (layers: unknown[]) => Buffer.from(JSON.stringify({ mediaType: 'application/vnd.oci.image.manifest.v1+json', config: layer('application/vnd.oci.image.config.v1+json'), layers }));
   assert.equal(imageManifest(manifest([layer('application/vnd.docker.image.rootfs.diff.tar.gzip')])).layers.length, 1);

@@ -3,7 +3,7 @@
 # scripts copied into it (docs/spec.md «Lifecycle»; ported from positron-remote src/agent.ts createArgs,
 # ensureVolumes, startLocked, host, archOf and src/positron-server.ts checkPositron).
 #
-#   source "$FNKC_LIB/container.sh"     after config_load (config.sh); sources docker.sh, capacity.sh, grammar.sh
+#   source "$FNKC_LIB/container.sh"     after config_require; sources capacity.sh, grammar.sh, provenance.sh
 #
 #   container_host                      HOST_ARCH (x64|arm64), HOST_CPUS, HOST_MEMORY (bytes) from docker info
 #   image_arch <image-inspect-json>     x64 or arm64 of an image, or die
@@ -34,6 +34,8 @@ FNKC_CONTAINER_LOADED=1
 source "${FNKC_LIB:?FNKC_LIB is not set}/capacity.sh"
 # shellcheck source=server/lib/grammar.sh
 source "$FNKC_LIB/grammar.sh"
+# shellcheck source=server/lib/provenance.sh
+source "$FNKC_LIB/provenance.sh"
 
 # The container scripts (R9), next to server/ in the repository and in a release.
 : "${FNKC_CONTAINER_DIR:=$FNKC_LIB/../../container}"
@@ -45,7 +47,7 @@ readonly -a CONTAINER_CAPABILITIES=(AUDIT_WRITE CHOWN DAC_OVERRIDE FOWNER KILL N
 # Inside the image (layout.ts), unchanged from positron-remote.
 readonly CONTAINER_HOME=/home/analyst
 readonly SERVER_DATA_DIR="$CONTAINER_HOME/.positron-server" LIBRARY_DIR="$CONTAINER_HOME/.fnkc-library"
-readonly CONTAINER_BUSY_NOTICE_MINUTES=$((24 * 60)) CONTAINER_BUSY_STOP_MINUTES=$((3 * 24 * 60))
+readonly CONTAINER_BUSY_NOTICE_MINUTES=$((24 * 60))
 # Copied before every start of a stopped container: file in FNKC_CONTAINER_DIR, path in the container, mode.
 readonly -a CONTAINER_FILES=(
   'entrypoint.sh usr/local/bin/fnkc-entrypoint 755'
@@ -75,7 +77,7 @@ container_host() {
   case "$arch" in
     x86_64 | amd64) HOST_ARCH=x64 ;;
     aarch64 | arm64) HOST_ARCH=arm64 ;;
-    *) die "unsupported host architecture: $(is_match '[A-Za-z0-9_.-]+' "$arch" 32 && printf '%s' "$arch")" ;;
+    *) refuse "unsupported host architecture: $(is_match '[A-Za-z0-9_.-]+' "$arch" 32 && printf '%s' "$arch")" ;;
   esac
   is_uint "$ncpu" && is_uint "$mem" && ((ncpu > 0 && mem > 0)) || die 'cannot determine host capacity'
   HOST_CPUS="$ncpu" HOST_MEMORY="$mem"
@@ -87,7 +89,7 @@ image_arch() {
   case "$arch" in
     amd64) printf 'x64\n' ;;
     arm64) printf 'arm64\n' ;;
-    *) die "unsupported image architecture: $(is_match '[A-Za-z0-9_.-]+' "$arch" 32 && printf '%s' "$arch")" ;;
+    *) refuse "unsupported image architecture: $(is_match '[A-Za-z0-9_.-]+' "$arch" 32 && printf '%s' "$arch")" ;;
   esac
 }
 
@@ -103,12 +105,12 @@ check_positron() {
     | join(" ")' <<<"$json" 2>/dev/null)" || die "cannot inspect image: unexpected output from docker"
   read -r bv bc <<<"$built"
   if ! is_match "${FNKC_RE[version]}" "${bv-}" 64 || ! is_match "${FNKC_RE[commit]}" "${bc-}" 40; then
-    die "$image has no Positron server (no positron.commit label): pin an image built with one"
+    refuse "$image has no Positron server (no positron.commit label): pin an image built with one"
   fi
   [[ "$bc" != "$commit" ]] || return 0
   local have="$bv" want="$version"
   if [[ "$bv" == "$version" ]]; then have="$bv (${bc:0:12})" want="$version (${commit:0:12})"; fi
-  die "this project's image is built for Positron $have, but this computer has Positron $want." \
+  refuse "this project's image is built for Positron $have, but this computer has Positron $want." \
     "Install Positron $bv (and turn off its automatic updates), or pin an image built for $version in container.json"
 }
 
@@ -162,9 +164,11 @@ create_args() {
     --label "$LABEL_REPOSITORY=$repository" --restart no --platform "$platform")
   # Only where verification is required: the mark says that this image passed it under this policy (connect checks it).
   if [[ "$CFG_REQUIRE_PROVENANCE" == true ]]; then
-    CREATE_ARGS+=(--label "$LABEL_PROVENANCE=$image|$CFG_PROVENANCE_REPOSITORY|$CFG_PROVENANCE_WORKFLOW")
+    CREATE_ARGS+=(--label "$LABEL_PROVENANCE=$(provenance_container_mark "$image")")
   fi
-  CREATE_ARGS+=(--network "$(project_network "$user" "$project")" -p 127.0.0.1::22)
+  # No published port: connect reaches sshd through docker exec (sshd -i), never over the network (docs/spec.md
+  # «connect»).
+  CREATE_ARGS+=(--network "$(project_network "$user" "$project")")
   for i in "${!CFG_EXTRA_HOST_NAMES[@]}"; do
     CREATE_ARGS+=(--add-host "${CFG_EXTRA_HOST_NAMES[i]}:${CFG_EXTRA_HOST_IPS[i]}")
   done
@@ -215,7 +219,7 @@ container_setup() {
 
 # The message of positron-remote's restoredVolume.
 _container_restored() {
-  die "refusing volume $1: it holds a restored archive (label $LABEL_RESTORE), not the project's own data;" \
+  refuse "refusing volume $1: it holds a restored archive (label $LABEL_RESTORE), not the project's own data;" \
     "ask an administrator to inspect and remove it (docs/operations.md, restore)"
 }
 
@@ -236,17 +240,33 @@ ensure_volumes() {
     if jq -e --arg r "$LABEL_RESTORE" '.[0].Labels // {} | has($r)' <<<"$json" >/dev/null; then
       _container_restored "$v"
     fi
-    is_owned volume "$user" "$project" "$json" || die "refusing volume not owned by this user/project: $v"
+    is_owned volume "$user" "$project" "$json" || refuse "refusing volume not owned by this user/project: $v"
   done
 }
+
+# Docker's words for used-up address pools: "all predefined address pools have been fully subnetted" (older), or
+# "could not find an available, non-overlapping IPv4 address pool among the defaults to assign to the network".
+readonly _CONTAINER_POOLS_FULL='address pools have been fully subnetted|available, non-overlapping IPv[46] address pool'
 
 ensure_network() {
   local user="${1-}" project="${2-}" name json id
   name="$(project_network "$user" "$project")"
   json="$(own_object network "$user" "$project" "$name")"
   if [[ -z "$json" ]]; then
-    docker_ok -- network create --label "$LABEL_MANAGED=1" --label "$LABEL_USER=$user" \
-      --label "$LABEL_PROJECT=$project" -- "$name" >/dev/null
+    docker_capture -- network create --label "$LABEL_MANAGED=1" --label "$LABEL_USER=$user" \
+      --label "$LABEL_PROJECT=$project" -- "$name"
+    if ((DOCKER_STATUS != 0)); then
+      # Each project keeps its own bridge network while it exists (stopped too; start reuses the stopped container,
+      # which refers to it), and positron-remote's projects draw on the same pools: Docker's default ones hold about
+      # 30 networks (docs/admin-setup.md, default-address-pools). docker's stderr is only matched here, never shown:
+      # _docker_why records it in the request's journal line.
+      if [[ "$DOCKER_ERR" =~ $_CONTAINER_POOLS_FULL ]]; then
+        _docker_why >/dev/null
+        refuse --code capacity "host capacity reserved or exhausted: Docker has no free address range for the" \
+          "project's network (its address pools are used up); ask the administrator to set default-address-pools"
+      fi
+      refuse "docker network create: $(_docker_why)"
+    fi
     json="$(own_object network "$user" "$project" "$name")"
     [[ -n "$json" ]] || die "network $name was not created"
   fi
@@ -274,13 +294,19 @@ create_container() {
   printf '%s\n' "$id"
 }
 
-# In a subshell, so the staging directory goes on any exit, die included.
+_COPY_STAGE=''
+_copy_scripts_cleanup() {
+  [[ -z "$_COPY_STAGE" ]] || rm -rf -- "$_COPY_STAGE"
+}
+
+# In a subshell, so the staging directory goes on any exit, die included (on_exit there runs at the subshell's exit).
 copy_scripts() (
   local id="${1-}" entry stage
   local -a names=()
   is_match "$FNKC_ID_RE" "$id" 64 || die "copy_scripts: invalid container id"
-  stage="$(mktemp -d)"
-  trap 'rm -rf -- "$stage"' EXIT
+  _COPY_STAGE="$(mktemp -d)"
+  stage="$_COPY_STAGE"
+  on_exit _copy_scripts_cleanup
   for entry in "${CONTAINER_FILES[@]}"; do
     _container_file "$entry"
     mkdir -p -- "$stage/root/${_CF_DEST%/*}"

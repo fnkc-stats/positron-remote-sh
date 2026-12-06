@@ -17,8 +17,12 @@
 #      container afresh; the recovery container then stays until a start succeeds;
 #   2. the image to run (the pinned image, or positronImage.image with its r-env.base label equal to the pin) is
 #      resolved by images_environment (images.sh): missing → code image-missing with {image, arch} (unless the
-#      container runs and the host has no such image at all: step 4); then the existing checkout is read with that
-#      image ID, or the running container's own (checkout.sh checkout_read): a checkout of another repository is
+#      container runs and the host has no such image at all: step 4); then the existing checkout is read
+#      (checkout.sh checkout_read) only with an image accepted under the active policy (checkout_helper): without
+#      requireProvenance that image ID, or the running container's own; with it, that image ID when its digest passed
+#      verification here, else the container's own when it carries the current verified-image mark, else that image
+#      ID once the request's proof verifies it (refused as in step 5 before any helper runs). A checkout of another
+#      repository is
 #      refused, and its revision and pinned image take precedence over the request's (a positronImage request whose
 #      pin the checkout does not share → code checkout-pins with checkoutPins, so the client chooses for that pin);
 #      a changed pin is resolved again. The host's and the image's architecture must agree and the image must serve
@@ -51,14 +55,8 @@
 # image-provenance-v1: provenance_verify before any create or replacement (step 5).
 # fnkc-capabilities: explicit-snapshot-v1 project-locks-v1 discard-replacement-v1 image-provenance-v1 resumable-init-v1
 source "$FNKC_LIB/request.sh"
-# shellcheck source=server/lib/config.sh
-source "$FNKC_LIB/config.sh"
-config_file=''
-[[ ! -e "$FNKC_AGENT_CONFIG" ]] || config_file="$FNKC_AGENT_CONFIG"
-config_require "$config_file"
-# agent.json lockDir; read by lock.sh when it is sourced below (until R45 sets it for every request).
-# shellcheck disable=SC2034
-FNKC_LOCK_DIR="$CFG_LOCK_DIR"
+# shellcheck source=server/lib/keys.sh
+source "$FNKC_LIB/keys.sh"
 # shellcheck source=server/lib/lock.sh
 source "$FNKC_LIB/lock.sh"
 # shellcheck source=server/lib/images.sh
@@ -80,34 +78,6 @@ readonly READY_HEALTH='kill -0 "$(cat /run/fnkc-sshd.pid)" && /usr/sbin/sshd -t'
 readonly ID_RE='[0-9a-f]{64}' IMAGE_ID_RE='sha256:[0-9a-f]{64}'
 
 # --- helpers ----------------------------------------------------------------------------------------------------
-
-# user_check [-o <file>] <command...>: run a library check whose refusal (die) is meant for the user, and answer its
-# message as the request's error; its stdout goes to <file> (default: nowhere). In a background job, so errexit stays
-# on inside the check (an `||` would turn it off).
-user_check() {
-  local errf="$FNKC_REQ_DIR/start-check" rc=0 msg out=/dev/null
-  if [[ "${1-}" == -o ]]; then
-    out="$2"
-    shift 2
-  fi
-  "$@" 2>"$errf" >"$out" &
-  wait "$!" || rc=$?
-  ((rc != 0)) || return 0
-  msg="$(tail -n 1 -- "$errf")"
-  msg="${msg#"$FNKC_LOG_TAG: "}"
-  fail "${msg:-start: check failed (status $rc)}"
-}
-
-# enrolled_key: the user's key as serve.sh reads it (first 16 KiB, trimmed), checked; empty when gone or invalid.
-enrolled_key() {
-  local file="$FNKC_KEYS_DIR/$FNKC_USER.pub" key
-  [[ -f "$file" && -r "$file" ]] || return 0
-  key="$(head -c 16385 -- "$file" 2>/dev/null)" || return 0
-  key="${key#"${key%%[![:space:]]*}"}"
-  key="${key%"${key##*[![:space:]]}"}"
-  grammar_value sshkey "$key" || return 0
-  printf '%s' "$key"
-}
 
 # repository_name <repository>: the last path part without .git (repository.ts repositoryName).
 repository_name() {
@@ -197,7 +167,9 @@ not_ready() {
 # admit_and_start: under the host lock. The key again (an offboarding may have run since the request began), then
 # admission and docker start of the checked container ID.
 admit_and_start() {
-  [[ "$(enrolled_key)" == "$key" ]] || fail "no SSH key for user '$FNKC_USER' on this host"
+  if ! enrolled_key "$FNKC_KEYS_DIR" "$FNKC_USER" || [[ "$GRAMMAR_VALUE" != "$key" ]]; then
+    fail "no SSH key for user '$FNKC_USER' on this host"
+  fi
   capacity_admit "$FNKC_USER" "$HOST_MEMORY"
   docker_ok -- start -- "$id" >/dev/null
 }
@@ -285,16 +257,14 @@ start_pending() {
 # container set aside for it goes back under the project's name.
 created=false committed=false renamed=false id='' predecessor='' HOST_KEY='' READY_ERR=''
 cleanup() {
-  local rc=$?
-  [[ "$committed" != true ]] || return "$rc"
+  [[ "$committed" != true ]] || return 0
   if [[ "$created" == true && -n "$id" ]]; then
     docker_capture -- rm -f -- "$id"
     ((DOCKER_STATUS == 0)) || log warning "could not remove the container that did not become ready: $(_docker_why)"
   fi
   if [[ "$renamed" == true ]]; then replace_restore "$FNKC_USER" "$project" "$predecessor"; fi
-  return "$rc"
 }
-trap cleanup EXIT
+on_exit cleanup
 
 # --- the request ------------------------------------------------------------------------------------------------
 
@@ -325,19 +295,19 @@ repository="$GRAMMAR_VALUE"
 [[ "$(repository_name "$repository")" == "$project" ]] || fail 'project name does not match repository'
 check_value commit "${f[3]}"
 revision="$GRAMMAR_VALUE"
-user_check images_check "${f[4]}"
+images_check "${f[4]}"
 image="${f[4]}"
 variant=''
 if [[ "${f[7]}" == 1 ]]; then
-  user_check images_check "${f[8]}"
+  images_check "${f[8]}"
   variant="${f[8]}"
 fi
 check_value version "${f[5]}"
 version="$GRAMMAR_VALUE"
 check_value commit "${f[6]}"
 commit="$GRAMMAR_VALUE"
-key="$(enrolled_key)"
-[[ -n "$key" ]] || fail "no SSH key for user '$FNKC_USER' on this host"
+enrolled_key "$FNKC_KEYS_DIR" "$FNKC_USER" || fail "no SSH key for user '$FNKC_USER' on this host"
+key="$GRAMMAR_VALUE"
 run="${variant:-$image}"
 discard=false
 [[ "${f[10]}" != 1 ]] || discard=true
@@ -359,11 +329,57 @@ environment() {
     fail_image_missing "environment image $run ($HOST_ARCH) is not on this host yet" "$run" "$HOST_ARCH"
 }
 environment
-# The existing checkout (also a ready initialization) takes precedence over the request: read with the image just
-# resolved, else the running container's own image ID, which adds no code the project did not already run.
+
+# verify_provenance: provenance_verify of the image to run with the request's proof, or the refusal (provenance-refused,
+# or no code for a missing or oversized proof: an old client).
+verify_provenance() {
+  provenance_verify "$run" "$FNKC_STDIN_FILE"
+  if [[ "$PROVENANCE_OK" != true ]]; then
+    if [[ -n "$PROVENANCE_CODE" ]]; then fail_code "$PROVENANCE_CODE" "$PROVENANCE_ERROR"; fi
+    fail "$PROVENANCE_ERROR"
+  fi
+}
+
+# checkout_helper: sets helper_id, the image ID the checkout helper runs, accepted under the active policy
+# (provenance.sh); the helper mounts the user's volume. Without requireProvenance: the image just resolved, else the
+# running container's own, which adds no code the project did not already run. With it: the image just resolved when
+# its digest passed verification on this host, else the container's own when it carries the current verified-image
+# mark, else the image just resolved once the request's proof verifies it; a running container with neither is refused.
+checkout_helper() {
+  local own
+  helper_id=''
+  if [[ "$CFG_REQUIRE_PROVENANCE" != true ]]; then
+    helper_id="${ENV_ID:-$running_id}"
+    return 0
+  fi
+  if [[ -n "$ENV_ID" && "$ENV_TRUSTED" == true ]]; then
+    provenance_verified "$run"
+    if [[ "$PROVENANCE_OK" == true ]]; then
+      helper_id="$ENV_ID"
+      return 0
+    fi
+  fi
+  if [[ -n "$c" ]]; then
+    provenance_container_marked "$c"
+    if [[ "$PROVENANCE_OK" == true ]]; then
+      own="$(jq -r '.[0].Image // "" | strings' <<<"$c")"
+      is_match "$IMAGE_ID_RE" "$own" 71 || die "cannot inspect container: unexpected image ID from docker"
+      helper_id="$own"
+      return 0
+    fi
+  fi
+  # Only a running container keeps an untrusted or absent image (environment); without a mark it was never verified.
+  if [[ -z "$ENV_ID" || "$ENV_TRUSTED" != true ]]; then
+    fail 'project has no current verified-image mark; stop and reopen it to verify provenance'
+  fi
+  verify_provenance
+  helper_id="$ENV_ID"
+}
+
+# The existing checkout (also a ready initialization) takes precedence over the request.
+checkout_helper
 checkout_file="$FNKC_REQ_DIR/checkout"
-user_check -o "$checkout_file" checkout_read "$FNKC_USER" "$project" "${ENV_ID:-$running_id}" "$FNKC_REQ_DIR" \
-  "$repository"
+checkout_read "$FNKC_USER" "$project" "$helper_id" "$FNKC_REQ_DIR" "$repository" >"$checkout_file"
 if [[ -s "$checkout_file" ]]; then
   revision="$(jq -r '.revision' <"$checkout_file")"
   pinned="$(jq -r '.image' <"$checkout_file")"
@@ -377,48 +393,59 @@ fi
 [[ -n "$ENV_ID" ]] || start_pending
 
 docker_capture -- image inspect -- "$ENV_ID"
-((DOCKER_STATUS == 0)) || die "cannot inspect image: $(_docker_why)"
+((DOCKER_STATUS == 0)) || refuse "cannot inspect image: $(_docker_why)"
 img="$DOCKER_OUT"
 jq -e 'type == "array" and length == 1 and (.[0] | type) == "object"' <<<"$img" >/dev/null 2>&1 ||
   die "cannot inspect image: unexpected output from docker"
-user_check image_arch "$img"
 arch="$(image_arch "$img")"
-[[ "$arch" == "$HOST_ARCH" ]] || fail 'image architecture differs from host; use a native image or the remote server'
+[[ "$arch" == "$HOST_ARCH" ]] || fail "project image architecture $arch does not match server architecture $HOST_ARCH; use an image built for $HOST_ARCH"
 if [[ -n "$variant" ]]; then
   base="$(jq -r --arg k "$IMAGE_LABEL_BASE" '.[0].Config.Labels // {} | .[$k] // "" | strings' <<<"$img")"
   if [[ "$base" != "$image" ]]; then
     fail "$variant is not built on $image (its $IMAGE_LABEL_BASE label is '$base'): it would not run the project's environment"
   fi
 fi
-user_check check_positron "$img" "$run" "$version" "$commit"
+check_positron "$img" "$run" "$version" "$commit"
 
 ext="$(extensions_volume "$FNKC_USER" "$project" "$arch" "$commit")"
 create_args "$FNKC_USER" "$project" "$repository" "$run" "$arch" "$key" "$ext" "$HOST_CPUS"
 setup="$(container_setup "$ENV_ID")"
-changed=false
-if [[ -n "$c" ]]; then
+
+# start_action: what this start does with the project's container (c, running) and the setup it would give it
+# (setup, ENV_ID); sets action to one of
+#   create     there is no container: one is created and started
+#   start      a stopped container of this setup: started as it is
+#   replace    a stopped container of another setup: set aside, a new one created and started
+#   reconnect  a running container of this setup: the client connects to it
+#   pending    a running container of another setup: never replaced under running work (start_pending)
+start_action() {
+  local have
+  if [[ -z "$c" ]]; then
+    action=create
+    return 0
+  fi
   have="$(jq -r --arg k "$LABEL_SETUP" '[(.[0].Config.Labels // {} | .[$k] // "" | strings), (.[0].Image // "" | strings)]
     | join(" ")' <<<"$c")"
-  [[ "$have" == "$setup $ENV_ID" ]] || changed=true
-fi
-if [[ "$changed" == true && "$running" == true ]]; then start_pending; fi
+  case "$running:$have" in
+    "true:$setup $ENV_ID") action=reconnect ;;
+    true:*) action=pending ;;
+    "false:$setup $ENV_ID") action=start ;;
+    *) action=replace ;;
+  esac
+}
+start_action
+[[ "$action" != pending ]] || start_pending
 # Past this point a container is created or started from ENV_ID unless it runs unchanged: that needs an image this
 # host trusts. The running container's unrecorded image is reconnected to only.
-if [[ "$ENV_TRUSTED" != true && ("$running" != true || "$changed" == true) ]]; then
+if [[ "$ENV_TRUSTED" != true && "$action" != reconnect ]]; then
   fail_image_missing "environment image $run ($HOST_ARCH) is not on this host yet" "$run" "$HOST_ARCH"
 fi
 # Provenance before any container is created from the image and before a stopped one is set aside for a replacement
 # (an existing one was verified when it was created, and connect checks its mark): the request's proof
 # (provenanceBundle, provenanceSubject) unless the digest passed before (provenance.sh). A missing or oversized proof
 # (an old client) has no code.
-if [[ -z "$c" || "$changed" == true ]]; then
-  provenance_verify "$run" "$FNKC_STDIN_FILE"
-  if [[ "$PROVENANCE_OK" != true ]]; then
-    if [[ -n "$PROVENANCE_CODE" ]]; then fail_code "$PROVENANCE_CODE" "$PROVENANCE_ERROR"; fi
-    fail "$PROVENANCE_ERROR"
-  fi
-fi
-if [[ "$changed" == true ]]; then
+if [[ "$action" == create || "$action" == replace ]]; then verify_provenance; fi
+if [[ "$action" == replace ]]; then
   # A stopped container of another setup: set aside under the recovery name until its replacement is ready. After
   # recover a recovery container is left only by a failed removal (warned) or by someone else.
   recovery="$(recovery_container "$FNKC_USER" "$project")"
@@ -429,7 +456,7 @@ if [[ "$changed" == true ]]; then
   predecessor="$id" renamed=true c='' id=''
 fi
 
-if [[ -z "$c" ]]; then
+if [[ "$action" == create || "$action" == replace ]]; then
   ensure_volumes "$FNKC_USER" "$project" "$(project_volume "$FNKC_USER" "$project" project)" \
     "$(project_volume "$FNKC_USER" "$project" data)" "$(project_volume "$FNKC_USER" "$project" library)" "$ext"
   network_id="$(ensure_network "$FNKC_USER" "$project")"
@@ -437,7 +464,7 @@ if [[ -z "$c" ]]; then
   id="$(create_container "$setup" "$revision" "$ENV_ID" "$network_id")"
   created=true
 fi
-if [[ "$running" != true ]]; then
+if [[ "$action" != reconnect ]]; then
   # On every start of a stopped container, also after a crash between create and copy.
   copy_scripts "$id"
   with_lock host "$FNKC_LOCK_TIMEOUT" -- admit_and_start

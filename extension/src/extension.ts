@@ -24,7 +24,7 @@ import { buildLinks, compareLink, loadOverview, type PublishedImage, removalComm
 import { type ImageItem, ImagesTree } from './images-view.ts';
 import { LocalDockerUnsupported, SshTransport } from './client/transport.ts';
 import { Cancelled, extendPath, run } from './exec.ts';
-import { HostCapacity, Incompatible, LockBusy, QuotaExceeded } from './errors.ts';
+import { HostCapacity, HostFault, Incompatible, LockBusy, QuotaExceeded } from './errors.ts';
 import { setLockLossHandler } from './lock.ts';
 import { clearImageCache, imageCacheSize } from './client/image-download.ts';
 import type { Logger } from './log.ts';
@@ -424,6 +424,8 @@ export function errorActions(e: unknown, retry: () => Promise<void>): { label: s
     return [{ label: 'Stop a Project', run: () => Promise.resolve(vscode.commands.executeCommand('fnkcshProjects.stop')) }];
   }
   if (e instanceof LockBusy) return [{ label: 'Retry', run: retry }];
+  // The host failed on its own (internal error, details in its journal): the administrator gets what finds the request
+  if (e instanceof HostFault) return [copyForAdministrator(e.report())];
   if (e instanceof ProjectUnreachable && /^Gitea has no repository/.test(message)) {
     return [{ label: 'Open Project…', run: () => Promise.resolve(vscode.commands.executeCommand('fnkcshProjects.open')) }, checkSetupAction];
   }
@@ -431,12 +433,15 @@ export function errorActions(e: unknown, retry: () => Promise<void>): { label: s
   // that have no code yet
   if (e instanceof Incompatible || e instanceof HostCapacity ||
     /admits no project starts|container failed to start|host key was not initialized|log in to the (project )?container|operator inspection|previous recovery container/.test(message)) {
-    return [{ label: 'Copy for the Administrator', run: async () => {
-      await vscode.env.clipboard.writeText(message);
-      vscode.window.showInformationMessage('Copied: send it to your administrator.');
-    } }];
+    return [copyForAdministrator(message)];
   }
   return [checkSetupAction];
+}
+function copyForAdministrator(text: string) {
+  return { label: 'Copy for the Administrator', run: async () => {
+    await vscode.env.clipboard.writeText(text);
+    vscode.window.showInformationMessage('Copied: send it to your administrator.');
+  } };
 }
 const checkSetupAction = { label: 'Check Setup', run: () => Promise.resolve(vscode.commands.executeCommand('fnkcshProjects.checkSetup')) };
 

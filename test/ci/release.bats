@@ -1,6 +1,7 @@
 #!/usr/bin/env bats
 # shellcheck disable=SC2154 # stderr is set by bats' run --separate-stderr
-# .github/scripts/build-release.sh, verify-release.sh and publish-release.sh (release.yml, checks.yml).
+# .github/scripts/release-version.sh, build-release.sh, verify-release.sh and publish-release.sh (release.yml,
+# checks.yml).
 #
 # Each test builds from its own git repository: the scripts and this repository's server/, container/ and
 # client/fnkc, committed. The extension and its compatibility file are stand-ins. gh is the fake (test/helpers).
@@ -30,6 +31,11 @@ setup() {
 
 build() { bash "$W/.github/scripts/build-release.sh" "${1-0.4.7}" "$IN/compat.json" "$IN/x.vsix" "${2-$OUT}"; }
 verify() { bash "$W/.github/scripts/verify-release.sh" "$@"; }
+# version_of <package version, as JSON> <run number>: release-version.sh on a package.json with that version
+version_of() {
+  printf '{"name":"x","version":%s}\n' "$1" >"$IN/package.json"
+  bash "$W/.github/scripts/release-version.sh" "$IN/package.json" "$2"
+}
 publish() { bash "$W/.github/scripts/publish-release.sh" "$@"; }
 # reanswer <fake_reply args> -- <name> [word...]: replace a scenario's whole answer (fake_reply keeps files it is
 # not given, such as an earlier status)
@@ -53,6 +59,54 @@ resum() {
   )
 }
 
+@test "version: major.minor of package.json and the run number" {
+  run --separate-stderr version_of '"0.4.0"' 123
+  assert_status 0
+  [ "$output" = 0.4.123 ]
+  run --separate-stderr version_of '"1.12.7"' 1
+  assert_status 0
+  [ "$output" = 1.12.1 ]
+}
+
+@test "version: the extension's own package.json makes a release version" {
+  run --separate-stderr bash "$W/.github/scripts/release-version.sh" "$REPO_ROOT/extension/package.json" 5
+  assert_status 0
+  [[ "$output" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.5$ ]]
+}
+
+@test "version: a bad package version fails" {
+  local v
+  for v in '"0.4"' '"0.4.0-rc.1"' '"v0.4.0"' '"01.4.0"' '" 0.4.0"' '"0.4.0\n1.2.3"' '""' 'null' '4' '["0.4.0"]'; do
+    run --separate-stderr version_of "$v" 123
+    assert_status 1
+    [ -z "$output" ]
+    [[ "$stderr" == *"bad version"* ]]
+  done
+  run --separate-stderr bash "$W/.github/scripts/release-version.sh" "$IN/missing.json" 123
+  assert_status 1
+  [ -z "$output" ]
+}
+
+@test "version: a bad run number fails" {
+  local r
+  for r in '' 0 012 -1 1.5 ' 1' '1 ' $'1\n2' 1234567890 abc; do
+    run --separate-stderr version_of '"0.4.0"' "$r"
+    assert_status 1
+    [ -z "$output" ]
+    [[ "$stderr" == *"bad run number"* ]]
+  done
+  run --separate-stderr bash "$W/.github/scripts/release-version.sh" "$IN/compat.json"
+  assert_status 1
+  [[ "$stderr" == *usage* ]]
+}
+
+@test "version: release.yml computes the version with release-version.sh before building" {
+  local wf="$REPO_ROOT/.github/workflows/release.yml"
+  grep -q -- 'version="$(.github/scripts/release-version.sh extension/package.json "$RUN_NUMBER")"' "$wf"
+  # the version step comes before the extension is built
+  [ "$(grep -n -- 'release-version\.sh' "$wf" | cut -d: -f1)" -lt "$(grep -n -- 'name: Build the extension' "$wf" | cut -d: -f1)" ]
+}
+
 @test "build: the assets, checksums and a bundle with server/ and container/ at the top level" {
   run --separate-stderr build
   assert_status 0
@@ -64,8 +118,11 @@ resum() {
   [[ "$(tar -tzf fnkc-ctl-sh-server.tar.gz | cut -d/ -f1 | sort -u | tr '\n' ' ')" == "container server " ]]
   [[ "$(tar -xOzf fnkc-ctl-sh-server.tar.gz server/VERSION)" == 0.4.7 ]]
   [[ "$(jq -c . fnkcsh-projects-compat.json)" == '{"capabilities":["long-running-v1","content-removal-v1"],"protocol":1}' ]]
-  cmp -- fnkc "$REPO_ROOT/client/fnkc"
   [[ -x fnkc ]]
+  [[ "$(./fnkc --version)" == "fnkc 0.4.7" ]]
+  git -C "$W" show HEAD:client/fnkc >"$BATS_TEST_TMPDIR/client-original"
+  sed 's/^FNKC_VERSION="0\.4\.7"/FNKC_VERSION="dev"/' fnkc >"$BATS_TEST_TMPDIR/client-unstamped"
+  cmp -- "$BATS_TEST_TMPDIR/client-original" "$BATS_TEST_TMPDIR/client-unstamped"
   verify 0.4.7 "$OUT"
 }
 
@@ -184,17 +241,34 @@ resum() {
   grep -qF 'changed: yes (since fnkcsh-projects-v0.4.8)' "$BATS_TEST_TMPDIR/c/notes.md"
 }
 
-@test "build notes: whether this release's server serves its extension" {
+@test "build notes: the staged server serves both clients" {
   build 0.4.7 "$BATS_TEST_TMPDIR/a"
-  grep -qF 'serves this extension: yes' "$BATS_TEST_TMPDIR/a/notes.md"
+  grep -qF 'serves this extension and fnkc: yes' "$BATS_TEST_TMPDIR/a/notes.md"
+}
 
+@test "build: refuses a ping response missing the extension's required capabilities or protocol" {
   printf '{"protocol":1,"capabilities":["long-running-v1","aa-v1","zz-v2"]}\n' >"$IN/compat.json"
-  build 0.4.7 "$BATS_TEST_TMPDIR/b"
-  grep -qF 'serves this extension: no: the server does not declare aa-v1, zz-v2 yet' "$BATS_TEST_TMPDIR/b/notes.md"
+  run --separate-stderr build
+  assert_status 1
+  [[ "$stderr" == *'the extension requires missing capabilities: aa-v1, zz-v2'* ]]
+  [ ! -e "$OUT/SHA256SUMS" ]
 
   printf '{"protocol":2,"capabilities":["long-running-v1"]}\n' >"$IN/compat.json"
-  build 0.4.7 "$BATS_TEST_TMPDIR/c"
-  grep -qF 'no: the extension speaks protocol 2, the server 1 to 1' "$BATS_TEST_TMPDIR/c/notes.md"
+  run --separate-stderr build 0.4.7 "$BATS_TEST_TMPDIR/b"
+  assert_status 1
+  [[ "$stderr" == *'the extension speaks protocol 2, the server 1 to 1'* ]]
+  [ ! -e "$BATS_TEST_TMPDIR/b/SHA256SUMS" ]
+}
+
+@test "build: the shipped fnkc refuses a missing capability that the extension fixture does not require" {
+  # Leave the declaration in HEAD intact. Only the staged gateway's actual reply drops the capability.
+  sed -i '/^caps=/s/capabilities/capabilities | grep -vx project-locks-v1/' "$W/server/requests/ping.sh"
+  commit_all 'omit a CLI capability from ping'
+  run --separate-stderr build
+  assert_status 1
+  [[ "$stderr" == *'with incompatible protocol/capabilities'* ]]
+  [[ "$stderr" == *'the shipped fnkc cannot use the staged server'* ]]
+  [ ! -e "$OUT/SHA256SUMS" ]
 }
 
 @test "verify: tampered, missing and extra files" {
@@ -226,6 +300,18 @@ resum() {
   run --separate-stderr verify 0.4.8 "$OUT"
   assert_status 1
   [[ "$stderr" == *"server/VERSION is 0.4.7, not 0.4.8"* ]]
+}
+
+@test "verify: fnkc must report the release version, including after download without an exec bit" {
+  build
+  chmod 0644 -- "$OUT/fnkc"
+  verify 0.4.7 "$OUT"
+
+  git -C "$W" show HEAD:client/fnkc >"$OUT/fnkc"
+  resum "$OUT"
+  run --separate-stderr verify 0.4.7 "$OUT"
+  assert_status 1
+  [[ "$stderr" == *'fnkc --version did not report fnkc 0.4.7'* ]]
 }
 
 @test "verify: a bundle with a link or a stray top-level directory is refused" {
@@ -260,6 +346,8 @@ resum() {
       --signer-workflow fnkc-stats/positron-remote-sh/.github/workflows/release.yml --source-ref refs/heads/main
   done
   fake_reply -s 1 -e 'no matching attestation' -- gh attestation verify fnkc
+  git -C "$W" show HEAD:client/fnkc >"$OUT/fnkc"
+  resum "$OUT"
   run --separate-stderr verify 0.4.7 "$OUT" --attest fnkc-stats/positron-remote-sh
   assert_status 1
   [[ "$stderr" == *"fnkc: no valid attestation"* ]]
@@ -323,12 +411,12 @@ EOF
 @test "publish: a download that differs from the build is retried, then the draft stays unpublished" {
   publish_setup
   cp -R -- "$OUT" "$BATS_TEST_TMPDIR/bad"
-  printf 'x' >>"$BATS_TEST_TMPDIR/bad/fnkcsh-projects.vsix"
+  git -C "$W" show HEAD:client/fnkc >"$BATS_TEST_TMPDIR/bad/fnkc"
   resum "$BATS_TEST_TMPDIR/bad"
   export SERVED="$BATS_TEST_TMPDIR/bad"
   run --separate-stderr publish 0.4.7 "$OUT" "$C"
   assert_status 1
-  [[ "$stderr" == *"the downloaded fnkcsh-projects.vsix differs from the build"* ]]
+  [[ "$stderr" == *"the downloaded fnkc differs from the build"* ]]
   [[ "$stderr" == *"could not be completed; run the workflow again"* ]]
   [[ "$(fake_calls gh | grep -c 'release download')" -eq 3 ]]
   # the retries upload into the draft the first attempt made

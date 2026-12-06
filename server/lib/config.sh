@@ -10,6 +10,7 @@
 #                               gateway account's home for the defaults under "~" (default $HOME); admin commands
 #                               running as root pass the account's home (config_account_home).
 #   config_require [file] [home]  config_load or die with CONFIG_ERROR
+#   config_check_keys_dir <path> [create]   check the ownership and mode of the path, printing the reason on failure
 #   config_unknown_keys         after config_load: one warning line per key the file has that is not a setting, with
 #                               a suggestion when it looks like a typo (edit distance, as unknownConfigKeys)
 #   config_account_home <name>  the home directory of an account (getent passwd), or die
@@ -33,8 +34,10 @@
 # Validation is one fixed jq program (no input ever becomes part of it). Its regexes are anchored with \A and \z,
 # because jq's ^ and $ also match at a newline. Beyond agent-config.ts (docs/spec.md lists these as changed): JSON
 # null is a wrong type like any other, "limits" must be an object, whole numbers stay below 2^53, path settings
-# must be absolute, free-text settings may not be empty or start with "-", strings have length caps, and no value
-# may contain a control character, so every value is safe on one line and as a command argument. The "docker" key of positron-remote is no longer a setting.
+# must be absolute, free-text settings may not be empty or start with "-", and strings have length caps. Sizes are
+# at most 1048576g (limits.memory at least 6m, Docker's minimum). The caps are 525600 for idleMinutes, 86400 for
+# idleCheckSeconds, and 10000 for maxProjectsPerUser. No value may contain a control character, so every value
+# is safe on one line and as a command argument. The "docker" key of positron-remote is no longer a setting.
 
 # shellcheck shell=bash
 [[ -n "${FNKC_CONFIG_LOADED:-}" ]] && return 0
@@ -45,6 +48,9 @@ source "${FNKC_LIB:?FNKC_LIB is not set}/core.sh"
 
 readonly CONFIG_DEFAULT_FILE=/etc/fnkc-ctl-sh/agent.json
 readonly FNKC_ACCOUNT_RE='[a-z_][a-z0-9_-]{0,31}'
+# idle-watch counts this many checks after the last window or keep request.
+# shellcheck disable=SC2034 # container.sh and keep.sh use this value
+readonly CONTAINER_BUSY_STOP_MINUTES=$((3 * 24 * 60))
 
 # The settings agent.json may have, in agent-config.ts order (CONFIG_KEYS without "docker"), and those of "limits".
 readonly -a CONFIG_KEYS=(allowedImages keysDir limits idleMinutes skipExtensions idleCheckSeconds pullImages
@@ -68,9 +74,15 @@ def uint($k):
   if type == "number" and . == floor and . >= 0 and . < 9007199254740992 then floor
   else fail($k; "be a whole number, 0 or more") end;
 def bool($k): if type == "boolean" then . else fail($k; "be true or false") end;
-def size($k):
-  if type == "string" and length <= 32 and test("\\A[0-9]+[bkmgBKMG]?\\z") and test("[1-9]") then .
-  else fail($k; "be a size such as 4g, greater than 0") end;
+def bytes:
+  (if test("[0-9]\\z") then . + "b" else . end)
+  | (.[:-1] | tonumber) * {b: 1, k: 1024, m: 1048576, g: 1073741824}[.[-1:] | ascii_downcase];
+def size($k; $min):
+  (if type == "string" and length <= 15 and test("\\A[0-9]+[bkmgBKMG]?\\z") then bytes else null end) as $n
+  | if $n != null and $n >= $min and $n <= 1125899906842624 then .
+    else fail($k; if $min > 1 then "be a size such as 4g, at least 6m and at most 1048576g"
+      else "be a size such as 4g, greater than 0 and at most 1048576g" end) end;
+def size($k): size($k; 1);
 
 def settings($home):
   . as $f
@@ -86,7 +98,7 @@ def settings($home):
       ["ghcr.io/fnkc-stats/r-env"]),
     keysDir: opt("keysDir"; path("keysDir"); null),
     limits: {
-      memory: lim("memory"; size("limits.memory"); "4g"),
+      memory: lim("memory"; size("limits.memory"; 6291456); "4g"),
       cpus: lim("cpus";
         (if type == "number" then tostring else . end)
         | if type == "string" and length <= 32 and test("\\A[0-9]+(\\.[0-9]+)?\\z") and test("[1-9]") then .
@@ -97,19 +109,27 @@ def settings($home):
         else fail("limits.pids"; "be a positive integer") end;
         512)
     },
-    idleMinutes: opt("idleMinutes"; uint("idleMinutes"); 0),
+    idleMinutes: opt("idleMinutes";
+      uint("idleMinutes") | if . <= 525600 then . else fail("idleMinutes"; "be a whole number, 0 to 525600 (one year)") end;
+      0),
     skipExtensions: opt("skipExtensions";
       if type == "array" and all(.[]; type == "string" and length <= 128 and test("\\A[A-Za-z0-9._-]+\\z")) then .
       else fail("skipExtensions"; "be a list of extension ids or prefixes") end;
       ["ms-toolsai.", "ms-python.debugpy", "meta.pyrefly", "charliermarsh.ruff", "github.vscode-pull-request-github"]),
-    idleCheckSeconds: (opt("idleCheckSeconds"; uint("idleCheckSeconds"); 0) | if . == 0 then null else . end),
+    idleCheckSeconds: (opt("idleCheckSeconds";
+      uint("idleCheckSeconds")
+      | if . <= 86400 then . else fail("idleCheckSeconds"; "be a whole number, 0 to 86400 (one day)") end;
+      0) | if . == 0 then null else . end),
     pullImages: opt("pullImages"; bool("pullImages"); false),
     imageStagingDir: opt("imageStagingDir"; path("imageStagingDir"); $home + "/.cache/fnkc-ctl/images"),
     lockDir: opt("lockDir"; path("lockDir"); $home + "/.cache/fnkc-ctl/locks"),
     imageReserve: opt("imageReserve"; size("imageReserve"); "2g"),
     maxUnpackedImage: opt("maxUnpackedImage"; size("maxUnpackedImage"); "64g"),
     maxImageStorage: opt("maxImageStorage"; size("maxImageStorage"); "128g"),
-    maxProjectsPerUser: opt("maxProjectsPerUser"; uint("maxProjectsPerUser"); 2),
+    maxProjectsPerUser: opt("maxProjectsPerUser";
+      uint("maxProjectsPerUser")
+      | if . <= 10000 then . else fail("maxProjectsPerUser"; "be a whole number, 0 to 10000") end;
+      2),
     maxMemoryPerUser: opt("maxMemoryPerUser"; size("maxMemoryPerUser"); "16g"),
     reserveMemory: opt("reserveMemory"; size("reserveMemory"); "2g"),
     extraHosts: opt("extraHosts";
@@ -169,6 +189,9 @@ config_load() {
     [[ -f "$file" && -r "$file" ]] || _config_fail "cannot read $file" || return 1
   fi
   if [[ -n "$file" ]]; then
+    local size
+    size="$(wc -c <"$file")" && [[ "$size" =~ ^[[:space:]]*([0-9]+)$ ]] || _config_fail "cannot read $file" || return 1
+    ((BASH_REMATCH[1] <= 65536)) || _config_fail "agent config: $file is larger than 64 KiB" || return 1
     out="$(jq -c --slurp --arg home "$home" --arg file "$file" "$_CONFIG_JQ" <"$file" 2>/dev/null)" ||
       _config_fail "$file: not valid JSON" || return 1
   else
@@ -209,6 +232,48 @@ config_load() {
 
 config_require() {
   config_load "$@" || die "$CONFIG_ERROR"
+}
+
+# Check from the root down so a directory checked once cannot be replaced by the gateway account.
+# An absent directory is allowed when validating a config for a new installation.
+config_check_keys_dir() {
+  local path="$1" create="${2-}" dir='' part metadata
+  local -a parts
+  if [[ "$path" == */../* || "$path" == */.. ]]; then
+    printf 'keysDir: %s must not contain ".."\n' "$path"
+    return 1
+  fi
+  IFS=/ read -ra parts <<<"$path"
+  for part in / "${parts[@]}"; do
+    case "$part" in
+      /) dir=/ ;;
+      . | '') continue ;;
+      *) dir="${dir%/}/$part" ;;
+    esac
+    if [[ ! -e "$dir" && ! -L "$dir" ]]; then
+      [[ "$create" == create ]] || return 0
+      if ! mkdir -m 755 -- "$dir"; then
+        printf 'keysDir: cannot create %s\n' "$dir"
+        return 1
+      fi
+    fi
+    if [[ -L "$dir" || ! -d "$dir" ]]; then
+      printf 'keysDir: %s must be a directory without a symbolic link\n' "$dir"
+      return 1
+    fi
+    if ! metadata="$(stat -c '%u:%a' -- "$dir")"; then
+      printf 'keysDir: cannot read ownership and permissions of %s\n' "$dir"
+      return 1
+    fi
+    if [[ ! "$metadata" =~ ^0:[0-7]{3,4}$ ]] || ((8#${metadata#*:} & 0022)); then
+      printf 'keysDir: %s must be root-owned and not writable by group or others\n' "$dir"
+      return 1
+    fi
+    if [[ ! -x "$dir" ]]; then
+      printf 'keysDir: cannot search %s\n' "$dir"
+      return 1
+    fi
+  done
 }
 
 # _config_distance <a> <b>: Levenshtein distance, case-insensitive.

@@ -42,7 +42,7 @@ sleeper() {
   fake_reply -s 1 -e 'Cannot connect to the Docker daemon' -- docker ps
   run call docker_ok -- ps -aq
   assert_status 1
-  [ "$output" = "fnkc-ctl: docker ps -aq: Cannot connect to the Docker daemon" ]
+  [ "$output" = "fnkc-ctl: docker ps: Cannot connect to the Docker daemon" ]
   run script 'x="$(docker_ok -- ps -aq)"; echo "not reached $x"'
   assert_status 1
   [[ "$output" != *"not reached"* ]]
@@ -89,6 +89,29 @@ sleeper() {
   run call docker_inspect image fnkcsh-alice-a
   assert_status 1
   refute_called docker
+}
+
+@test "docker_inspect: Docker 28 wording for a missing network or volume is missing too; other errors are not" {
+  fake_reply -s 1 -e 'Error response from daemon: network fnkcsh-alice-a-net not found' \
+    -- docker network inspect -- fnkcsh-alice-a-net
+  run call docker_inspect network fnkcsh-alice-a-net
+  assert_status 0
+  [ -z "$output" ]
+  fake_reply -s 1 -e 'Error response from daemon: get fnkcsh-alice-a-data: no such volume' \
+    -- docker volume inspect -- fnkcsh-alice-a-data
+  run call docker_inspect volume fnkcsh-alice-a-data
+  assert_status 0
+  [ -z "$output" ]
+  fake_reply -s 1 -e 'Error response from daemon: failed to set up: network fnkcsh-alice-b-net not found' \
+    -- docker network inspect -- fnkcsh-alice-b-net
+  run call docker_inspect network fnkcsh-alice-b-net
+  assert_status 1
+  assert_output_contains "cannot inspect network"
+  fake_reply -s 1 -e $'Error response from daemon: network fnkcsh-alice-c-net not found\nerror during connect' \
+    -- docker network inspect -- fnkcsh-alice-c-net
+  run call docker_inspect network fnkcsh-alice-c-net
+  assert_status 1
+  assert_output_contains "cannot inspect network"
 }
 
 @test "own_object: owned, absent, and anything else under the name refused" {
@@ -279,6 +302,37 @@ helper_run_line() { fake_calls docker | grep '^docker run --rm --name '; }
   name="$(helper_run_line | awk '{print $5}')"
   [[ "$name" =~ ^fnkcsh\.ext\.alice\.a\.[0-9a-f]{12}$ ]]
   assert_called docker rm -f -- "$name"
+}
+
+@test "run_helper: oversized stdout and stderr independently refuse and remove the helper" {
+  fake_reply -o '' -- docker ps -a --format
+  fake_reply -s 0 -- docker rm
+  local d stream name
+  d="$(fake_dir docker run)"
+  for stream in 1 2; do
+    printf '#!/usr/bin/env bash\nhead -c 9437184 /dev/zero >&%s\nexit 0\n' "$stream" >"$d/run"
+    chmod +x "$d/run"
+    : >"$FAKE_DIR/calls.log"
+    run call run_helper -o "$BATS_TEST_TMPDIR/out" -e "$BATS_TEST_TMPDIR/err" read alice a 30 0 -- img
+    assert_status 1
+    assert_output_contains 'helper output exceeded 8388608 bytes'
+    [ ! -s "$BATS_TEST_TMPDIR/out" ]
+    [ ! -s "$BATS_TEST_TMPDIR/err" ]
+    name="$(helper_run_line | awk '{print $5}')"
+    assert_called docker rm -f -- "$name"
+  done
+}
+
+@test "run_helper: accepts output exactly at the byte limit" {
+  fake_reply -o '' -- docker ps -a --format
+  local d
+  d="$(fake_dir docker run)"
+  printf '#!/usr/bin/env bash\nhead -c 8388608 /dev/zero\n' >"$d/run"
+  chmod +x "$d/run"
+  run call run_helper -o "$BATS_TEST_TMPDIR/out" read alice a 30 0 -- img
+  assert_status 0
+  [ "$(stat -c '%s' -- "$BATS_TEST_TMPDIR/out")" -eq 8388608 ]
+  refute grep -q '^docker rm' "$FAKE_DIR/calls.log"
 }
 
 @test "run_helper: a helper that never finishes is cut off and removed" {

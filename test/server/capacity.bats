@@ -20,7 +20,7 @@ admit() {
     config_require "$AGENT_JSON" /home/x
     source "$FNKC_LIB/lock.sh"
     source "$FNKC_LIB/capacity.sh"
-    fail_code() { printf "code=%s: %s\n" "$1" "$2"; exit 1; }
+    refuse() { [[ "$1" == --code ]] || die "$@"; printf "code=%s: %s\n" "$2" "$3"; exit 1; }
     [[ "${3-}" == no-lock ]] || lock_acquire host
     capacity_admit "$1" "$2"
     echo admitted' admit "$@"
@@ -141,7 +141,7 @@ host_containers() {
   fake_reply -e 'Cannot connect to the Docker daemon' -s 1 -- docker ps
   run admit alice $((64 * G))
   assert_status 1
-  assert_output_contains 'docker ps -aq: Cannot connect to the Docker daemon'
+  assert_output_contains 'docker ps: Cannot connect to the Docker daemon'
 
   fake_reply -o "$(printf '%064x' 1)" -s 0 -- docker ps
   fake_reply -o '[]' -e 'Error: No such container: x' -s 1 -- docker container inspect

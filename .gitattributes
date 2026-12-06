@@ -1,0 +1,4 @@
+# LF everywhere, also in Windows checkouts outside CI.
+* text=auto eol=lf
+# The upload stream fixture is a byte-for-byte contract between the client and the host tests: no EOL conversion.
+test/fixtures/upload/** -text

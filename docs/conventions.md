@@ -41,6 +41,13 @@ source "$FNKC_LIB/core.sh" # strict mode: set -euo pipefail, inherit_errexit
   is anchored for you (`^(pattern)$`) and matched with `LC_ALL=C`. Whatever the pattern, a value is refused if it is
   empty, starts with `-`, contains a control character or is longer than `max` bytes (default 256).
   `require_match` dies with `invalid <what>` and never echoes the value.
+- `on_exit <function>`: run a cleanup when the process exits (exit, `die`, a HUP/TERM trap that calls `exit`).
+  core.sh owns the one EXIT trap; scripts and libraries register handlers with `on_exit` and never write
+  `trap … EXIT` themselves (a second one would silently replace the first). Handlers run once each, last registered
+  first, each in its own subshell under strict mode: one that fails or dies does not skip the others, and the
+  process keeps its exit status (handlers read it in `ON_EXIT_STATUS`, not `$?`). A subshell starts with no handlers;
+  its own `on_exit` calls run at its exit, never the parent's. Standalone host scripts that do not source core.sh
+  (`install.sh`, `refresh-trust-root.sh`) keep their own traps.
 
 Untrusted input (gateway arguments, file names, Docker output) passes a validator before any use, stays in quoted
 variables and arrays, and goes after `--` (or as an explicit option value) to every command: `docker … -- "$name"`,
@@ -61,7 +68,11 @@ reply (`server/lib/reply.sh`) and the journal line (`server/lib/journal.sh`). A 
    Docker output, with `grammar_value <kind> <value>` for the spec's patterns).
 3. Result: one JSON value on stdout, written with `jq`, exit 0. Refusal: `fail <message>`, `fail_code <code>
    <message>`, `fail_image_missing <message> <image> <arch>` or `fail_checkout_pins <message> <image>`; they work
-   inside subshells too. Any other failure answers `internal error`. `info`/`warn` write progress to stderr;
+   inside subshells too. Library code (`server/lib/`) refuses with `refuse [--code <code>] <message>` (core.sh):
+   in a request it is the error reply, elsewhere a die; `die` is for broken invariants only. A message names what
+   happened in our own words, never docker's stderr (`_docker_why` gives the words for a failed docker call). A
+   check whose refusal the caller handles itself sets `FNKC_REFUSE_DIES=1` in its subshell or job. Any other
+   failure answers `internal error`. `info`/`warn` write progress to stderr;
    `journal_set <key> <value>` adds fields to the journal line.
 4. Capabilities the request adds: one line `# fnkc-capabilities: <name> …` in the file; `ping` collects them, so
    a host advertises a capability only when its file is installed.
@@ -120,7 +131,11 @@ install: `docker run --rm -v "$PWD/extension:/w" -w /w node:$(cat extension/.nvm
 
 `.github/workflows/ci.yml` runs on every PR and push to main and finds its work in the tree, so tasks never edit it:
 
-- `lint`: `./lint.sh` on Ubuntu with bats (pinned) and flock installed, so the server tests run natively.
+- `lint`: required check for the static checks and all three Linux bats shards.
+- `lint-static`: `./lint.sh --static` runs syntax, style and secret checks on Ubuntu.
+- `bats (Linux shard <index>)`: three parallel jobs build the pinned Linux test image and partition the discovered
+  bats files. To reproduce a shard, run `./lint.sh --bats-shard <index> 3` with Docker. The jobs test missing
+  installer dependencies in that image and cap each test at 90 seconds.
 - `integration (<script>)`: one job per tracked `test/integration/*.sh`, run as `bash <script>` from the repository
   root on the runner's Docker. The script starts and removes its own disposable containers and exits non-zero on
   failure.

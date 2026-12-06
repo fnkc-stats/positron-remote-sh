@@ -65,8 +65,8 @@ iso_s() {
   fake_reply -o "$(printf '%s\t%s' "$NAME" '1.4GiB / 8GiB')" -- docker stats
   run --separate-stderr gateway 'agent list'
   assert_status 0
-  [[ "$(reply_field '.result[0]')" == '{"memory":"1.4GiB / 8GiB","project":"proj","repository":"git@host.example:org/proj","container":"fnkcsh-alice-proj","running":true,"state":"running","image":"'"$pin"'"}' ]]
-  [[ "$(reply_field '.result[1]')" == '{"project":"old","container":"fnkcsh-alice-old","running":false,"state":"exited","image":"sha256:1111","sshPort":2222}' ]]
+  [[ "$(reply_field '.result[0]')" == '{"memory":"1.4GiB / 8GiB","project":"proj","repository":"git@host.example:org/proj","container":"fnkcsh-alice-proj","running":true,"state":"running","image":"'"$pin"'","sshPort":22}' ]]
+  [[ "$(reply_field '.result[1]')" == '{"project":"old","container":"fnkcsh-alice-old","running":false,"state":"exited","image":"sha256:1111"}' ]]
   assert_called docker stats --no-stream --format $'{{.Name}}\t{{.MemUsage}}' -- "$NAME"
   refute grep -q '^docker exec' "$FAKE_DIR/calls.log"
 }
@@ -106,8 +106,8 @@ iso_s() {
   run --separate-stderr gateway 'agent list'
   assert_status 1
   [[ "$(reply_field '[.ok, has("result")]')" == '[false,false]' ]]
-  [[ "$(reply_field .error)" == '"internal error: list failed (status 1)"' ]]
-  [[ "$stderr" == *'docker failed with exit code 1 (details in the server journal)'* && "$stderr" != *Cannot* ]]
+  [[ "$(reply_field .error)" == '"docker ps: docker failed with exit code 1 (details in the server journal)"' ]]
+  [[ "$output$stderr" != *Cannot* ]]
 
   rm -rf -- "$FAKE_DIR/docker/ps"
   fake_reply -o 'id-a' -- docker ps
@@ -179,6 +179,44 @@ iso_s() {
   # The stopped container is not asked
   [[ "$(fake_calls docker | grep -c '^docker exec')" -eq 1 ]]
   [[ "$(reply_field '.result[1] | has("busy")')" == false ]]
+}
+
+@test "list: running containers' idle files are read concurrently" {
+  set_config '.idleMinutes = 120'
+  containers "$(ctr "$NAME" alice proj true)" "$(ctr fnkcsh-alice-other alice other true)" \
+    "$(ctr fnkcsh-alice-slow alice slow true)"
+  fake_reply -o '' -- docker stats
+  fake_reply -o 'no_window=0' -s 124 -- docker exec -- fnkcsh-alice-slow
+
+  local fixture
+  fixture="$(fake_dir docker exec -- "$NAME")/run"
+  cat >"$fixture" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+shopt -s inherit_errexit
+
+case "$3" in
+  fnkcsh-alice-proj) self=proj peer=other busy=1 ;;
+  fnkcsh-alice-other) self=other peer=proj busy=0 ;;
+  *) exit 99 ;;
+esac
+: >"$FAKE_DIR/$self.started"
+# Each successful read requires the other read to have started before it finishes.
+for ((attempt = 0; attempt < 100; attempt++)); do
+  if [[ -f "$FAKE_DIR/$peer.started" ]]; then
+    printf 'no_window=0\nbusy=%s\n' "$busy"
+    exit 0
+  fi
+  sleep 0.05
+done
+exit 1
+SH
+  chmod +x -- "$fixture"
+  cp -- "$fixture" "$(fake_dir docker exec -- fnkcsh-alice-other)/run"
+
+  run --separate-stderr gateway 'agent list'
+  assert_status 0
+  [[ "$(reply_field '[.result[] | [.project, .busy]]')" == '[["proj",true],["other",false],["slow",null]]' ]]
 }
 
 @test "list: quiet without a window: the idle rule comes first; idleCheckSeconds scales the times" {

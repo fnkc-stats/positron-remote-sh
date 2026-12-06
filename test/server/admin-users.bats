@@ -46,6 +46,7 @@ cobj() { jq -cn --arg n "/$1" --argjson l "$2" --argjson r "$3" '{Name: $n, Conf
   SUDO_USER=admin1 run --separate-stderr admin add-user alice "$KEY"
   assert_status 0
   [ "$output" = "alice may now start containers here ($AUTH)" ]
+  [[ "$stderr" != *"Replaced the existing public key"* ]]
   [ "$(cat "$KEYS/alice.pub")" = "$KEY" ]
   [ "$(cat "$AUTH")" = "$(line_of alice ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOyzgwIWV9ejTLZoo+ZZhtojfQhlG/O91bCQiNecT28P)" ]
   [ "$(stat -c %a "$AUTH")" = 600 ]
@@ -65,8 +66,10 @@ cobj() { jq -cn --arg n "/$1" --argjson l "$2" --argjson r "$3" '{Name: $n, Conf
   run admin add-user alice "$BATS_TEST_TMPDIR/alice.pub"
   assert_status 0
   [ "$(cat "$KEYS/alice.pub")" = "$KEY" ]
-  run admin add-user alice "$KEY2"
+  run --separate-stderr admin add-user alice "$KEY2"
   assert_status 0
+  [[ "$stderr" == *"Replaced the existing public key for alice"* ]]
+  [ "$output" = "alice may now start containers here ($AUTH)" ]
   expected="ssh-rsa AAAAB3hand written-by-admin
 $(line_of bob ssh-ed25519 AAAAbob)
 $(line_of alice ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOfakeKeyForTestsOnly)"
@@ -102,7 +105,7 @@ $(line_of alice ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOfakeKeyForTestsOnly)"
   done
   run admin add-user -x "$KEY"
   assert_status 1
-  assert_output_contains 'usage: fnkc-ctl admin add-user'
+  assert_output_contains 'usage: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin add-user'
   [ ! -e "$AUTH" ] && [ ! -e "$KEYS" ]
   refute_called docker
 }
@@ -181,7 +184,7 @@ $(line_of alice ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOfakeKeyForTestsOnly)"
   fake_reply -s 1 -e 'Error response from daemon: cannot stop container' -- docker stop
   run admin remove-user alice --lose-work
   assert_status 1
-  assert_output_contains 'could not stop a: docker stop --time: Error response from daemon: cannot stop container'
+  assert_output_contains 'could not stop a: docker stop: Error response from daemon: cannot stop container'
   assert_output_contains 'alice is revoked, but 1 container(s) still run'
   [ ! -e "$KEYS/alice.pub" ] && [ ! -s "$AUTH" ]
   grep -q 'result=error' "$FAKE_DIR/journal"
@@ -212,16 +215,16 @@ $(line_of alice ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOfakeKeyForTestsOnly)"
   assert_output_contains 'admin nosuch: no such command in this release'
   run "$REPO_ROOT/server/fnkc-ctl" admin '../serve'
   assert_status 1
-  assert_output_contains 'usage: fnkc-ctl admin <command>'
+  assert_output_contains 'usage: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin <command>'
   run "$REPO_ROOT/server/fnkc-ctl" admin
   assert_status 1
-  assert_output_contains 'usage: fnkc-ctl admin <command>'
+  assert_output_contains 'usage: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin <command>'
   if ((EUID != 0)); then
     run "$REPO_ROOT/server/fnkc-ctl" admin list-users
     assert_status 1
-    assert_output_contains 'admin commands require root'
+    assert_output_contains 'admin commands require root: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin list-users'
   fi
-  printf '{}\n' >"$BATS_TEST_TMPDIR/empty.json"
+  printf '{"keysDir":"/k"}\n' >"$BATS_TEST_TMPDIR/empty.json"
   run --separate-stderr "$REPO_ROOT/server/fnkc-ctl" admin check-config --account nobody "$BATS_TEST_TMPDIR/empty.json"
   assert_status 0
   [ "$(jq -r '.limits.memory' <<<"$output")" = 4g ]

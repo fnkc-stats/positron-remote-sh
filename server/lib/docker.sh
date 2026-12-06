@@ -14,8 +14,9 @@
 #                                           "refusing <kind> not owned by this user/project: <name>"
 #   find_owned <kind> <user> [project]      JSON array of the user's (project's) objects that pass is_owned
 #   run_helper [-o file] [-e file] <kind> <user> <project> <secs> <exited> -- <args...>
-#                                           a helper container; sets HELPER_STATUS (124: timed out), returns 0
+#                                           a helper container; sets HELPER_STATUS (124: timed out), refuses on overflow
 #   remove_helpers <user> <project>         remove this project's leftover helper containers
+#   sweep_helpers                           remove leftover labelled helpers of unlocked projects (requires lock.sh)
 #
 # Kinds are container, volume and network. Every docker call has a deadline (FNKC_DOCKER_TIMEOUT, default 120 s,
 # as exec.ts): `timeout` sends TERM, then KILL 5 s later. A killed docker CLI may leave its container running, which
@@ -39,6 +40,7 @@ DOCKER_OUT="" DOCKER_ERR="" DOCKER_STATUS=0 HELPER_STATUS=0
 # limits, and any capability it needs back.
 readonly -a HELPER_OPTIONS=(--init --log-driver none --read-only --stop-timeout 1 --network none
   --security-opt no-new-privileges --cap-drop ALL --cpus 1)
+readonly HELPER_OUTPUT_MAX=$((8 * 1024 * 1024))
 
 # _docker_secs <secs>: a positive whole number of seconds or die.
 _docker_secs() {
@@ -91,8 +93,10 @@ docker_ok() {
   if ((DOCKER_STATUS != 0)); then
     local -a args=("$@")
     while ((${#args[@]})) && [[ "${args[0]}" != -- ]]; do args=("${args[@]:1}"); done
-    local what="docker${args[1]+ ${args[1]}}${args[2]+ ${args[2]}}"
-    die "$what: $(_docker_why)"
+    # The verb and its subcommand ("docker volume create"), never an option or an argument of the call.
+    local what="docker${args[1]+ ${args[1]}}"
+    if [[ "${args[2]-}" =~ ^[a-z]+$ ]]; then what+=" ${args[2]}"; fi
+    refuse "$what: $(_docker_why)"
   fi
   [[ -z "$DOCKER_OUT" ]] || printf '%s\n' "$DOCKER_OUT"
 }
@@ -106,12 +110,15 @@ _docker_kind() {
 }
 
 # _docker_only_missing: DOCKER_ERR is not empty and every line says an object does not exist (docker.ts onlyMissing).
+# Docker 28 words a missing network "Error response from daemon: network <name> not found" (no "no such"); only
+# that whole line counts, so a not-found deeper in another error (endpoint setup) is still a failure.
 _docker_only_missing() {
   local line seen=0
+  local net_missing='^(error( response from daemon)?: )?network [^[:space:]]+ not found[[:space:]]*$'
   while IFS= read -r line; do
     [[ -n "${line//[[:space:]]/}" ]] || continue
     shopt -s nocasematch
-    if ! [[ "$line" =~ no\ such\ (object|container|image|volume|network) ]]; then
+    if ! [[ "$line" =~ no\ such\ (object|container|image|volume|network) || "$line" =~ $net_missing ]]; then
       shopt -u nocasematch
       return 1
     fi
@@ -128,7 +135,7 @@ docker_inspect() {
   docker_capture -- "$kind" inspect -- "$name"
   if ((DOCKER_STATUS != 0)); then
     _docker_only_missing && return 0
-    die "cannot inspect $kind: $(_docker_why)"
+    refuse "cannot inspect $kind: $(_docker_why)"
   fi
   jq -e 'type == "array" and length == 1' <<<"$DOCKER_OUT" >/dev/null 2>&1 ||
     die "cannot inspect $kind: unexpected output from docker"
@@ -144,7 +151,7 @@ own_object() {
     die "own_object: $name is not a name of this user's project"
   json="$(docker_inspect "$kind" "$name")"
   [[ -n "$json" ]] || return 0
-  is_owned "$kind" "$user" "$project" "$json" || die "refusing $kind not owned by this user/project: $name"
+  is_owned "$kind" "$user" "$project" "$json" || refuse "refusing $kind not owned by this user/project: $name"
   printf '%s\n' "$json"
 }
 
@@ -171,7 +178,7 @@ find_owned() {
   fi
   # Objects listed a moment ago may be gone (other users' --rm helpers): docker prints the rest and fails.
   docker_capture -- "$kind" inspect -- "${idlist[@]}"
-  if ((DOCKER_STATUS != 0)) && ! _docker_only_missing; then die "cannot inspect ${kind}s: $(_docker_why)"; fi
+  if ((DOCKER_STATUS != 0)) && ! _docker_only_missing; then refuse "cannot inspect ${kind}s: $(_docker_why)"; fi
   # Objects go to jq on stdin, never as an argument: Linux caps one argument at 128 KiB.
   objs="$(jq -c 'if type == "array" then .[] else error("not an array") end' <<<"${DOCKER_OUT:-[]}" 2>/dev/null)" ||
     die "cannot inspect ${kind}s: unexpected output from docker"
@@ -220,6 +227,49 @@ remove_helpers() {
   done
 }
 
+# Recheck the listed helper's immutable ID, exact name and labels under its project lock.
+_sweep_helper() {
+  local id="$1" name="$2" kind="$3" user="$4" project="$5"
+  docker_capture -t 30 -- container inspect -- "$id"
+  if ((DOCKER_STATUS != 0)); then
+    _docker_only_missing || log warning "could not inspect leftover helper $id: $(_docker_why)"
+    return 0
+  fi
+  if jq -e --arg id "$id" --arg name "/$name" --arg k "$HELPER_LABEL_KIND" --arg kind "$kind" \
+    --arg u "$HELPER_LABEL_USER" --arg user "$user" --arg p "$HELPER_LABEL_PROJECT" --arg project "$project" '
+      length == 1 and (.[0] | .Id == $id and .Name == $name
+        and (.Config.Labels | .[$k] == $kind and .[$u] == $user and .[$p] == $project))
+    ' <<<"$DOCKER_OUT" >/dev/null 2>&1; then
+    _helper_remove "$id"
+  fi
+}
+
+sweep_helpers() {
+  local id name extra rest kind user project rc
+  docker_capture -t 30 -- ps -a --no-trunc --filter "label=$HELPER_LABEL_KIND" --format '{{.ID}} {{.Names}}'
+  if ((DOCKER_STATUS != 0)); then
+    log warning "could not list leftover helper containers: $(_docker_why)"
+    return 0
+  fi
+  while IFS=' ' read -r id name extra; do
+    [[ -z "$extra" ]] && is_match '[0-9a-f]{64}' "$id" 64 || continue
+    rest="${name#"$FNKC_PREFIX."}"
+    kind="${rest%%.*}" rest="${rest#*.}"
+    user="${rest%%.*}" rest="${rest#*.}"
+    project="${rest%.*}"
+    is_helper_of "$user" "$project" "$name" || continue
+    rc=0
+    (
+      lock_acquire "$(project_lock "$user" "$project")" 0 2>/dev/null
+      _sweep_helper "$id" "$name" "$kind" "$user" "$project"
+    ) &
+    wait "$!" || rc=$?
+    if ((rc != 0 && rc != FNKC_BUSY_STATUS)); then
+      log warning "could not check leftover helper $id under its project lock (exit status $rc)"
+    fi
+  done <<<"$DOCKER_OUT"
+}
+
 # _helper_id: 12 random hex digits.
 _helper_id() {
   local id
@@ -232,9 +282,10 @@ _helper_id() {
 # run_helper: the caller holds the project's lock, so no other helper of this project runs and leftovers (from a
 # gateway that died while its helper ran) are removed first. <exited> lists the exit codes, space-separated, that mean
 # the container ran to its end and --rm removed it; after any other outcome it is removed by name. Output goes to
-# -o/-e files when given, else to this process's stdout/stderr.
+# -o/-e files when given, else to this process's stdout/stderr. Oversized output is never forwarded.
 run_helper() {
   local out=/dev/stdout err=/dev/stderr kind user project secs exited name code clean=0
+  local capture stdout_size stderr_size too_large=0 capture_failed=0
   local -a codes=()
   while [[ "${1-}" == -o || "${1-}" == -e ]]; do
     [[ -n "${2-}" ]] || die "run_helper: $1 needs a file"
@@ -249,10 +300,30 @@ run_helper() {
   _docker_secs "$secs"
   name="$(helper_container "$kind" "$user" "$project" "$(_helper_id)")"
   remove_helpers "$user" "$project"
+  capture="$(mktemp -d -- "${FNKC_REQ_DIR:-${TMPDIR:-/tmp}}/helper.XXXXXX")" ||
+    refuse 'cannot create helper output files'
   HELPER_STATUS=0
-  timeout -k 5 -- "$secs" docker run --rm --name "$name" \
-    --label "$HELPER_LABEL_KIND=$kind" --label "$HELPER_LABEL_USER=$user" --label "$HELPER_LABEL_PROJECT=$project" \
-    "${HELPER_OPTIONS[@]}" "$@" >"$out" 2>"$err" || HELPER_STATUS=$?
+  (
+    # Bash uses KiB outside POSIX mode. Allow one extra block to distinguish overflow from an exact fit.
+    set +o posix
+    ulimit -f "$((HELPER_OUTPUT_MAX / 1024 + 1))" || exit 125
+    exec timeout -k 5 -- "$secs" docker run --rm --name "$name" \
+      --label "$HELPER_LABEL_KIND=$kind" --label "$HELPER_LABEL_USER=$user" --label "$HELPER_LABEL_PROJECT=$project" \
+      "${HELPER_OPTIONS[@]}" "$@"
+  ) >"$capture/out" 2>"$capture/err" || HELPER_STATUS=$?
+  if ! stdout_size="$(stat -c '%s' -- "$capture/out")" || ! stderr_size="$(stat -c '%s' -- "$capture/err")"; then
+    capture_failed=1
+  elif ((stdout_size > HELPER_OUTPUT_MAX || stderr_size > HELPER_OUTPUT_MAX)); then
+    too_large=1
+  elif ! cat -- "$capture/out" >"$out" || ! cat -- "$capture/err" >"$err"; then
+    capture_failed=1
+  fi
+  rm -rf -- "$capture" || capture_failed=1
+  if ((too_large || capture_failed)); then
+    _helper_remove "$name"
+    ((! too_large)) || refuse "helper output exceeded $HELPER_OUTPUT_MAX bytes"
+    refuse 'could not capture helper output'
+  fi
   if ((HELPER_STATUS == 137)); then HELPER_STATUS=124; fi
   read -ra codes <<<"$exited"
   for code in "${codes[@]}"; do

@@ -43,7 +43,10 @@ ISO='^"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z"$'
 
 @test "not an agent command: Error on stderr, exit 1, no reply, journalled" {
   local cmd
-  for cmd in '' 'ls -la' 'agentping' 'fnkc-ctl fnkc-ctl agent ping' 'sh -c id' "$(printf 'x%.0s' {1..5000})"; do
+  run --separate-stderr gateway 'ls -la'
+  assert_status 1
+  [[ -z "$output" && "$stderr" == "Error: unsupported command: "*'connect <project>'* ]]
+  for cmd in '' 'agentping' 'fnkc-ctl fnkc-ctl agent ping' 'sh -c id' "$(printf 'x%.0s' {1..5000})"; do
     run --separate-stderr gateway "$cmd"
     assert_status 1
     [[ -z "$output" && "$stderr" == "Error: unsupported command: "* ]]
@@ -58,9 +61,33 @@ ISO='^"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z"$'
     run --separate-stderr gateway "$cmd"
     assert_status 1
     [[ "$(reply_field '[.ok, .code]')" == '[false,"unknown-command"]' ]]
-    [[ "$(reply_field .error)" == '"unknown agent command: '* ]]
+    local error
+    error="$(reply_field .error)"
+    [[ "$error" == '"unknown agent command: '* && "$error" == *'connect <project>'* ]]
+    [[ "$error" != *', list,'* ]]
   done
   journal_lines | grep -q 'command=frobnicate .*result=error code=unknown-command'
+}
+
+@test "agent --help lists installed requests without dispatching them" {
+  rm -f -- "$GW/requests/list.sh"
+  run --separate-stderr gateway 'fnkc-ctl agent --help' <<<'unread input'
+  assert_status 0
+  local usage
+  usage="$(reply_field .result.usage)"
+  [[ "$usage" == *'connect <project>'* && "$usage" == *'stop <project> [<repository>]'* ]]
+  [[ "$usage" != *', list,'* && -z "$stderr" ]]
+  [[ "$(journal_lines)" == *'command=--help '*result=ok* ]]
+
+  run --separate-stderr gateway 'agent --help ping'
+  assert_status 1
+  [[ "$(reply_field .error)" == '"too many arguments"' ]]
+
+  rm -f -- "$GW_KEYS/alice.pub"
+  run --separate-stderr gateway 'agent --help'
+  assert_status 1
+  [[ "$(reply_field .error)" == *"no SSH key for user 'alice' on this host"* ]]
+  refute_called docker
 }
 
 @test "wrong word counts: src/serve.ts messages without a code" {
@@ -194,6 +221,12 @@ ISO='^"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z"$'
   run --separate-stderr gateway 'agent list'
   assert_status 0
   [[ "$(reply_field .result)" == '["true","/etc/fnkc-ctl-sh/trusted-root.jsonl"]' ]]
+  # FNKC_LOCK_DIR is lockDir (default under the account's home) and readonly: a request file cannot move its locks.
+  jq -n --arg k "$GW_KEYS" --arg l "$BATS_TEST_TMPDIR/locks" '{keysDir: $k, lockDir: $l}' >"$GW_CONFIG"
+  stub_request list '(FNKC_LOCK_DIR=/tmp/x) 2>/dev/null && exit 9; jq -cn --arg l "$FNKC_LOCK_DIR" "[\$l]"'
+  run --separate-stderr gateway 'agent list'
+  assert_status 0
+  [[ "$(reply_field .result)" == "$(jq -cn --arg l "$BATS_TEST_TMPDIR/locks" '[$l]')" ]]
 }
 
 @test "environment: nothing from the caller reaches serve or its requests" {
@@ -245,6 +278,30 @@ ISO='^"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z"$'
   [[ "$status" -eq 1 && "$(reply_field .error)" == '"internal error: keep failed (status 1)"' ]]
 }
 
+@test "refuse: a library refusal is the reply with its message and code, also from a subshell; the first counts" {
+  stub_request keep 'refuse "refusing volume v: it holds a restored archive"'
+  run --separate-stderr gateway 'agent keep p'
+  [[ "$status" -eq 1 && "$output" == '{"ok":false,"error":"refusing volume v: it holds a restored archive"}' ]]
+  journal_lines | tail -1 | grep -q 'result=error error="refusing volume v: it holds a restored archive"'
+
+  stub_request keep 'x="$(refuse --code capacity "host capacity reserved or exhausted")"; refuse "second"'
+  run --separate-stderr gateway 'agent keep p'
+  [[ "$status" -eq 1 && "$output" == '{"ok":false,"error":"host capacity reserved or exhausted","code":"capacity"}' ]]
+
+  # A code the protocol does not have is a broken invariant: internal error, not a reply with a made-up code.
+  stub_request keep 'refuse --code nope "x"'
+  run --separate-stderr gateway 'agent keep p'
+  [[ "$status" -eq 1 && "$(reply_field .error)" == '"internal error: keep failed (status 1)"' ]]
+
+  # With FNKC_REFUSE_DIES=1 (a check the caller handles itself) nothing is recorded: the caller's own answer counts.
+  stub_request keep '(FNKC_REFUSE_DIES=1; refuse "skipped candidate") 2>/dev/null || true; fail "the real reason"'
+  run --separate-stderr gateway 'agent keep p'
+  [[ "$status" -eq 1 && "$output" == '{"ok":false,"error":"the real reason"}' ]]
+  stub_request keep '(FNKC_REFUSE_DIES=1; refuse "skipped candidate") 2>/dev/null || true; echo "{}"'
+  run --separate-stderr gateway 'agent keep p'
+  [[ "$status" -eq 0 && "$output" == '{"ok":true,"result":{}}' ]]
+}
+
 @test "a held lock: code busy with lock.sh's message, not an internal error" {
   local locks="$BATS_TEST_TMPDIR/locks" fd
   jq --arg l "$locks" '.lockDir = $l' "$GW_CONFIG" >"$GW_CONFIG.new" && mv -- "$GW_CONFIG.new" "$GW_CONFIG"
@@ -252,7 +309,8 @@ ISO='^"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z"$'
   : >"$locks/project-alice-p.kernel"
   exec {fd}<"$locks/project-alice-p.kernel"
   flock -n "$fd"
-  stub_request keep 'source "$FNKC_LIB/lock.sh"; FNKC_LOCK_DIR="$CFG_LOCK_DIR"
+  # No FNKC_LOCK_DIR in the request file: request.sh sets it from lockDir.
+  stub_request keep 'source "$FNKC_LIB/lock.sh"
     lock_acquire "$(project_lock "$FNKC_USER" "$1")" 0.2; echo "{}"'
   run --separate-stderr gateway 'agent keep p'
   exec {fd}<&-
@@ -307,8 +365,7 @@ ISO='^"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z"$'
   stub_request keep 'source "$FNKC_LIB/docker.sh"; x="$(find_owned container "$FNKC_USER" p)"; echo "{}"'
   run --separate-stderr gateway 'agent keep p'
   assert_status 1
-  [[ "$output" == '{"ok":false,"error":"internal error: keep failed (status 1)"}' ]]
-  [[ "$stderr" == *'cannot inspect containers: docker failed with exit code 1 (details in the server journal)'* ]]
+  [[ "$output" == '{"ok":false,"error":"cannot inspect containers: docker failed with exit code 1 (details in the server journal)"}' ]]
   [[ "$output$stderr" != *bob* ]]
   journal_lines | tail -1 | grep -qF 'docker: Error: No such object: id1?Error: permission denied on fnkcsh-bob-secret'
 

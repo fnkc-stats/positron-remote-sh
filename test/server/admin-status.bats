@@ -8,7 +8,8 @@ bats_require_minimum_version 1.5.0
 
 setup() {
   load '../helpers/common'
-  setup_fakes getent logger
+  setup_fakes getent logger restic
+  fake_reply -o 'restic 0.17.0 compiled with go1.23.1 on linux/amd64' -- restic version
   export FNKC_LOG=stderr
   HOME_DIR="$BATS_TEST_TMPDIR/home"
   CONF="$BATS_TEST_TMPDIR/agent.json"
@@ -98,6 +99,7 @@ host() {
   jq -cn --arg img "$IMG" '{Id: $img, Config: {Labels: {"positron.version": "2026.11.0"}}}' \
     >"$FAKE_DIR/obj/image/$IMG"
   volume fnkcsh.restore.alice-a-project-20261129 '{"fnkcsh.restore": "0123abcd:/data/fnkcsh-alice-a-project"}'
+  volume fnkcsh.restore.interrupted
   # Labelled restore under a project's name: a restore volume, never alice's
   volume fnkcsh-alice-c-project '{"fnkcsh.restore": "4567cdef:/x"}'
   # Spoofed: alice's labels under another name; a recovery container; a project label with a newline
@@ -122,13 +124,14 @@ alice
   b: no container
     volumes: fnkcsh-alice-b-project
 
-bob (removed: no key; their projects stay until you delete them: admin remove-project)
+bob (removed: no key; their projects stay until you delete them: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin remove-project)
   x: exited, last start 2026-11-30 10:00 ("
   assert_output_contains "
 Restore staging volumes (never connected to a project; inspect read-only, then sudo docker volume rm <name>):
   fnkcsh-alice-c-project: created 2026-11-28 09:30 UTC ("
   assert_output_contains " ago), from 4567cdef:/x
   fnkcsh.restore.alice-a-project-20261129: created 2026-11-28 09:30 UTC ("
+  assert_output_contains '  fnkcsh.restore.interrupted: created '
   [[ "$output" != *spoof* && "$output" != *carol* && "$output" != *other-volume* && "$output" != *"  c:"* ]]
   [[ "$output" != *recovery* ]]
 }
@@ -144,7 +147,7 @@ Restore staging volumes (never connected to a project; inspect read-only, then s
   [ "$(jq -c '.projects[0] | [.memoryLimit, .positron, .lastStart]' <<<"$output")" = \
     '[4294967296,"2026.11.0","2026-11-30T10:00:05.123456789Z"]' ]
   [ "$(jq -c '.restoreVolumes | map([.name, .source])' <<<"$output")" = \
-    '[["fnkcsh-alice-c-project","4567cdef:/x"],["fnkcsh.restore.alice-a-project-20261129","0123abcd:/data/fnkcsh-alice-a-project"]]' ]
+    '[["fnkcsh-alice-c-project","4567cdef:/x"],["fnkcsh.restore.alice-a-project-20261129","0123abcd:/data/fnkcsh-alice-a-project"],["fnkcsh.restore.interrupted",null]]' ]
   [ "$(jq -c '.users' <<<"$output")" = '["alice"]' ]
   run --separate-stderr admin projects bob --json
   assert_status 0
@@ -155,6 +158,28 @@ Restore staging volumes (never connected to a project; inspect read-only, then s
   [[ "$output" != *"  a: "* ]]
   run --separate-stderr admin projects dave
   assert_output_contains 'No projects of dave on this host.'
+}
+
+@test "status warns about restic on stderr and keeps the JSON output usable" {
+  host
+  fake_reply -o 'restic 0.16.4 compiled with go1.22 on linux/amd64' -- restic version
+  run --separate-stderr admin status --json
+  assert_status 0
+  [[ "$stderr" == *"restic 0.17 or newer"*"volume backups"* ]]
+  jq -e '.restoreVolumes | length == 3' <<<"$output"
+
+  fake_reply -o 'restic 1.0.0 compiled with go1.23 on linux/amd64' -- restic version
+  run --separate-stderr admin status --json
+  assert_status 0
+  [[ "$stderr" != *"restic"* ]]
+
+  rm -- "$FAKE_BIN/restic"
+  if ! command -v restic >/dev/null; then
+    run --separate-stderr admin status --json
+    assert_status 0
+    [[ "$stderr" == *"restic 0.17 or newer"*"volume backups"* ]]
+    jq -e '.restoreVolumes | length == 3' <<<"$output"
+  fi
 }
 
 @test "status --sizes: volume sizes from docker system df, totals per project; its failure surfaces" {
@@ -215,7 +240,14 @@ release() {
   shift
   mkdir -p -- "$d/server"
   for f in "$@"; do printf '%s\n' "$f" >"$d/$f"; done
+  for f in "$@"; do
+    case "$f" in
+      server/fnkc-ctl | server/install.sh | server/refresh-trust-root.sh) chmod 0755 -- "$d/$f" ;;
+      *) chmod 0644 -- "$d/$f" ;;
+    esac
+  done
   (cd -- "$d" && sha256sum -- "$@" >MANIFEST)
+  chmod 0644 -- "$d/MANIFEST"
 }
 
 @test "status: installed releases checked against their MANIFEST; an unfinished switch and no install are shown" {
@@ -233,7 +265,7 @@ release() {
   ln -s releases/0.1.0-bbbbbbbbbbbb "$p/previous-release"
   run --separate-stderr admin status
   assert_status 0
-  assert_output_contains "Installed release: 0.2.0-aaaaaaaaaaaa (2 files, all match its manifest); previous: 0.1.0-bbbbbbbbbbbb (3 files, 3 not matching its manifest)
+  assert_output_contains "Installed release: 0.2.0-aaaaaaaaaaaa (2 files, all match its manifest); previous: 0.1.0-bbbbbbbbbbbb (3 files, 3 problems)
   ! previous release: server/VERSION: changed (install.sh --rollback refuses it)
   ! previous release: server/gone: missing (install.sh --rollback refuses it)
   ! previous release: server/extra: not in its MANIFEST (install.sh --rollback refuses it)"
@@ -249,18 +281,46 @@ release() {
   assert_output_contains '  ! unfinished release switch (.release-switch): to 0.1.0-bbbbbbbbbbbb (previous 0.2.0-aaaaaaaaaaaa), from 0.2.0-aaaaaaaaaaaa (previous 0.1.0-bbbbbbbbbbbb); an install.sh is running'
 }
 
+@test "status: mode changes are reported even when the MANIFEST checksums match" {
+  local p="$FNKC_INSTALL_TEST_ROOT/opt/fnkc-ctl-sh" active previous
+  active="$p/releases/0.2.0-aaaaaaaaaaaa"
+  previous="$p/releases/0.1.0-bbbbbbbbbbbb"
+  release 0.2.0-aaaaaaaaaaaa server/fnkc-ctl server/install.sh server/refresh-trust-root.sh server/VERSION
+  release 0.1.0-bbbbbbbbbbbb server/fnkc-ctl server/VERSION
+  ln -s releases/0.2.0-aaaaaaaaaaaa "$p/current"
+  ln -s releases/0.1.0-bbbbbbbbbbbb "$p/previous-release"
+  chmod 0775 -- "$active"
+  chmod 0644 -- "$active/server/fnkc-ctl" "$active/server/install.sh"
+  chmod 4755 -- "$active/server/refresh-trust-root.sh"
+  chmod 0664 -- "$active/MANIFEST"
+  chmod 0757 -- "$previous/server"
+  chmod 0666 -- "$previous/server/VERSION"
+
+  run --separate-stderr admin status --json
+  assert_status 0
+  [ "$(jq -c '.release.active.problems | sort' <<<"$output")" = \
+    '[".: unexpected mode 0775","MANIFEST: unexpected mode 0664","server/fnkc-ctl: unexpected mode 0644","server/install.sh: unexpected mode 0644","server/refresh-trust-root.sh: unexpected mode 4755"]' ]
+  [ "$(jq -c '.release.previous.problems | sort' <<<"$output")" = \
+    '["server/VERSION: unexpected mode 0666","server: unexpected mode 0757"]' ]
+
+  run --separate-stderr admin status
+  assert_status 0
+  assert_output_contains '  ! active release: server/fnkc-ctl: unexpected mode 0644'
+  assert_output_contains '  ! previous release: server: unexpected mode 0757 (install.sh --rollback refuses it)'
+}
+
 @test "remove-user: lists the remaining projects and volumes; a failed listing after revoking is a warning" {
   host
   run --separate-stderr admin remove-user bob --lose-work
   assert_status 0
   [ "$output" = "bob revoked; containers stopped, volumes kept for you to decide
   x: exited; volumes fnkcsh-bob-x-project
-See what deleting one would lose: fnkc-ctl admin remove-project bob <project>" ]
+See what deleting one would lose: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin remove-project bob <project>" ]
   # The listing fails after the revocation: still revoked, exit 0, the cause and a warning on stderr.
   : >"$FAKE_DIR/fail.volume-inspect"
   run --separate-stderr admin remove-user bob --lose-work
   assert_status 0
   [ "$output" = 'bob revoked; containers stopped, volumes kept for you to decide' ]
   [[ "$stderr" == *'cannot inspect volumes: Error: volume-inspect broke'* ]]
-  [[ "$stderr" == *'warning: could not list what is left of bob; see fnkc-ctl admin projects bob'* ]]
+  [[ "$stderr" == *'warning: could not list what is left of bob; see sudo /opt/fnkc-ctl-sh/fnkc-ctl admin projects bob'* ]]
 }

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# users.sh: who may use the gateway, for the admin commands add-user, remove-user and list-users (docs/spec.md
+# users.sh: gateway account setup and journal for admin commands, plus authorized_keys management (docs/spec.md
 # «Admin commands», «Entry»; ported from positron-remote src/admin.ts).
 #
 #   source "$FNKC_LIB/users.sh"
 #
-#   users_account <name>          set USERS_UID, USERS_GID, USERS_HOME, USERS_AUTH (its ~/.ssh/authorized_keys)
+#   users_account <name>          set USERS_ACCOUNT, USERS_UID, USERS_GID, USERS_HOME and USERS_AUTH
 #   users_as_account <cmd...>     run a command as that account (setpriv when root; as itself when it is the account)
 #   users_read_key <file | key>   the public key (first line of a regular file, else the argument), checked, in
 #                                 USERS_KEY, USERS_KEY_TYPE, USERS_KEY_DATA
@@ -13,9 +13,10 @@
 #   users_write_without <user> [line]   rewrite USERS_AUTH without <user>'s line, plus [line]; atomic
 #   users_fingerprint <key>       SHA256:<base64> of the key blob (journal.ts keyFingerprint), or nothing
 #   users_admin_by                $SUDO_USER when it is a plausible login name, else nothing
-#   users_setup <usage> <flags> <args...>   options of every admin command (--account, --agent-config, flags);
-#                                 then the account, the settings (config.sh), USERS_KEYS_DIR, locks and journal
-#   users_journal <command> <user>   start the admin journal line (command=admin-<command>, by=$SUDO_USER); a
+#   users_setup [--defer-lock] [--require-args <count>] <usage> <flags> <args...>
+#                                 parse options, then load the account, settings, locks and journal
+#   users_lock_dir                ensure the configured lock directory exists, creating it as the account
+#   users_journal <command> [user]   start the admin journal line (command=admin-<command>, by=$SUDO_USER); a
 #                                 command that dies before journal_end still logs result=error
 #   users_fail <message>          end the journal line with the error and die with it
 #
@@ -37,7 +38,7 @@ source "$FNKC_LIB/grammar.sh"
 readonly USERS_PROGRAM=/opt/fnkc-ctl-sh/fnkc-ctl
 readonly USERS_MARK=fnkc-ctl-sh:
 readonly USERS_DEFAULT_KEYS_DIR=/etc/fnkc-ctl-sh/keys
-USERS_UID='' USERS_GID='' USERS_HOME='' USERS_AUTH=''
+USERS_ACCOUNT='' USERS_UID='' USERS_GID='' USERS_HOME='' USERS_AUTH=''
 USERS_KEY='' USERS_KEY_TYPE='' USERS_KEY_DATA=''
 
 users_account() {
@@ -49,7 +50,7 @@ users_account() {
   is_uint "$uid" && is_uint "$gid" || die "account $account: unexpected passwd entry"
   ((uid != 0)) || die "account $account is root: the gateway account must be an ordinary user"
   is_match '/[A-Za-z0-9._/-]*' "$home" 4096 || die "account $account has no plain absolute home directory"
-  USERS_UID="$uid" USERS_GID="$gid" USERS_HOME="$home" USERS_AUTH="$home/.ssh/authorized_keys"
+  USERS_ACCOUNT="$account" USERS_UID="$uid" USERS_GID="$gid" USERS_HOME="$home" USERS_AUTH="$home/.ssh/authorized_keys"
 }
 
 users_as_account() {
@@ -151,10 +152,19 @@ users_admin_by() {
   ! is_match '[A-Za-z0-9_][A-Za-z0-9_.@-]{0,63}' "$by" 64 || printf '%s\n' "$by"
 }
 
-# users_setup <usage> <flags> <args...>: the options of every admin command (--account, --agent-config, and the
-# boolean --<flag> words in <flags>, space-separated); sets USERS_ARGS (the other words), USERS_FLAGS (the flags
-# given, space-padded), the account (users_account), the CFG_* settings, USERS_KEYS_DIR and the lock directory.
+# --defer-lock leaves directory creation to the caller. --require-args checks operand count before account lookup.
+# The command accepts --account, --agent-config, and boolean --<flag> words from <flags> (space-separated).
+# Sets USERS_ARGS, USERS_FLAGS (space-padded), the account, CFG_* settings, USERS_KEYS_DIR and FNKC_LOCK_DIR.
 users_setup() {
+  local defer_lock=false required_args=''
+  if [[ "$1" == --defer-lock ]]; then
+    defer_lock=true
+    shift
+  fi
+  if [[ "$1" == --require-args ]]; then
+    required_args="$2"
+    shift 2
+  fi
   local usage="$1" flags=" $2 " account=fnkcsh file=''
   shift 2
   USERS_ARGS=() USERS_FLAGS=' '
@@ -181,6 +191,7 @@ users_setup() {
         ;;
     esac
   done
+  [[ -z "$required_args" ]] || ((${#USERS_ARGS[@]} == required_args)) || die "$usage"
   users_account "$account"
   # shellcheck source=server/lib/config.sh
   source "$FNKC_LIB/config.sh"
@@ -188,9 +199,7 @@ users_setup() {
   # shellcheck disable=SC2034 # read by the scripts that source this file
   USERS_KEYS_DIR="${CFG_KEYS_DIR:-$USERS_DEFAULT_KEYS_DIR}"
   FNKC_LOCK_DIR="$CFG_LOCK_DIR"
-  # The lock directory belongs to the account: created by root, the gateway could not take its locks.
-  [[ -d "$FNKC_LOCK_DIR" ]] || users_as_account mkdir -p -m 700 -- "$FNKC_LOCK_DIR" ||
-    die "cannot create lock directory $FNKC_LOCK_DIR as $account"
+  [[ "$defer_lock" == true ]] || users_lock_dir
   # shellcheck source=server/lib/lock.sh
   source "$FNKC_LIB/lock.sh"
   # shellcheck source=server/lib/journal.sh
@@ -201,20 +210,25 @@ users_setup() {
   fi
 }
 
+users_lock_dir() {
+  # The lock directory belongs to the account: created by root, the gateway could not take its locks.
+  [[ -d "$FNKC_LOCK_DIR" ]] || users_as_account mkdir -p -m 700 -- "$FNKC_LOCK_DIR" ||
+    die "cannot create lock directory $FNKC_LOCK_DIR as $USERS_ACCOUNT"
+}
+
 _USERS_TMP=''
 _users_cleanup() {
-  local rc=$?
   # A die on the way (bad key file, docker, lock busy) still leaves its journal line.
-  [[ -z "${_FNKC_JOURNAL_DIR-}" ]] || journal_end error '' "failed (exit status $rc)"
+  [[ -z "${_FNKC_JOURNAL_DIR-}" ]] || journal_end error '' "failed (exit status $ON_EXIT_STATUS)"
   [[ -z "$_USERS_TMP" ]] || rm -rf -- "$_USERS_TMP"
 }
 
-# users_journal <command> <user>: start the journal line of an admin command (journal.sh) in a private directory.
+# users_journal <command> [user]: start the journal line of an admin command (journal.sh) in a private directory.
 users_journal() {
   _USERS_TMP="$(mktemp -d)" || die "cannot create a temporary directory"
-  trap _users_cleanup EXIT
+  on_exit _users_cleanup
   journal_begin "$_USERS_TMP"
-  journal_set user "$2" command "admin-$1" by "$(users_admin_by)"
+  journal_set user "${2-}" command "admin-$1" by "$(users_admin_by)"
 }
 
 # users_fail <message>: end the journal line with the error, then die with it.

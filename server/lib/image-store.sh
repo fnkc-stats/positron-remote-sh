@@ -20,7 +20,7 @@
 #
 # Refusals answer through request.sh: image-rejected when the content does not match its digest, size, architecture,
 # format or bounds; a plain error for the host's side (staging space, storage budget, a timeout, a stream that ends
-# early or goes on). The staging folder is removed in any case (an EXIT trap); remnants of killed uploads are removed
+# early or goes on). The staging folder is removed in any case (an on_exit handler); remnants of killed uploads are removed
 # by the next upload, under the image-upload lock.
 
 [[ -n "${FNKC_IMAGE_STORE_LOADED:-}" ]] && return 0
@@ -37,7 +37,7 @@ readonly STORE_TOTAL_SECONDS=$((4 * 3600)) STORE_LOAD_SECONDS=$((30 * 60)) STORE
 
 _STORE_DIR='' _STORE_PID='' _STORE_DEADLINE=0 _STORE_DONE=0 _STORE_TOTAL=0 _STORE_SHOWN=0
 
-# _store_cleanup: the EXIT trap: stop a reader still running, remove the staging folder.
+# _store_cleanup: the exit handler (on_exit): stop a reader still running, remove the staging folder.
 _store_cleanup() {
   [[ -z "$_STORE_PID" ]] || kill -- "$_STORE_PID" 2>/dev/null || true
   [[ -z "$_STORE_DIR" ]] || rm -rf -- "$_STORE_DIR"
@@ -77,12 +77,13 @@ _store_progress() {
 }
 
 # _store_take <size> <file>: exactly <size> bytes of stdin into <file> (PartReader.take). dd stops at the count, so
-# the next part stays in the stream; it runs in the background while the size of <file> is watched for the idle and
+# the next part stays in the stream; 64K blocks keep the file growing on slow links (a 1M block is written only once
+# full, so a link under 1M per idle period looked stalled); it runs in the background while the size of <file> is watched for the idle and
 # overall deadlines.
 _store_take() {
   local size="$1" file="$2" got=0 last=-1 since=$SECONDS nap=0.01 rc=0
   : >"$file"
-  dd bs=1M count="$size" iflag=count_bytes,fullblock "of=$file" status=none <&0 &
+  dd bs=64K count="$size" iflag=count_bytes,fullblock "of=$file" status=none <&0 &
   _STORE_PID=$!
   while kill -0 -- "$_STORE_PID" 2>/dev/null; do
     sleep "$nap"
@@ -219,7 +220,7 @@ _store_load() {
     --numeric-owner -- manifest.json blobs)
   local tar_pid=$! tar_rc=0
   wait "$tar_pid" || tar_rc=$?
-  ((DOCKER_STATUS == 0)) || die "docker load: $(_docker_why)"
+  ((DOCKER_STATUS == 0)) || refuse "docker load: $(_docker_why)"
   ((tar_rc == 0)) || die "cannot write the image archive for docker load (tar status $tar_rc)"
 
   img="$(image_inspect "$tag")"
@@ -256,7 +257,7 @@ store_receive() {
     [[ "${entry##*/}" =~ ^upload-[A-Za-z0-9]+$ ]] || continue
     rm -rf -- "$entry"
   done
-  trap _store_cleanup EXIT
+  on_exit _store_cleanup
   _STORE_DIR="$(mktemp -d -- "$CFG_IMAGE_STAGING_DIR/upload-XXXXXXXXXX")"
   mkdir -p -- "$_STORE_DIR/archive/blobs/sha256"
   _STORE_DEADLINE=$((SECONDS + STORE_TOTAL_SECONDS))

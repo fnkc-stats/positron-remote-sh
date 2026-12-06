@@ -43,6 +43,8 @@ reply() {
   [ -z "${5:-}" ] || printf '%s\n' "$5" >"$FAKE_DIR/replies/$1/$2.stderr"
 }
 PING_OK='{"ok":true,"result":{"version":"1.0.0","protocol":1,"minProtocol":1,"user":"anna","capabilities":["content-removal-v1","explicit-snapshot-v1","project-locks-v1","resumable-init-v1","image-provenance-v1","long-running-v1"]}}'
+# ping_qualified <destination>: the compatible reply with the optional qualified stop capability.
+ping_qualified() { reply "$1" ping "$(jq -c '.result.capabilities += ["qualified-stop-v1"]' <<<"$PING_OK")"; }
 
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=4)
 
@@ -50,6 +52,10 @@ SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o 
   run "$FNKC" --help
   assert_status 0
   assert_output_contains "stop <project>"
+  run "$FNKC" stop --help
+  assert_status 0
+  assert_output_contains "stop by project name on every configured host"
+  assert_output_contains "use --host to select one host"
   run "$FNKC" --version
   assert_status 0
   assert_output_contains "fnkc "
@@ -190,6 +196,59 @@ SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o 
   assert_output_contains "four: stopped"
   assert_called ssh "${SSH_OPTS[@]}" -- fnkc@one.example fnkc-ctl agent ping
   assert_called ssh "${SSH_OPTS[@]}" -- fnkc@one.example fnkc-ctl agent stop thesis
+}
+
+@test "stop: owner/name uses the first git remote's server, and a mismatch stays running" {
+  config '{"hosts":[{"name":"one","ssh":"fnkc@one.example"}],"gitRemotes":["ssh://git@git.example:2221/team","https://other.example/team"]}'
+  ping_qualified fnkc@one.example
+  reply fnkc@one.example stop '{"ok":true,"result":{"stopped":false,"outcome":"other-repository"}}'
+  run "$FNKC" stop 'a.ivanova/thesis.git'
+  assert_status 0
+  assert_output_contains "one: the container belongs to another repository, left running"
+  assert_called ssh "${SSH_OPTS[@]}" -- fnkc@one.example fnkc-ctl agent stop thesis ssh://git@git.example:2221/a.ivanova/thesis.git
+}
+
+@test "stop: accepts Git URLs and maps a Gitea page using the matching git remote" {
+  config '{"hosts":[{"name":"one","ssh":"fnkc@one.example"}],"gitRemotes":["ssh://git@first.example/team","git@GIT.example:other"]}'
+  ping_qualified fnkc@one.example
+  reply fnkc@one.example stop '{"ok":true,"result":{"stopped":true,"outcome":"stopped"}}'
+  run "$FNKC" stop 'https://git.example:3000/team/thesis/src/branch/main?display=source'
+  assert_status 0
+  assert_called ssh "${SSH_OPTS[@]}" -- fnkc@one.example fnkc-ctl agent stop thesis git@GIT.example:team/thesis.git
+  run "$FNKC" stop 'https://other.example/group/subgroup/thesis.git/'
+  assert_status 0
+  assert_called ssh "${SSH_OPTS[@]}" -- fnkc@one.example fnkc-ctl agent stop thesis https://other.example/group/subgroup/thesis.git
+  run "$FNKC" stop 'git@other.example:thesis.git'
+  assert_status 0
+  assert_called ssh "${SSH_OPTS[@]}" -- fnkc@one.example fnkc-ctl agent stop thesis git@other.example:thesis.git
+}
+
+@test "stop: qualified stop skips hosts without the capability and still stops on supported hosts" {
+  two_hosts
+  reply fnkc@one.example ping "$PING_OK"
+  ping_qualified fnkc@two.example
+  reply fnkc@two.example stop '{"ok":true,"result":{"stopped":true,"outcome":"stopped"}}'
+  run "$FNKC" stop 'ssh://git@git.example/team/thesis.git'
+  assert_status 1
+  assert_output_contains "one: could not check: host does not support qualified stop"
+  assert_output_contains "two: stopped"
+  refute grep -q ' fnkc@one.example fnkc-ctl agent stop ' "$FAKE_DIR/calls.log"
+  assert_called ssh "${SSH_OPTS[@]}" -p 2222 -- fnkc@two.example fnkc-ctl agent stop thesis ssh://git@git.example/team/thesis.git
+}
+
+@test "stop: invalid repository arguments and missing gitRemotes are refused before SSH" {
+  two_hosts
+  run "$FNKC" stop 'team/thesis'
+  assert_status 2
+  assert_output_contains "gitRemotes"
+  config '{"hosts":[{"name":"one","ssh":"fnkc@one.example"}],"gitRemotes":["ssh://git@git.example/team"]}'
+  local bad
+  for bad in 'team/.hidden' 'https://git.example/team/../thesis' 'https://user:pass@git.example/team/thesis' \
+    'https://other.example/team/thesis;exit' 'https://git.example/' $'ssh://git@git.example/team/the\nsis'; do
+    run "$FNKC" stop "$bad"
+    assert_status 2
+  done
+  refute_called ssh
 }
 
 @test "stop: a busy or unreachable host makes exit 1, the others still stop" {
