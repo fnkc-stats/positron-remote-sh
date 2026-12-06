@@ -3,6 +3,8 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { partialDeleteNote } from '../src/client/remove.ts';
+import type { RemovalCheck } from '../src/protocol.ts';
 import { sshAlias } from '../src/layout.ts';
 import { addSshInclude, connectionOfAlias, INCLUDE_MARKER, pruneSshConfig, removeProjectSshEntries, removeSshConfig, removeSshSetup, sshIncludePresent, withSshEntries, writeSshConfig } from '../src/client/ssh.ts';
 
@@ -191,4 +193,13 @@ test('a listing prune and Remove SSH Configuration wait for an Open holding the 
     assert.equal((await removal)?.length, 1);
     assert.ok(!existsSync(join(dir, 'fnkcsh')));
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a partial delete says what is already gone and what is still there', () => {
+  const full = { project: 'study', container: 'c1', volumes: [{ name: 'v1' }, { name: 'v2' }], network: 'n1' } as unknown as RemovalCheck;
+  const after = { project: 'study', volumes: [{ name: 'v2' }], network: 'n1' } as unknown as RemovalCheck;
+  assert.equal(partialDeleteNote(full, after), ' Already deleted: c1, v1. Still there: v2, n1.');
+  const none = { project: 'study', volumes: [] } as unknown as RemovalCheck;
+  assert.equal(partialDeleteNote(full, full), ' Already deleted: nothing. Still there: c1, v1, v2, n1.');
+  assert.equal(partialDeleteNote(full, none), ' Already deleted: c1, v1, v2, n1. Still there: nothing.');
 });

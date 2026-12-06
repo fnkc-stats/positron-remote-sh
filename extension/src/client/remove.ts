@@ -21,10 +21,40 @@ export async function checkRemoval(cfg: ClientConfig, project: string, host: str
  * those whose metadata names this project and host, checked and removed under the SSH entries lock.
  */
 export async function deleteProject(cfg: ClientConfig, check: RemovalCheck, host: string, log: Logger): Promise<string[]> {
-  const { removed } = await transport(cfg, host, log).remove(check.project, check.fingerprint);
+  let removed: string[];
+  try {
+    ({ removed } = await transport(cfg, host, log).remove(check.project, check.fingerprint));
+  } catch (e) {
+    throw await explainPartialDelete(e, cfg, check, host, log);
+  }
   await removeProjectSshEntries(cfg.sshDir, cfg.cacheDir, check.project, host,
     [sshAlias(check.project, host, cfg.hosts)]);
   return removed;
+}
+
+/** Names of the Docker objects a check lists: the container, the volumes, the network. */
+export function objectNames(c: RemovalCheck): string[] {
+  return [...(c.container ? [c.container] : []), ...c.volumes.map((v) => v.name), ...(c.network ? [c.network] : [])];
+}
+
+/** What a delete that stopped part-way left: the objects of `before` that `after` no longer lists are gone. */
+export function partialDeleteNote(before: RemovalCheck, after: RemovalCheck): string {
+  const left = new Set(objectNames(after));
+  const all = objectNames(before);
+  const list = (xs: string[]) => xs.join(', ') || 'nothing';
+  return ` Already deleted: ${list(all.filter((n) => !left.has(n)))}. Still there: ${list(all.filter((n) => left.has(n)))}.`;
+}
+
+/**
+ * A delete that stopped part-way (the host names the object it could not delete): says which of the listed objects
+ * are already gone and which remain, by looking again; if the host cannot be asked, the error stays as it was.
+ */
+async function explainPartialDelete(e: unknown, cfg: ClientConfig, check: RemovalCheck, host: string, log: Logger): Promise<unknown> {
+  if (!(e instanceof Error) || !/^cannot delete /.test(e.message)) return e;
+  try {
+    e.message += partialDeleteNote(check, await checkRemoval(cfg, check.project, host, log));
+  } catch { /* the original error says enough */ }
+  return e;
 }
 
 /** The work that would be lost, as short lines ("2 unpushed commits"); none: everything is on Gitea. */
