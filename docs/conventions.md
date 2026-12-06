@@ -69,7 +69,8 @@ reply (`server/lib/reply.sh`) and the journal line (`server/lib/journal.sh`). A 
 3. Result: one JSON value on stdout, written with `jq`, exit 0. Refusal: `fail <message>`, `fail_code <code>
    <message>`, `fail_image_missing <message> <image> <arch>` or `fail_checkout_pins <message> <image>`; they work
    inside subshells too. Library code (`server/lib/`) refuses with `refuse [--code <code>] <message>` (core.sh):
-   in a request it is the error reply, elsewhere a die; `die` is for broken invariants only. A message names what
+   in a request it is the error reply, elsewhere a die (`--code busy`: exit status 75, serve's busy reply only when
+   the request ends with it); `die` is for broken invariants only. A message names what
    happened in our own words, never docker's stderr (`_docker_why` gives the words for a failed docker call). A
    check whose refusal the caller handles itself sets `FNKC_REFUSE_DIES=1` in its subshell or job. Any other
    failure answers `internal error`. `info`/`warn` write progress to stderr;

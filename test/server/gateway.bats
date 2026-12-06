@@ -302,6 +302,25 @@ ISO='^"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z"$'
   [[ "$status" -eq 0 && "$output" == '{"ok":true,"result":{}}' ]]
 }
 
+@test "refuse --code busy: status 75 and a busy reply; a busy status the caller catches is not the answer" {
+  stub_request keep 'refuse --code busy "operation is busy; timed out waiting for x.kernel"'
+  run --separate-stderr gateway 'agent keep p'
+  [[ "$status" -eq 1 && "$output" == '{"ok":false,"error":"operation is busy; timed out waiting for x.kernel","code":"busy"}' ]]
+  journal_lines | tail -1 | grep -q 'result=error code=busy error="operation is busy; timed out waiting for x.kernel"'
+
+  # Caught, with or without FNKC_REFUSE_DIES: the status is 75 and the request's own answer counts.
+  stub_request keep 'rc=0; (refuse --code busy "operation is busy; a") 2>/dev/null || rc=$?
+    (FNKC_REFUSE_DIES=1; refuse --code busy "operation is busy; b") 2>/dev/null || rc=$((rc + $?))
+    ((rc == 150)) && jq -n "{caught: true}"'
+  run --separate-stderr gateway 'agent keep p'
+  [[ "$status" -eq 0 && "$output" == '{"ok":true,"result":{"caught":true}}' ]]
+
+  # The busy file is not an error record: a later refusal is the answer.
+  stub_request keep '(refuse --code busy "operation is busy; a") 2>/dev/null || true; fail "the real reason"'
+  run --separate-stderr gateway 'agent keep p'
+  [[ "$status" -eq 1 && "$output" == '{"ok":false,"error":"the real reason"}' ]]
+}
+
 @test "a held lock: code busy with lock.sh's message, not an internal error" {
   local locks="$BATS_TEST_TMPDIR/locks" fd
   jq --arg l "$locks" '.lockDir = $l' "$GW_CONFIG" >"$GW_CONFIG.new" && mv -- "$GW_CONFIG.new" "$GW_CONFIG"

@@ -299,3 +299,79 @@ SHIM
   assert_status 1
   assert_output_contains 'owned by root'
 }
+
+# setpriv_shim: a setpriv on PATH that logs its arguments (and, with SHIM_FDS set, the descriptors it was started
+# with) and runs the command after --.
+setpriv_shim() {
+  mkdir -p -- "$BATS_TEST_TMPDIR/shim"
+  cat >"$BATS_TEST_TMPDIR/shim/setpriv" <<'SHIM'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$SHIM_LOG"
+[[ -z "${SHIM_FDS-}" ]] || ls -- "/proc/$$/fd" >"$SHIM_FDS"
+while [[ "$1" != -- ]]; do shift; done
+shift
+exec "$@"
+SHIM
+  chmod +x -- "$BATS_TEST_TMPDIR/shim/setpriv"
+  export SHIM_LOG="$BATS_TEST_TMPDIR/setpriv.log"
+  PATH="$BATS_TEST_TMPDIR/shim:$PATH"
+}
+
+@test "as root the lock file is opened by a helper with the owner's effective ids; root reopens that inode" {
+  mkdir -p -- "$FNKC_LOCK_DIR"
+  : >"$FNKC_LOCK_DIR/host.kernel"
+  setpriv_shim
+  run run_lock '_lock_open 0 "$1" "$1/host.kernel"; flock -n "$LOCK_OPEN_FD"
+    [[ "$(stat -L -c %d:%i -- "/dev/fd/$LOCK_OPEN_FD")" == "$(stat -c %d:%i -- "$1/host.kernel")" ]]; echo opened' \
+    "$FNKC_LOCK_DIR"
+  assert_status 0
+  [[ "$output" == opened ]]
+  [[ "$(cat -- "$SHIM_LOG")" == "--euid=$(id -u) --egid=$(id -g) --clear-groups -- bash -p -c "* ]]
+}
+
+@test "as root a FIFO swapped in for the lock file cannot block the open: refused after the open timeout" {
+  mkdir -p -- "$FNKC_LOCK_DIR"
+  mkfifo -- "$FNKC_LOCK_DIR/host.kernel"
+  setpriv_shim
+  # A plain open in root's shell would hang here until timeout(1) kills it (status 124).
+  run timeout 10 bash -c 'source "$FNKC_LIB/lock.sh"; _lock_open 0 "$1" "$1/host.kernel" 0.5' lock "$FNKC_LOCK_DIR"
+  assert_status 1
+  assert_output_contains "cannot open lock file $FNKC_LOCK_DIR/host.kernel within 0.5 s"
+}
+
+@test "as root a device in place of the lock file is refused without root opening it" {
+  mkdir -p -- "$FNKC_LOCK_DIR"
+  setpriv_shim
+  run timeout 10 bash -c 'source "$FNKC_LIB/lock.sh"; _lock_open 0 "$1" /dev/null 2' lock "$FNKC_LOCK_DIR"
+  assert_status 1
+  assert_output_contains 'refusing lock file that is not a regular file: /dev/null'
+}
+
+@test "as root the open helper does not inherit the locks already held" {
+  mkdir -p -- "$FNKC_LOCK_DIR"
+  : >"$FNKC_LOCK_DIR/host.kernel"
+  setpriv_shim
+  export SHIM_FDS="$BATS_TEST_TMPDIR/fds"
+  run run_lock 'lock_acquire project-alice-p; _lock_open 0 "$1" "$1/host.kernel"
+    printf "%s\n" "${_FNKC_LOCK_FD[project-alice-p]}"' "$FNKC_LOCK_DIR"
+  assert_status 0
+  [[ "$output" =~ ^[0-9]+$ && -s "$SHIM_FDS" ]]
+  ! grep -qx -- "$output" "$SHIM_FDS"
+}
+
+@test "as root a lock directory owned by root is refused before the open helper starts" {
+  setpriv_shim
+  run run_lock '_lock_open 0 / /etc/hostname'
+  assert_status 1
+  assert_output_contains 'owned by root'
+  [[ ! -e "$SHIM_LOG" ]]
+}
+
+@test "as root an open the helper cannot make is refused at once, not after the open timeout" {
+  mkdir -p -- "$FNKC_LOCK_DIR"
+  setpriv_shim
+  run timeout 10 bash -c 'source "$FNKC_LIB/lock.sh"; _lock_open 0 "$1" "$1/missing.kernel" 5' lock "$FNKC_LOCK_DIR"
+  assert_status 1
+  assert_output_contains "cannot open lock file $FNKC_LOCK_DIR/missing.kernel"
+  [[ "$output" != *within* ]]
+}

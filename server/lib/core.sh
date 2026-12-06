@@ -7,8 +7,9 @@
 #   log <priority> <message...>   one line to journald via logger, or to stderr (see FNKC_LOG)
 #   die <message...>              log at err, print "fnkc-ctl-sh: <message>" to stderr, exit 1
 #   die_status <status> <msg...>  the same with an explicit exit status (1-125)
-#   refuse [--code <code>] <message...>   a refusal written for the user: here it dies like die; in a gateway
-#                                 request, request.sh makes it the request's error reply (message and code)
+#   refuse [--code <code>] <message...>   a refusal written for the user: here it dies like die (code busy: with
+#                                 status FNKC_BUSY_STATUS, 75); in a gateway request, request.sh makes it the
+#                                 request's error reply (message and code)
 #   is_match <regex> <value> [max]       anchored ERE match in the C locale, with a length cap
 #   require_match <what> <regex> <value> [max]   is_match or die "invalid <what>"
 #   is_uint <value>               decimal integer without sign or leading zeros
@@ -37,6 +38,8 @@ shopt -s inherit_errexit
 
 # Default length cap for validated values, in bytes.
 FNKC_MAX_ARG=256
+# Exit status of a refusal with code busy (a lock not free in time, lock.sh); serve answers it with code busy.
+readonly FNKC_BUSY_STATUS=75
 
 # _fnkc_oneline <text>: control characters (newlines included) replaced by "?", so one call is one log line and input
 # cannot forge extra lines.
@@ -90,7 +93,12 @@ die() {
 # request (admin commands, tests) a refusal is a die; request.sh replaces this function. Never pass docker's stderr:
 # _docker_why gives the message for a docker failure (docs/conventions.md, R42).
 refuse() {
-  if [[ "${1-}" == --code ]]; then shift 2 || shift; fi
+  local code=''
+  if [[ "${1-}" == --code ]]; then
+    code="${2-}"
+    shift 2 || shift
+  fi
+  [[ "$code" != busy ]] || die_status "$FNKC_BUSY_STATUS" "$@"
   die "$@"
 }
 
