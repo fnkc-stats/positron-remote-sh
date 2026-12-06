@@ -8,7 +8,7 @@ import * as vscode from 'vscode';
 import { type ClientConfig, clientConfig, clientConfigPath, readClientConfigFile, SETTING_KEYS, settingSet,
   settingSources, type SettingValues, withSettings } from './client/config.ts';
 import { type BuildRun, buildOptions, buildRequest, CannotBuild, checkBuildRights, finishBuild, positronReleases, startBuild, WatchStopped } from './client/build.ts';
-import { busyProcesses, type HostListing, type HostStop, keepProject, listProjects, openProject, SshIncludeDeclined, stopProject } from './client/open.ts';
+import { busyProcesses, type HostListing, type HostStop, keepProject, listProjects, openProject, type OpenResult, SshIncludeDeclined, stopProject } from './client/open.ts';
 import { checkRemoval, deletedObjects, deleteProject, lostWork, nothingLost, removalReport, tagNote } from './client/remove.ts';
 import { NoPositronImage, teamPositron, teamPositronNote } from './client/variant.ts';
 import { pinImage, ProjectUnreachable } from './client/project.ts';
@@ -641,13 +641,13 @@ async function open(preset: { project?: string; host?: string } = {}): Promise<v
 
   output.info(`--- open ${project} (host: ${host})`);
   const warnings: string[] = [];
+  // Cancel kills the commands in progress; the host keeps or rolls back what it began (lifecycle.md)
+  const stop = new AbortController();
   let r;
   try {
     r = await Promise.resolve(vscode.window.withProgress(
       { location: vscode.ProgressLocation.Notification, title: `Opening ${project}`, cancellable: true },
       (progress, token) => {
-        // Cancel kills the commands in progress; the host keeps or rolls back what it began (lifecycle.md)
-        const stop = new AbortController();
         token.onCancellationRequested(() => stop.abort());
         return openProject(cfg, project, { host, unlock: askToDecrypt(project), positron: localPositron(vscode.env.appRoot),
           confirmSshInclude, confirmEmptyAgent, discardReplacement: (m) => confirmDiscardReplacement(project, m), signal: stop.signal },
@@ -672,6 +672,7 @@ async function open(preset: { project?: string; host?: string } = {}): Promise<v
   }
   await pendingUpdates.set(r.host, r.container, !!r.updatePending);
   tree.refresh();
+  if (stop.signal.aborted) return openCancelled(project, r);
   if (r.decryptError) vscode.window.showWarningMessage(`${project}: the data stays encrypted. ${r.decryptError}`);
   // The decryption failure has its own message above
   const summary = warningSummary(project, warnings.filter((w) => !r.decryptError || !w.includes(r.decryptError)));
@@ -695,6 +696,18 @@ async function open(preset: { project?: string; host?: string } = {}): Promise<v
   const uri = vscode.Uri.from({ scheme: 'vscode-remote', authority: `ssh-remote+${r.alias}`, path: r.folder });
   // An empty window is reused; one with a folder open stays as it is
   await vscode.commands.executeCommand('vscode.openFolder', uri, { forceNewWindow: !reuse });
+}
+
+/**
+ * Cancel came after the Open's last cancellable step (a server-side unlock had the key already): no window opens, and
+ * the user learns what the Open did, including the unlock's real outcome.
+ */
+export function openCancelled(project: string, r: Pick<OpenResult, 'host' | 'data' | 'decryptError'>) {
+  const data = r.decryptError ? ` Its data stays encrypted: ${r.decryptError}`
+    : r.data === 'unlocked' ? ' Its data is decrypted in the container (until fnkc-projects lock).' : '';
+  const message = `Opening ${project} was cancelled. It is running on '${r.host}'.${data} Open it from the Projects panel when ready.`;
+  output.info(message);
+  void vscode.window.showInformationMessage(message);
 }
 
 /**
@@ -839,7 +852,8 @@ async function watchBuild(cfg: ClientConfig, req: { environment: string; positro
 
 /** Asked when an opened project has encrypted data that is not decrypted yet (once per checkout). */
 function askToDecrypt(project: string) {
-  return async (host: string): Promise<boolean> => {
+  return async (host: string, signal?: AbortSignal): Promise<boolean> => {
+    if (signal?.aborted) return false;
     const decrypt = 'Decrypt';
     const answer = await vscode.window.showInformationMessage(`${project}: the project's data is encrypted. Decrypt it?`, {
       modal: true,

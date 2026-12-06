@@ -397,6 +397,95 @@ test('Open hands the project SSH alias and Linux folder to Remote SSH', async (t
   }
 });
 
+/**
+ * An Open of an encrypted project on host 'team' (decryption approved, a git-crypt key file set). `container` may
+ * answer the container's ssh commands (null: the default answer); `decrypt` answers the decryption question.
+ */
+async function openEncrypted(t: import('node:test').TestContext, project: string,
+  container: (command: string, reply: (stdout: string, code?: number, delayMs?: number) => unknown) => unknown,
+  decrypt: () => string | undefined = () => 'Decrypt') {
+  vscode.ui.reset();
+  t.after(() => vscode.ui.reset());
+  const repository = `https://git.example.test/team/${project}.git`;
+  const revision = 'd'.repeat(40);
+  const digest = 'e'.repeat(64);
+  const image = `ghcr.io/fnkc-stats/r-env@sha256:${digest}`;
+  const hostKey = 'ssh-ed25519 AAAA';
+  const keys = join(work, `keys-${project}`);
+  const identity = join(keys, 'id');
+  const gitCryptKey = join(keys, 'git-crypt.key');
+  mkdirSync(keys);
+  writeFileSync(identity, 'test identity');
+  writeFileSync(`${identity}.pub`, hostKey);
+  writeFileSync(gitCryptKey, '\0GITCRYPTKEY test');
+  const labels = join(work, '.cache', 'fnkc-ctl-sh', 'images', 'labels');
+  mkdirSync(labels, { recursive: true });
+  writeFileSync(join(labels, `${digest}.json`), JSON.stringify({ 'positron.commit': 'd3cd' }));
+  vscode.ui.settings = { hosts: [{ name: 'team', ssh: 'gateway@gateway.example.test:2221' }], sshKey: identity, gitCryptKey,
+    decryptionHosts: ['team'] };
+  vscode.ui.info = (_message, buttons) => (buttons.includes('Decrypt') ? decrypt() : buttons.find((b) => b === 'Add the Line'));
+
+  const replies: Record<string, unknown> = {
+    ping: { protocol: PROTOCOL_VERSION, capabilities: [...CAPABILITIES, 'checkout-query-v1'], version: 'test', user: 'analyst' },
+    checkout: { checkout: 'present', repository, image, revision },
+    start: { container: `fnkcsh-analyst-${project}`, image, revision, created: false, sshPort: 22, hostKey },
+  };
+  const commands: string[] = [];
+  const childProcess: typeof import('node:child_process') = require('node:child_process');
+  const spawn = childProcess.spawn;
+  t.mock.method(childProcess, 'spawn', (file: string, args: string[], options: import('node:child_process').SpawnOptions) => {
+    const reply = (stdout: string, code = 0, delayMs = 0) => spawn(process.execPath, ['-e',
+      `setTimeout(() => { process.stdout.write(${JSON.stringify(stdout)}); process.exitCode = ${code}; }, ${delayMs})`], options);
+    if (file === 'git') return reply('', 1);
+    if (file !== 'ssh') return spawn(file, args, options);
+    const agent = args.indexOf('agent');
+    if (agent !== -1) return reply(JSON.stringify({ ok: true, result: replies[args[agent + 1]] }));
+    const last = args.at(-1)!;
+    commands.push(last);
+    const answer = container(last, reply);
+    if (answer) return answer;
+    if (last === `cat '${project}/container.json'`) return reply(JSON.stringify({ image }));
+    if (last === `cd '${project}' && fnkc-projects data`) return reply('locked');
+    return reply('');
+  });
+  await vscode.commands.executeCommand('fnkcshProjects.openItem', { kind: 'project', host: 'team', container: { repository } });
+  assert.deepEqual(vscode.ui.shown.filter((item) => item.kind === 'error'), []);
+  return { commands, opened: vscode.ui.ran.some((call) => call.id === 'vscode.openFolder') };
+}
+
+const UNLOCK = /git-crypt unlock/;
+const pressCancel = () => vscode.ui.cancels.forEach((press) => press());
+
+test('Cancel while the data state is read: no question, no key sent, no window', async (t) => {
+  const r = await openEncrypted(t, 'cancel-data', (command, reply) => {
+    if (!command.endsWith('fnkc-projects data')) return null;
+    setTimeout(pressCancel, 50);
+    return reply('locked', 0, 5000);
+  });
+  assert.equal(r.opened, false);
+  assert.ok(!r.commands.some((c) => UNLOCK.test(c)), r.commands.join('\n'));
+  assert.ok(!vscode.ui.shown.some((s) => /Decrypt it\?/.test(s.message)), 'the user is not asked to decrypt');
+});
+
+test('Cancel during the decryption question: no key sent, no window', async (t) => {
+  const r = await openEncrypted(t, 'cancel-ask', () => null, () => { pressCancel(); return 'Decrypt'; });
+  assert.ok(vscode.ui.shown.some((s) => /Decrypt it\?/.test(s.message)), 'the question was shown');
+  assert.equal(r.opened, false);
+  assert.ok(!r.commands.some((c) => UNLOCK.test(c)), r.commands.join('\n'));
+});
+
+test('Cancel once the key is sent: the unlock finishes, its outcome is reported, no window', async (t) => {
+  const r = await openEncrypted(t, 'cancel-unlock', (command, reply) => {
+    if (!UNLOCK.test(command)) return null;
+    pressCancel();
+    return reply('', 0, 300);
+  });
+  assert.equal(r.opened, false);
+  assert.ok(r.commands.some((c) => UNLOCK.test(c)));
+  assert.ok(vscode.ui.shown.some((s) => s.kind === 'info' &&
+    /^Opening \S+cancel-unlock\.git was cancelled\. It is running on 'team'\. Its data is decrypted/.test(s.message)), JSON.stringify(vscode.ui.shown));
+});
+
 test('Open cancelled during the image transfer offers Retry Open with the same repository and host; dismissing does nothing', async () => {
   for (const button of ['Retry Open', undefined]) {
     vscode.ui.reset();
