@@ -31,15 +31,9 @@ fi
 
 docker_capture -t 30 -- exec --user "$CONTAINER_USER" -- "$name" fnkc-projects busy
 if ((DOCKER_STATUS != 0)); then
-  why=''
-  if ((DOCKER_STATUS == 124)); then
-    why='operation timed out'
-  else
-    # The last line of its stderr, as positron-remote shows it.
-    err="${DOCKER_ERR#"${DOCKER_ERR%%[![:space:]]*}"}"
-    err="${err%"${err##*[![:space:]]}"}"
-    why="${err##*$'\n'}"
-  fi
+  # The last line of its stderr, as positron-remote shows it; Docker's own errors stay in the journal (R99).
+  why="$(docker_exec_why "$DOCKER_STATUS" "$DOCKER_ERR")"
+  why="${why##*$'\n'}"
   fail "could not tell what runs in $project: ${why:-exit code $DOCKER_STATUS}"
 fi
 parse_busy <<<"$DOCKER_OUT"

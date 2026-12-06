@@ -914,6 +914,25 @@ start_proof() {
   assert_called docker rm -f -- "$CTR_ID"
 }
 
+@test "start: Docker's own errors in the readiness checks go to the journal once, the container's own text stays (R99)" {
+  fake_reply -e 'Error response from daemon: container secret-key is paused' -s 1 -- docker exec -- "$CTR_ID" cat
+  fake_reply -e 'OCI runtime exec failed: /var/lib/docker/secret-health' -s 126 -- docker exec -- "$CTR_ID" sh
+  printf 'entrypoint: sshd started\n' >"$(fake_dir docker logs)/stdout"
+  start
+  assert_status 1
+  [[ "$(reply_field .error)" == "\"container host key was not initialized: $NAME; last lines of its readiness log:\\ndocker failed with exit code 1 (details in the server journal)\\ndocker failed with exit code 126 (details in the server journal)\\nentrypoint: sshd started\"" ]]
+  [[ "$output" != *secret* ]]
+  local line
+  line="$(journal_lines | tail -1)"
+  [[ "$line" == *'docker: Error response from daemon: container secret-key is paused | docker: OCI runtime exec failed: /var/lib/docker/secret-health'* ]]
+  [[ "$(grep -o 'secret-key' <<<"$line" | wc -l | tr -d ' ')" == 1 ]]
+  # The container's own message on a plain failure is shown as before.
+  fake_reply -e 'cat: /etc/ssh/ssh_host_ed25519_key.pub: No such file' -s 1 -- docker exec -- "$CTR_ID" cat
+  fake_reply -e 'sshd: no hostkeys available' -s 1 -- docker exec -- "$CTR_ID" sh
+  start
+  [[ "$(reply_field .error)" == "\"container host key was not initialized: $NAME; last lines of its readiness log:\\ncat: /etc/ssh/ssh_host_ed25519_key.pub: No such file\\nsshd: no hostkeys available\\nentrypoint: sshd started\"" ]]
+}
+
 @test "start: readiness passes on a later check" {
   fake_reply -s 1 -e 'cat: /etc/ssh/ssh_host_ed25519_key.pub: No such file' -n 1 -- docker exec -- "$CTR_ID" cat
   fake_reply -s 1 -n 1 -- docker exec -- "$CTR_ID" sh

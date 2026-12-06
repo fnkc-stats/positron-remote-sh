@@ -209,15 +209,38 @@ refute_docker_verb() {
 
 @test "busy: a failing exec surfaces its last stderr line or exit code" {
   inspect_as "$(container true)"
-  fake_reply -e $'first\nfnkc-projects: not found\n' -s 127 -- docker exec
+  fake_reply -e $'first\nfnkc-projects: cannot read /proc\n' -s 1 -- docker exec
   run --separate-stderr gateway 'agent busy proj'
   assert_status 1
-  [[ "$(reply_field .error)" == '"could not tell what runs in proj: fnkc-projects: not found"' ]]
+  [[ "$(reply_field .error)" == '"could not tell what runs in proj: fnkc-projects: cannot read /proc"' ]]
   fake_reply -s 3 -- docker exec
   rm -f -- "$FAKE_DIR/docker/exec/stderr"
   run --separate-stderr gateway 'agent busy proj'
   assert_status 1
   [[ "$(reply_field .error)" == '"could not tell what runs in proj: exit code 3"' ]]
+}
+
+@test "busy: Docker's own exec errors stay in the journal, not in the reply (R99)" {
+  inspect_as "$(container true)"
+  local code err
+  for code in 125 126 127 1; do
+    case "$code" in
+      125) err='Error response from daemon: no such secret-125' ;;
+      126) err='OCI runtime exec failed: /var/lib/docker/secret-126: permission denied' ;;
+      127) err='OCI runtime exec failed: exec: "fnkc-projects": executable file not found secret-127' ;;
+      1) err=$'some output\nError response from daemon: container secret-1 is not running' ;;
+    esac
+    fake_reply -e "$err" -s "$code" -- docker exec
+    run --separate-stderr gateway 'agent busy proj'
+    assert_status 1
+    [[ "$(reply_field .error)" == "\"could not tell what runs in proj: docker failed with exit code $code (details in the server journal)\"" ]]
+    [[ "$output" != *secret* && "$output" != *OCI* ]]
+    journal_lines | tail -1 | grep -q "warnings=\"docker: .*secret-$code"
+  done
+  fake_reply -s 124 -- docker exec
+  rm -f -- "$FAKE_DIR/docker/exec/stderr"
+  run --separate-stderr gateway 'agent busy proj'
+  [[ "$(reply_field .error)" == '"could not tell what runs in proj: operation timed out"' ]]
 }
 
 @test "busy: another user's container is refused, never exec'd" {
