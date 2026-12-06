@@ -48,6 +48,7 @@ SSH_DIR="$R/etc/ssh"
 DROPIN="$SSH_DIR/sshd_config.d/00-fnkc-ctl-sh.conf"
 SYSTEMD_RUN="$R/run/systemd/system"
 SYSTEMD_UNITS="$R/etc/systemd/system"
+# trustedRootFile must be this path: check-config refuses any other, so the units below never need to follow it.
 TRUST_ROOT="$ETC/trusted-root.jsonl"
 TRUST_UNIT=fnkc-ctl-sh-trust-root
 PROGRAM="$PREFIX/fnkc-ctl"

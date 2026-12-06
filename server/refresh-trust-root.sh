@@ -8,7 +8,9 @@
 # `gh attestation trusted-root > trusted-root.jsonl` on a computer with gh, and copy the file over.
 # The current file is kept if the download fails or the new file does not look like a trust root: one JSON object
 # per line, at least one, each with a non-empty certificateAuthorities or tlogs array. The new file replaces the old
-# one in one step (a temporary file next to it, mode 644, renamed over it).
+# one in one step (a temporary file next to it, mode 644, renamed over it). The temporary file is removed on any
+# exit, also when TERM, INT or HUP stops the script (timeout(1) giving up on a hung gh, systemd stopping the unit);
+# a gh still running then is killed.
 set -euo pipefail
 shopt -s inherit_errexit
 export LC_ALL=C
@@ -35,15 +37,30 @@ ROOT="${1:-/etc/fnkc-ctl-sh/trusted-root.jsonl}"
   exit 2
 }
 
+tmp='' gh_pid=''
+cleanup() {
+  [[ -z "$gh_pid" ]] || kill -KILL -- "$gh_pid" 2>/dev/null || true
+  [[ -z "$tmp" ]] || rm -f -- "$tmp"
+}
+trap cleanup EXIT
+# A signal ends the script through exit, so cleanup runs. gh runs in the background and the script waits for it with
+# the wait builtin, which a trapped signal interrupts at once: a gh run in the foreground would delay the trap until
+# gh returns, and a hung gh that ignores the signal would hold it until timeout -k sends KILL, which no trap survives.
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 tmp="$(mktemp -- "$ROOT.XXXXXX")"
-trap 'rm -f -- "$tmp"' EXIT
 if [[ -n "$FROM" ]]; then
   cat -- "$FROM" >"$tmp"
 else
-  GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1 gh attestation trusted-root >"$tmp" || {
+  GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1 gh attestation trusted-root >"$tmp" &
+  gh_pid=$!
+  if ! wait "$gh_pid"; then
+    gh_pid=''
     echo "gh attestation trusted-root failed; keeping the current file" >&2
     exit 1
-  }
+  fi
+  gh_pid=''
 fi
 # shellcheck disable=SC2016 # a jq program, not shell
 if ! jq -e -s '

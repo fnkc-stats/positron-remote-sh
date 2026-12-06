@@ -294,6 +294,36 @@ ROOT_LINE='{"mediaType":"application/vnd.dev.sigstore.trustedroot+json;version=0
   [[ "$(cat -- "$dest")" == old && "$(roots)" -eq 1 ]]
 }
 
+@test "refresh-trust-root: a hung gh stopped by timeout leaves no temporary file and keeps the current one" {
+  local dest="$BATS_TEST_TMPDIR/trusted-root.jsonl" d sig code
+  printf 'old\n' >"$dest"
+  d="$(fake_dir gh attestation trusted-root)"
+  # as install.sh runs it (timeout -k 10 120): the signal goes to the script and to gh, which dies of it
+  printf '#!/usr/bin/env bash\nprintf partial\nexec sleep 20\n' >"$d/run"
+  chmod +x -- "$d/run"
+  for sig in TERM:143 INT:130 HUP:129; do
+    code="${sig#*:}" sig="${sig%:*}"
+    run timeout -k 5 -s "$sig" --preserve-status 1 "$REPO_ROOT/server/refresh-trust-root.sh" "$dest"
+    assert_status "$code"
+    [[ "$(cat -- "$dest")" == old && "$(roots)" -eq 1 ]]
+  done
+  # a gh that ignores the signals: the script must not wait for it until timeout sends KILL, which no trap survives
+  printf '#!/usr/bin/env bash\ntrap "" TERM INT HUP\nprintf %%s $$ >"$FAKE_DIR/gh.pid"\nprintf partial\nexec sleep 20 2>/dev/null\n' \
+    >"$d/run"
+  for sig in TERM:143 INT:130 HUP:129; do
+    code="${sig#*:}" sig="${sig%:*}"
+    SECONDS=0
+    run timeout -k 5 -s "$sig" --preserve-status 1 "$REPO_ROOT/server/refresh-trust-root.sh" "$dest"
+    assert_status "$code"
+    ((SECONDS < 5))
+    [[ "$(cat -- "$dest")" == old && "$(roots)" -eq 1 ]]
+    # the script killed gh on its way out (gone, or a zombie not yet reaped)
+    local pid
+    pid="$(cat -- "$FAKE_DIR/gh.pid")"
+    [[ ! -e "/proc/$pid" || "$(cut -d ' ' -f 3 -- "/proc/$pid/stat" 2>/dev/null)" =~ ^(Z|)$ ]]
+  done
+}
+
 @test "refresh-trust-root: bad arguments are refused" {
   run "$REPO_ROOT/server/refresh-trust-root.sh" --from
   assert_status 2

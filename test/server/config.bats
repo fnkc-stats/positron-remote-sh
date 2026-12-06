@@ -363,6 +363,24 @@ check_config() {
   assert_status 0
 }
 
+@test "check-config refuses a trustedRootFile the installer does not refresh" {
+  local msg='fnkc-ctl-sh: agent config: "trustedRootFile" must be /etc/fnkc-ctl-sh/trusted-root.jsonl (or left out)'
+  local t
+  for t in /etc/x.jsonl /etc/fnkc-ctl-sh/other.jsonl /etc/fnkc-ctl-sh/trusted-root.jsonl/; do
+    jq -n --arg t "$t" '{keysDir: "/k", trustedRootFile: $t}' >"$CONF"
+    run check_config "$CONF"
+    assert_status 1
+    assert_output_contains "$msg"
+  done
+  # the default, given or left out, passes; serve itself still reads any absolute path (config_load)
+  printf '%s\n' '{"keysDir":"/k","trustedRootFile":"/etc/fnkc-ctl-sh/trusted-root.jsonl"}' >"$CONF"
+  run --separate-stderr check_config "$CONF"
+  assert_status 0
+  [ "$(jq -r .trustedRootFile <<<"$output")" = /etc/fnkc-ctl-sh/trusted-root.jsonl ]
+  run load_conf '{"trustedRootFile":"/etc/x.jsonl"}'
+  assert_status 0
+}
+
 @test "check-config refuses keysDir with unsafe ownership or write permissions" {
   local keys="$BATS_TEST_TMPDIR/keys" metadata
   mkdir -- "$keys"
