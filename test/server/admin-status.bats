@@ -324,3 +324,20 @@ See what deleting one would lose: sudo /opt/fnkc-ctl-sh/fnkc-ctl admin remove-pr
   [[ "$stderr" == *'cannot inspect volumes: Error: volume-inspect broke'* ]]
   [[ "$stderr" == *'warning: could not list what is left of bob; see sudo /opt/fnkc-ctl-sh/fnkc-ctl admin projects bob'* ]]
 }
+
+@test "status: a project with only a stale container (no volumes) is listed and flagged; so is one beside a live container" {
+  container fnkcsh.stale.alice.s alice s false
+  container fnkcsh-alice-a alice a true 4294967296
+  container fnkcsh.stale.alice.a alice a false
+  # Spoofed: a stale name with other labels
+  container fnkcsh.stale.alice.q alice other false
+  run --separate-stderr admin status
+  assert_status 0
+  assert_output_contains "  s: no container
+    stale container: fnkcsh.stale.alice.s ("
+  assert_output_contains "  a: running"
+  assert_output_contains "    stale container: fnkcsh.stale.alice.a ("
+  [[ "$output" != *"stale.alice.q"* && "$output" != *"  q:"* ]]
+  run --separate-stderr admin status --json
+  [ "$(jq -r '.projects[] | select(.project == "s") | .stale' <<<"$output")" = fnkcsh.stale.alice.s ]
+}
