@@ -38,7 +38,7 @@
 #   6. volumes, network, docker create (new container), the container scripts copied into the stopped container,
 #      then under the host lock the key recheck, admission (capacity.sh, codes quota and capacity) and docker start;
 #   7. readiness: up to READY_CHECKS checks READY_POLL_SECONDS apart (the container runs, its host key can be read,
-#      its sshd's pid is alive and `sshd -t` passes); a failure ends with the tail of the container's log.
+#      its entrypoint finished the setup and `sshd -t` passes); a failure ends with the tail of the container's log.
 # A container this request created and that did not become ready is removed again (never its volumes), and a container
 # set aside goes back under the project's name. Readiness is the commit point of a replacement: only then is its
 # predecessor removed. A replacement that fails readiness answers code replacement-not-ready.
@@ -72,9 +72,12 @@ source "$FNKC_LIB/checkout.sh"
 readonly READY_CHECKS=30 READY_POLL_SECONDS=0.2 READY_LOG_LINES=20 READY_LOG_CHARS=4000
 # The label positron-remote's env/positron.Dockerfile gives a Positron variant: the environment image it is built on.
 readonly IMAGE_LABEL_BASE=r-env.base
-# The sshd health check inside the container: a fixed string, no input in it.
+# The health check inside the container: a fixed string, no input in it. The entrypoint marks the end of its setup
+# with /run/fnkc-ready and runs no sshd (connect starts `sshd -i`); a container still running an older entrypoint
+# has no marker but the pid of its listening sshd in /run/fnkc-sshd.pid, which counts only while that pid is an
+# sshd (a stale file left from an earlier run must not pass). Then sshd's configuration and host keys must be valid.
 # shellcheck disable=SC2016 # expanded by the container's sh, not here
-readonly READY_HEALTH='kill -0 "$(cat /run/fnkc-sshd.pid)" && /usr/sbin/sshd -t'
+readonly READY_HEALTH='{ [ -e /run/fnkc-ready ] || grep -qx sshd "/proc/$(cat /run/fnkc-sshd.pid 2>/dev/null)/comm" 2>/dev/null || { echo "the environment has not finished its setup" >&2; false; }; } && /usr/sbin/sshd -t'
 readonly ID_RE='[0-9a-f]{64}' IMAGE_ID_RE='sha256:[0-9a-f]{64}'
 
 # --- helpers ----------------------------------------------------------------------------------------------------

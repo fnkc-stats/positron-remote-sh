@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # fnkc-idle-watch: stops the container when nobody uses it. R10 copies it into the container as
 # /usr/local/bin/fnkc-idle-watch; the entrypoint starts it as root. FNKC_IDLE_MINUTES 0 (the default) means never.
-# Stopping is a TERM to PID 1 (docker-init), which passes it on to the entrypoint (sshd ends; dependencies stay
+# Stopping is a TERM to PID 1 (docker-init), which passes it on to the entrypoint (it ends; dependencies stay
 # unchanged). The project files and Positron's settings are on volumes, so only what R and Python sessions hold in
 # memory is lost; the next Open starts it again.
 #
