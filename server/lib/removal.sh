@@ -51,6 +51,9 @@ source "$FNKC_LIB/images.sh"
 readonly REMOVAL_HOME=/home/analyst
 # The helper's read of all volumes (REMOVAL_READ_MS) and each leaf of the writable layer (writableContent).
 readonly REMOVAL_READ_SECONDS=600
+# The most `docker diff` output read (R148): it lists every changed path of the writable layer, which a hostile
+# container can grow without bound. More refuses the inspection; a partial list is never fingerprinted.
+readonly REMOVAL_DIFF_MAX=$((8 * 1024 * 1024))
 # READ_HELPER (agent.ts): the container's analyst, few processes.
 readonly -a REMOVAL_READ_HELPER=(--user 1000:1000 --pids-limit 64)
 
@@ -219,10 +222,25 @@ removal_outside() {
 # The leaves are the changed paths with no changed path below them (docker diff lists changed ancestors too), so a
 # changed /usr does not copy every installed R package; each is copied out as a tar stream and hashed.
 _removal_writable() {
-  local id="$1" dir="$2" path digest rc sum
+  local id="$1" dir="$2" path digest rc=0 sum size
   local -a leaves=()
-  _removal_docker "cannot read the container's changes" -- diff -- "$id"
-  printf '%s\n' "$DOCKER_OUT" >"$dir/diff"
+  _docker_secs "$FNKC_DOCKER_TIMEOUT"
+  # Written straight to a file under a file-size limit (as run_helper), never into a shell variable; one extra
+  # KiB block tells an overflow from an exact fit.
+  (
+    set +o posix
+    ulimit -f "$((REMOVAL_DIFF_MAX / 1024 + 1))" || exit 125
+    exec timeout -k 5 -- "$FNKC_DOCKER_TIMEOUT" docker diff -- "$id"
+  ) >"$dir/diff" 2>"$dir/diff.err" || rc=$?
+  size="$(stat -c '%s' -- "$dir/diff")" || refuse "cannot read the container's changes: could not capture docker diff"
+  [[ "$size" =~ ^[0-9]+$ ]] || refuse "cannot read the container's changes: could not capture docker diff"
+  ((size <= REMOVAL_DIFF_MAX)) ||
+    refuse "cannot read the container's changes: docker diff output exceeded $REMOVAL_DIFF_MAX bytes; deletion is unavailable"
+  if ((rc != 0)); then
+    ((rc != 137)) || rc=124
+    DOCKER_STATUS="$rc" DOCKER_ERR="$(tail -c 2000 -- "$dir/diff.err")"
+    refuse "cannot read the container's changes: $(_docker_why)"
+  fi
   # Sorted by path components, a path's descendants follow it directly ("a", "a/b", "a-c"), so a leaf is a path the
   # next one does not continue.
   jq -Rsr 'split("\n") | map(select(test("\\A[AC] /")) | .[2:])

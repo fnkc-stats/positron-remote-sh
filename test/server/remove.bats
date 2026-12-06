@@ -365,6 +365,36 @@ refute_removed() {
   journal_lines | tail -1 | grep -qF 'docker: Error: diff failed'
 }
 
+@test "remove-check: docker diff output over 8 MiB refuses the whole inspection, nothing is read or removed" {
+  project
+  {
+    printf 'A /home/analyst/a\n'
+    head -c 9437184 /dev/zero | tr '\0' 'x'
+  } >"$FAKE_DIR/diff"
+  run --separate-stderr gateway 'agent remove-check proj'
+  assert_status 1
+  [[ "$(field .error)" == "cannot read the container's changes: docker diff output exceeded 8388608 bytes; deletion is unavailable" ]]
+  [[ "$(field 'has("result")')" == false ]]
+  refute grep -q '^docker cp ' "$FAKE_DIR/calls.log"
+  refute_removed
+  run --separate-stderr gateway "agent remove proj $HEX"
+  assert_status 1
+  [[ "$(field .error)" == "cannot read the container's changes: docker diff output exceeded 8388608 bytes; deletion is unavailable" ]]
+  refute_removed
+}
+
+@test "remove-check: docker diff output of exactly 8 MiB is read whole" {
+  project
+  {
+    printf 'D /'
+    head -c $((8388608 - 4)) /dev/zero | tr '\0' 'x'
+    printf '\n'
+  } >"$FAKE_DIR/diff"
+  [[ "$(stat -c '%s' -- "$FAKE_DIR/diff")" == 8388608 ]]
+  check
+  [[ "$FP" =~ ^[0-9a-f]{64}$ ]]
+}
+
 @test "remove-check: volumes without a container are read with the newest trusted environment image" {
   volume "$B-project"
   helper_out
