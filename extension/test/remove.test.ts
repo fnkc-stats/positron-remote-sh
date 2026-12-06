@@ -238,7 +238,7 @@ esac
   }
 }
 
-test('a partial delete through the real transport gets its note despite the host prefix', async () => {
+test('a partial delete through the real transport gets its note despite the host prefix', { skip: process.platform === 'win32' ? 'the fake ssh is a shell script' : undefined }, async () => {
   const newer = await deleteThroughFakeSsh({ remove: JSON.stringify({ ok: false, error: 'cannot delete v2: docker failed; deleted before: c1, v1' }) });
   assert.match(newer, /^host 'srv': cannot delete v2: .* Still there: v2, n1\.$/);
   const check = JSON.stringify({ ok: true, result: { project: 'study', volumes: [{ name: 'v2' }], network: 'n1' } });
