@@ -33,6 +33,9 @@ the PR, and merge after green CI without asking.
 - Leave the plan's Status cells alone, including `in progress` claims: they belong to the coordinators.
 - Do not run integration tests or other Docker fixtures locally (fixed container names clash between
   parallel runs); CI covers them.
+- Scratch files (commit and PR message files, logs) go in a task-named subdirectory of the session scratchpad,
+  `scratchpad/<audit-id>/` (`mkdir -p` it), never a shared name like `msg.txt`: parallel runs share the scratchpad
+  and overwrite each other.
 
 ## Turn economy (every turn re-reads your whole context, so turns and context size are the cost)
 - Batch: independent reads, greps and edits go in **one response** as parallel tool calls, or one Bash call with
