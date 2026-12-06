@@ -87,6 +87,15 @@ files() { git ls-files --cached --others --exclude-standard "$@" | while read -r
 
 docker_ok() { command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; }
 
+# macOS with Colima: when the current Docker context does not answer (e.g. it was left on `default`, whose
+# /var/run/docker.sock does not exist) but Colima's does, use Colima's for this run. An explicit DOCKER_CONTEXT or
+# DOCKER_HOST is kept as given.
+if [ -z "${DOCKER_CONTEXT:-}" ] && [ -z "${DOCKER_HOST:-}" ] && command -v docker >/dev/null 2>&1 &&
+  ! docker info >/dev/null 2>&1 && docker --context colima info >/dev/null 2>&1; then
+  echo "  Docker: the current context does not answer, using the colima context" >&2
+  export DOCKER_CONTEXT=colima
+fi
+
 # Shell scripts: *.sh, *.bash, *.bats, files with an sh/bash shebang, and files with a shellcheck shell= directive
 SHELL_FILES=()
 while read -r f; do

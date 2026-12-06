@@ -127,11 +127,16 @@ def ensure_docker(cfg):
     if not docker:
         return "docker is not installed"
 
-    def up():
+    def answers(*args):
         try:
-            return subprocess.run([docker, "info"], env=env, capture_output=True, timeout=60).returncode == 0
+            return subprocess.run([docker, *args, "info"], env=env, capture_output=True, timeout=60).returncode == 0
         except subprocess.TimeoutExpired:
             return False
+
+    def up():
+        # lint.sh falls back to the colima context when the current one does not answer, so that counts as up
+        explicit = env.get("DOCKER_CONTEXT") or env.get("DOCKER_HOST")
+        return answers() or (not explicit and answers("--context", "colima"))
 
     if up():
         return None
