@@ -58,7 +58,7 @@ the PR, and merge after green CI without asking.
    an integration test), see it fail (unit tests locally), then fix.
 5. **Fix**: smallest change that removes the defect; update user/admin docs in their language (Russian user docs) if
    behaviour or messages change.
-6. **Verify**: lint.sh (also the pre-commit hook) needs Docker for shfmt and bats. If `docker info` fails and
+6. **Verify**: lint.sh (also the pre-commit hook) needs Docker for shfmt and bats (it falls back to the `colima` context by itself). If `docker info` and `docker --context colima info` both fail and
    `colima list` shows the profile `Stopped`, run `colima start` (foreground, timeout 600000) and go on; if Docker
    still does not answer, stop and report it. Never commit with `--no-verify`.
    `log=$(mktemp); ./lint.sh >"$log" 2>&1 && echo LINT OK || tail -40 "$log"` — never let full lint
