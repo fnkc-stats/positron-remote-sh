@@ -90,7 +90,10 @@ against the interface.
 
 Anchored regexes, from `src/validate.ts` and `src/repository.ts`. In bash: `[[ $v =~ $re ]]` with the regex in a
 variable, after checking the value has no newline or NUL. The project, user and commit patterns and their length caps
-are written once, in `server/lib/names.sh`; `server/lib/grammar.sh` takes them from there (R43).
+are written once, in `server/lib/names.sh`; `server/lib/grammar.sh` takes them from there (R43), and so do the jq
+programs of `images.sh` and `capacity.sh` (`jq --arg`). The messages for a refused user or project name are written
+once there too (`FNKC_USER_INVALID`, `FNKC_PROJECT_INVALID`); `client/fnkc`'s `PROJECT_RE` is the same pattern,
+anchored, and a test keeps them equal (R97).
 
 | Value | Regex | Extra rule |
 | --- | --- | --- |

@@ -80,7 +80,7 @@ readonly _CAPACITY_JQ='
   | ($own | length),
     ($own | map(mem) | add // 0 | floor),
     ($running | map(mem) | add // 0 | floor),
-    ($own | map((.Config.Labels // {})[$p] | strings | select(test("\\A[A-Za-z0-9][A-Za-z0-9_.-]{0,62}\\z")))
+    ($own | map((.Config.Labels // {})[$p] | strings | select(test("\\A(" + $pre + ")\\z")))
       | sort | join(", ")),
     ($running | map(select(limited | not) | (.Name // "" | tostring | ltrimstr("/"))
       | if test("\\A[A-Za-z0-9][A-Za-z0-9_.-]{0,254}\\z") then . else "?" end) | join(", ")),
@@ -98,7 +98,8 @@ capacity_admit() {
   max_mem="$(memory_bytes "$CFG_MAX_MEMORY_PER_USER")"
   reserve="$(memory_bytes "$CFG_RESERVE_MEMORY")"
   all="$(_capacity_containers)"
-  summary="$(jq -r --arg u "$LABEL_USER" --arg p "$LABEL_PROJECT" --arg user "$user" --argjson host "$host" \
+  summary="$(jq -r --arg u "$LABEL_USER" --arg p "$LABEL_PROJECT" --arg user "$user" --arg pre "$FNKC_PROJECT_RE" \
+    --argjson host "$host" \
     "$_CAPACITY_JQ" <<<"$all" 2>/dev/null)" || die "cannot inspect containers: unexpected output from docker"
   mapfile -t s <<<"$summary"
   ((${#s[@]} == 6)) && [[ "${s[5]}" == end ]] && is_uint "${s[0]}" && is_uint "${s[1]}" && is_uint "${s[2]}" ||

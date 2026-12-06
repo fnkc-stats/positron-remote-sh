@@ -62,6 +62,24 @@ labels() { # labels <user> <project> [extra-json]
   run call check_project '../x'
   assert_status 1
   assert_output_contains "invalid project name: '../x'"
+  # the value is cut at 64 characters in the message
+  run call check_project "-$(printf 'b%.0s' {1..80})"
+  assert_status 1
+  assert_output_contains "invalid project name: '-$(printf 'b%.0s' {1..63})'"
+}
+
+@test "user and project patterns and messages are written once, in names.sh" {
+  # grammar_value words its refusals exactly as check_user and check_project
+  run bash -c 'source "$FNKC_LIB/grammar.sh"
+    grammar_value user Bob || echo "$GRAMMAR_ERROR"
+    grammar_value project ../x || echo "$GRAMMAR_ERROR"'
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "invalid user name: 'Bob' (lowercase letters and digits, starting with a letter)" ]
+  [ "${lines[1]}" = "invalid project name: '../x'" ]
+  # no other server library or script holds a literal copy (jq programs get them through --arg)
+  run grep -rl -F -e '[a-z][a-z0-9]{0,31}' -e '[A-Za-z0-9][A-Za-z0-9_.-]{0,62}' -e 'invalid user name' \
+    -e 'invalid project name' -- "$REPO_ROOT/server"
+  [ "$output" = "$FNKC_LIB/names.sh" ]
 }
 
 @test "name functions refuse bad input instead of building a name" {
