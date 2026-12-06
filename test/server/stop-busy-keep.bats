@@ -11,6 +11,7 @@ setup() {
   LOCKS="$BATS_TEST_TMPDIR/locks"
   set_config --arg d "$LOCKS" '.lockDir = $d'
   NAME=fnkcsh-alice-proj
+  ID="$(printf 'c%.0s' {1..64})"
 }
 
 # set_config <jq args...>: edit agent.json.
@@ -18,11 +19,11 @@ set_config() {
   jq "$@" "$GW_CONFIG" >"$GW_CONFIG.new" && mv -- "$GW_CONFIG.new" "$GW_CONFIG"
 }
 
-# container <running> [repository] [user] [project]: docker container inspect output for $NAME.
+# container <running> [repository] [user] [project] [id]: docker container inspect output for $NAME.
 container() {
   jq -cn --arg name "/$NAME" --argjson running "$1" --arg repo "${2-}" --arg user "${3:-alice}" \
-    --arg project "${4:-proj}" '
-    [{Name: $name, State: {Running: $running},
+    --arg project "${4:-proj}" --arg id "${5-$ID}" '
+    [{Id: $id, Name: $name, State: {Running: $running},
       Config: {Labels: ({"fnkcsh.managed": "1", "fnkcsh.user": $user, "fnkcsh.project": $project}
         + (if $repo == "" then {} else {"fnkcsh.repository": $repo} end))}}]'
 }
@@ -204,7 +205,29 @@ refute_docker_verb() {
   run --separate-stderr gateway 'agent busy proj'
   assert_status 0
   [[ "$(reply_field .result)" == '[{"pid":123,"cpu":45,"what":"R console"},{"pid":7,"cpu":0,"what":"Python console"},{"pid":10,"cpu":2,"what":"say \"hi\" \\ — ok"}]' ]]
-  assert_called docker exec --user analyst -- "$NAME" fnkc-projects busy
+  assert_called docker exec --user analyst -- "$ID" fnkc-projects busy
+}
+
+@test "busy: execs the inspected container ID, never a container that took the name since (R157)" {
+  inspect_as "$(container true)"
+  fake_reply -o '666 99 someone else' -- docker exec --user analyst -- "$NAME"
+  fake_reply -o '5 1 R console' -- docker exec --user analyst -- "$ID"
+  run --separate-stderr gateway 'agent busy proj'
+  assert_status 0
+  [[ "$(reply_field .result)" == '[{"pid":5,"cpu":1,"what":"R console"}]' ]]
+  assert_called docker exec --user analyst -- "$ID" fnkc-projects busy
+  refute grep -qF -- "-- $NAME fnkc-projects" "$FAKE_DIR/calls.log"
+}
+
+@test "busy: a malformed inspected ID is refused, never exec'd (R157)" {
+  local bad
+  for bad in '' "$NAME" "${ID:1}" "${ID}0" '--privileged' "$(printf 'C%.0s' {1..64})" "${ID:1}"$'\n'; do
+    inspect_as "$(container true '' alice proj "$bad")"
+    run --separate-stderr gateway 'agent busy proj'
+    assert_status 1
+    [[ "$(reply_field .ok)" == false ]]
+  done
+  refute_docker_verb exec
 }
 
 @test "busy: a failing exec surfaces its last stderr line or exit code" {
