@@ -7,12 +7,18 @@
 # each asset with a build provenance attestation (gh attestation verify <file> --repo <this repository>).
 # Version: <major.minor of extension/package.json>.<run number>, so every release is newer than the one before.
 #
-# Started by hand from main (Actions -> Release -> Run workflow), after the same checks as CI (ci.yml). The build
+# Runs on every push to main and releases when server/, container/, client/ or extension/ differ from the newest
+# release (.github/scripts/release-needed.sh), so a change whose own run did not publish is released by the next
+# push; also started by hand from main (Actions -> Release -> Run workflow), which always releases. First the same
+# checks as CI (ci.yml), including the real provenance check of the template pin's Positron build. The build
 # checks that both shipped clients can use the staged server before packaging. Publishing releases only the
-# newest commit of main, through a draft checked after upload, and makes it the latest release only if it is newer.
+# newest commit of main, through a draft checked after upload, and makes it the latest release only if it is newer;
+# a push run whose commit is no longer the head of main ends with a notice, since the newer push has its own run.
 name: Release
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -23,12 +29,41 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  checks:
+  decide:
     if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      release: ${{ steps.needed.outputs.release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # tags: what changed since the newest release
+          persist-credentials: false
+      - name: Anything to release
+        id: needed
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          shopt -s inherit_errexit
+          if [ "$EVENT" = workflow_dispatch ]; then
+            release=yes
+          else
+            release="$(.github/scripts/release-needed.sh)"
+          fi
+          echo "release=$release" >>"$GITHUB_OUTPUT"
+          echo "Release: $release ($EVENT)"
+
+  checks:
+    needs: decide
+    if: needs.decide.outputs.release == 'yes'
     uses: ./.github/workflows/ci.yml
 
   release:
-    needs: checks
+    needs: [decide, checks]
+    if: needs.decide.outputs.release == 'yes'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -96,4 +131,6 @@ jobs:
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ steps.version.outputs.version }}
           COMMIT: ${{ github.sha }}
+          # a push run whose commit is no longer the head of main leaves the release to the newer push's run
+          RELEASE_SUPERSEDED: ${{ github.event_name == 'push' && 'skip' || 'fail' }}
         run: .github/scripts/publish-release.sh "$VERSION" "$RUNNER_TEMP/release" "$COMMIT"

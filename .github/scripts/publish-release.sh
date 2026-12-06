@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # publish-release.sh <version> <dir> <commit>: publishes the assets build-release.sh wrote to <dir> as the GitHub
 # release fnkcsh-projects-v<version> of $GH_REPO at <commit> (release.yml; gh with $GH_TOKEN).
-#   1. Only the newest commit of main is released: if main has moved on, nothing is published (run it again).
+#   1. Only the newest commit of main is released: if main has moved on, nothing is published (run it again). With
+#      RELEASE_SUPERSEDED=skip (release.yml on a push to main) that ends the run successfully with a notice instead:
+#      the push that moved main starts its own run, which releases what this one did not (release-needed.sh).
 #   2. The release is made as a draft (invisible to the extension's updates and to releases/latest), gets every
 #      asset, is downloaded back and checked against the build (same bytes, verify-release.sh); a failed step is
 #      retried. A draft left by an earlier failed run of the same version is reused; a published one is never touched.
@@ -30,8 +32,15 @@ for a in "${ASSETS[@]}"; do files+=("$dir/$a" "$dir/$a.sha256"); done
 files+=("$dir/SHA256SUMS")
 
 head="$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" || die "cannot read the head of main"
-[[ "$head" == "$commit" ]] ||
+[[ "$head" =~ ^[0-9a-f]{40}$ ]] || die "the head of main is not a commit SHA"
+if [[ "$head" != "$commit" ]]; then
+  if [[ "${RELEASE_SUPERSEDED:-}" == skip ]]; then
+    printf '::notice::main has moved on to %s: %s (%s) is not published; the run for main releases it\n' \
+      "${head:0:12}" "$version" "${commit:0:12}"
+    exit 0
+  fi
   die "main has moved on to ${head:0:12}: $version (${commit:0:12}) is not published; run the release again"
+fi
 
 # state: draft, published or none
 err="$(mktemp)"

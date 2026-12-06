@@ -543,17 +543,21 @@ environment would drop restic's settings). Changed from `ctl/server/`:
 | Behaviour | Status | Source | Task | Done |
 | --- | --- | --- | --- | --- |
 | One release per version: server bundle, `.vsix`, checksums, attestation, compatibility file, notes «Server bundle … changed: yes/no» | kept, changed (below) | `.github/workflows/extension.yml`, `.github/scripts/publish-release.sh` | R28 | done (#PR) |
-| Release on every change of `ctl/` in main | changed: started by hand (`release.yml`, `workflow_dispatch` on main); automatic release is a follow-up | `extension.yml` | R28 | changed (#PR) |
+| Release on every change of `ctl/` in main | changed: `release.yml` runs on every push to main and releases when `server/`, `container/`, `client/` or `extension/` differ from the newest release tag merged into main (`.github/scripts/release-needed.sh`), so a change whose own run did not publish goes out with the next push; also by hand (`workflow_dispatch` on main, always releases). A push run whose commit is no longer the head of main ends with a notice (`RELEASE_SUPERSEDED=skip`) | `extension.yml` | R28, R82 | done |
 | Build checks that the staged server serves the bundled extension and `fnkc` | The build runs the staged gateway's `ping` before packaging and checks its reply against both clients' requirements | `.github/scripts/build-release.sh` | R107 | done |
 | The published `fnkc` reports the release version | The build stamps `client/fnkc` before hashing it. Verification checks `fnkc --version`. | `.github/scripts/build-release.sh`, `.github/scripts/verify-release.sh` | R116 | done |
 | Install and upgrade from the built server archive | The CI fixture checks the archive checksums, extracts two builds, and tests fresh install, upgrade, rollback and switch recovery in Ubuntu. | `test/integration/install.sh`, `.github/scripts/build-release.sh` | R84 | done |
 | CI unit tests | Static lint and three Linux bats shards run in parallel. The shards build the same pinned test image used by local Docker-backed lint and cover missing installer dependencies. Windows Git Bash uses the same bats revision. | `.github/workflows/ci.yml`, `lint.sh`, `test/helpers/` | R125 | done |
 | Local client tests | With bats installed, `./lint.sh` runs the client tests natively, including on macOS with BSD chmod and Bash 3.2. | `lint.sh`, `test/helpers/` | R77 | done |
-| Scheduled checks | changed: weekly `checks.yml` runs the whole CI on main and checks the latest release as users download it (assets, checksums, layout, `server/VERSION`, `fnkc --version`, attestations); the provenance check of the template pin's image comes with R16 | `ctl-checks.yml` | R28 | done (#PR) |
+| Scheduled checks | changed: weekly `checks.yml` runs the whole CI on main and checks the latest release as users download it (assets, checksums, layout, `server/VERSION`, `fnkc --version`, attestations); the real provenance check of the template pin's image is the `provenance-pin` job of `ci.yml`, so it runs on every PR, weekly and before every release | `ctl-checks.yml` | R28, R83 | done |
+| Provenance of the template pin's image before a release | kept: `.github/scripts/provenance-pin.sh` (ci.yml `provenance-pin`) checks `TEMPLATE_POSITRON_IMAGE` (`test/helpers/versions.bash`, the template pin's published Positron build) as hosts do: trust root by `server/refresh-trust-root.sh`, the proof by the extension's `provenanceProof` (`provenance-proof.mts` in the Node container), then `provenance_verify` with `requireProvenance` in an Ubuntu container without network, with the runner's `gh`; `release.yml` publishes only after it passed | `ctl-checks.yml`, `ctl/test/provenance-pin.sh` | R83 | done |
 
 `release.yml` (R28), changed from positron-remote's `extension.yml`:
 
-- Runs CI (`ci.yml` as a reusable workflow) first, then builds from the same commit. Version
+- On a push to main, first decides whether there is anything to release (`release-needed.sh`: `server/`,
+  `container/`, `client/` or `extension/` changed since the newest release tag merged into main, or no release yet);
+  started by hand, it always releases. Runs CI (`ci.yml` as a reusable workflow, with the `provenance-pin` job) first,
+  then builds from the same commit. Version
   `<major.minor of extension/package.json>.<run number>` (`.github/scripts/release-version.sh`, tested in CI; a
   package version or run number outside the release version format stops the release before anything is built); tag
   `fnkcsh-projects-v<version>` on this repository.
@@ -568,7 +572,8 @@ environment would drop restic's settings). Changed from `ctl/server/`:
   (`gh attestation verify <file> --repo fnkc-stats/positron-remote-sh`).
 - Notes: whether `server/` or `container/` changed since the previous release tag, the extension's requirements, and
   confirmation that the staged server is compatible with both clients.
-- Publishing (`.github/scripts/publish-release.sh`): only if main is still at the built commit; a draft first, every
+- Publishing (`.github/scripts/publish-release.sh`): only if main is still at the built commit (a push run that main
+  has passed ends with a notice, the newer push's run releases); a draft first, every
   file uploaded, downloaded back and compared with the build (`verify-release.sh`), retried; a draft left by a failed
   run is completed by the next run, a published release is never changed. It becomes the latest release only if its
   version is newer than the current latest.

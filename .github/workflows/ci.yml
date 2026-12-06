@@ -4,6 +4,8 @@
 #   bats            test/**/*.bats in three parallel shards using the same Linux test image as local lint
 #   integration     one job per test/integration/*.sh, each against the runner's Docker (skipped when there are none)
 #   integration-arm64  the SSH connect fixture on a native ARM64 Docker runner
+#   provenance-pin  the template pin's published Positron build passes the hosts' real, offline provenance check
+#                   (.github/scripts/provenance-pin.sh), so release.yml does not publish without it
 #   extension       Node from extension/.nvmrc, typecheck, tests, package and smoke-test the VSIX in VS Code
 #   extension-windows  typecheck and test the extension on native Windows
 #   client-windows  test/client/**/*.bats under Git Bash on Windows (plan Decision 1; skipped when there are none)
@@ -149,6 +151,21 @@ jobs:
         with:
           persist-credentials: false
       - run: bash -- test/integration/connect.sh
+
+  # Real provenance verification (the extension's proof, then gh offline as on a host) of the image Open starts for
+  # the template pin. Everything else tests it with a fake gh or with provenance off, and enrolled hosts require it.
+  provenance-pin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The template pin's Positron build passes the hosts' verification
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/provenance-pin.sh
 
   extension:
     needs: discover

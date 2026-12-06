@@ -1,6 +1,7 @@
 # Weekly checks of main and of what users download, so breakage that comes from outside (GitHub runners, pinned
 # tools, Sigstore, a damaged release) shows up before the next change or release does:
-#   ci              the whole CI (ci.yml) on main
+#   ci              the whole CI (ci.yml) on main, with the real provenance check of the template pin's Positron
+#                   build (provenance-pin)
 #   latest-release  the latest release of this repository downloaded as users get it: every asset present, checksums,
 #                   compatibility file, server bundle layout and VERSION (.github/scripts/verify-release.sh), and each
 #                   asset's attestation from release.yml on main; passes with a notice while there is no release

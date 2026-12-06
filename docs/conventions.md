@@ -18,7 +18,7 @@ How the code is laid out and how to add a gateway request, an admin command or a
 | `extension/` | positron-remote's Positron extension under this repo's id (TypeScript, built in CI) |
 | `test/helpers/` | bats setup, fake commands, the Linux test image |
 | `test/server/`, `test/client/`, `test/container/`, `test/ci/` | bats unit tests, `<topic>.bats` |
-| `.github/workflows/` | `ci.yml` (every PR and push to main), `release.yml` (a release, started by hand), `checks.yml` (weekly) |
+| `.github/workflows/` | `ci.yml` (every PR and push to main), `release.yml` (a release on push to main when the shipped directories changed, or by hand), `checks.yml` (weekly) |
 | `.github/scripts/` | release build, check and publish: `build-release.sh`, `verify-release.sh`, `publish-release.sh` |
 | `test/integration/` | `*.sh` fixtures against a disposable server container (CI only) |
 
