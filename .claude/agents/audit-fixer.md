@@ -42,6 +42,8 @@ the PR, and merge after green CI without asking.
   only the function in question.
 - Waiting: `./lint.sh` and `.claude/bin/ci-wait.sh` run in the **foreground** with Bash `timeout: 600000`. Never
   `run_in_background`, `sleep`, or `until` loops over task output files: each check-in is a full-context turn.
+  Run `./lint.sh` directly even while other worktrees lint or commit: never wait for them first (no `pgrep`
+  loops; `pgrep -f` matches the waiting shell itself, so such a loop never ends).
 
 ## Procedure
 1. **Confirm**: echo item #, branch name (from the plan, or `fix|ops|ux|build|ci/<short-name>`), audit IDs.
