@@ -108,13 +108,17 @@ export class ProjectsTree implements vscode.TreeDataProvider<Item> {
     t.contextValue = c.running ? 'project-running' : 'project-stopped';
     const pending = c.running && !!this.pending?.has(item.host, c.container);
     t.description = c.running
-      ? `running${pending ? ' · update pending' : ''}${c.memory ? ` · ${shortMemory(c.memory)}` : ''}`
+      ? `running${pending ? ' · update pending' : ''}${c.memory ? ` · ${shortMemory(c.memory)}` : ''}` +
+        (c.metricsMissing ? ' · usage unknown' : '')
       : 'stopped';
     t.iconPath = new vscode.ThemeIcon(c.running ? 'vm-running' : 'vm-outline',
       c.running ? new vscode.ThemeColor('testing.iconPassed') : undefined);
     t.tooltip = new vscode.MarkdownString(
       `**${c.project}** on ${item.host} — ${c.running ? 'running' : 'stopped (files are kept)'}` +
-      `${c.memory ? `\n\nMemory: ${c.memory} (used / limit)` : ''}\n\n\`${c.image}\`` +
+      `${c.memory ? `\n\nMemory: ${c.memory} (used / limit)` : ''}` +
+      (c.running && c.metricsMissing ? '\n\nThe host was too busy to report memory use and idle time in time; ' +
+        'refresh the list to try again.' : '') +
+      `\n\n\`${c.image}\`` +
       (pending ? '\n\nAn update of its environment or setup waits. When your jobs have finished, stop the project ' +
         '(its files are kept) and open it again to apply it.' : ''));
     t.command = { command: 'fnkcshProjects.openItem', title: 'Open', arguments: [item] };
