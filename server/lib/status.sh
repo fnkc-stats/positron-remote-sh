@@ -13,7 +13,7 @@
 #
 # The document: {host: {cpus, memory, reserved, reserveMemory, maxProjectsPerUser, maxMemoryPerUser, running},
 # users: [...], projects: [{user, project, state, running, lastStart?, memory?, memoryLimit?, image?, positron?,
-# volumes: [{name, size?}], removedUser}], release: {active?, previous?, pendingSwitch?, problems: [...]},
+# volumes: [{name, size?}], stale?, removedUser}], release: {active?, previous?, pendingSwitch?, problems: [...]},
 # restoreVolumes: [{name, source?, created?, size?}]}; sizes (bytes) only with <sizes> 1.
 #
 # Every user's projects are listed, also those of users removed since (removedUser: no key line any more): a project
@@ -135,6 +135,11 @@ readonly _STATUS_JQ='
        image: ((((.Config.Env // []) | map(strings | select(startswith("FNKC_IMAGE_DIGEST="))) | first
          | ltrimstr("FNKC_IMAGE_DIGEST=")) // (.Config.Image | strings) // null) | clean),
        positron: ($positron[.Image | strings] // null)}] as $containers
+  # Stale predecessors (renamed by a replacement that could not remove them): fnkcsh.stale.<user>.<project>
+  | [$all[] | (.Config.Labels // {}) as $l
+    | select($l[$m] == "1" and ($l[$u] | is($ure)) and ($l[$p] | is($pre)) and ($l | has($r) | not)
+      and (.Name | strings | ltrimstr("/")) == "fnkcsh.stale.\($l[$u]).\($l[$p])")
+    | {user: $l[$u], project: $l[$p], stale: (.Name | ltrimstr("/"))}] as $stales
   | ($v[0] | map(objects | select(.Name | is("[A-Za-z0-9][A-Za-z0-9_.-]{0,254}")))) as $vols
   | ($vols | map(select(((.Labels // {}) | has($r)) or (.Name | startswith("fnkcsh.restore."))))) as $restore
   # The owner of a volume by its name: the user is the part up to the first "-" (no "-" in user names)
@@ -144,7 +149,8 @@ readonly _STATUS_JQ='
        + [$n | capture("\\Afnkcsh-(?<user>" + $ure + ")-(?<project>.+)-(project|data|library)\\z")]
       | map(select(.project | is($pre))) | first) as $o
     | select($o != null) | {user: $o.user, project: $o.project, name: $n}] as $owned
-  | ([$containers[] | {user, project}] + [$owned[] | {user, project}] | unique_by([.user, .project])) as $keys
+  | ([$containers[] | {user, project}] + [$owned[] | {user, project}]
+      + [$stales[] | {user, project}] | unique_by([.user, .project])) as $keys
   | {host: {cpus: $cpus, memory: $hostmem,
       reserved: ($running | map((.HostConfig.Memory | numbers | select(. > 0)) // $hostmem) | add // 0),
       reserveMemory: $reserve, maxProjectsPerUser: ($maxp | tonumber), maxMemoryPerUser: $maxmem,
@@ -153,7 +159,8 @@ readonly _STATUS_JQ='
     projects: [$keys[] | . as $k
       | (($containers | map(select(.user == $k.user and .project == $k.project)) | first)
           // {user: $k.user, project: $k.project, state: "no container", running: false})
-      + {volumes: ($owned | map(select(.user == $k.user and .project == $k.project) | {name} | sized)
+      + {stale: ($stales | map(select(.user == $k.user and .project == $k.project) | .stale) | first),
+         volumes: ($owned | map(select(.user == $k.user and .project == $k.project) | {name} | sized)
           | sort_by(.name)),
          removedUser: (($known | index($k.user)) == null)}
       | with_entries(select(.value != null))],
@@ -312,6 +319,7 @@ readonly _STATUS_TEXT_JQ='
           + (if .memory then ", memory \(.memory)" elif .memoryLimit then ", limit \(.memoryLimit | gib)" else "" end)
           + (if .positron then ", Positron \(.positron)" else "" end),
           (.image // empty | "    image \(.)"),
+          (.stale // empty | "    stale container: \(.) (a leftover predecessor; remove-project, recover or the next start removes it)"),
           "    volumes: \(if (.volumes | length) > 0 then .volumes | map(.name + (if .size then " (\(.size | size))" else "" end)) | join(", ") else "none" end)"
           + (if (.volumes | length) > 0 and all(.volumes[]; .size != null) then "; \(.volumes | map(.size) | add | size) in all" else "" end))),
       (if ($ps | length) == 0 then "", (if $who == "" then "No projects on this host." else "No projects of \($who) on this host." end) else empty end)),
