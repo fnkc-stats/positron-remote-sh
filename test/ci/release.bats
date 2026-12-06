@@ -454,3 +454,90 @@ EOF
   assert_status 1
   [[ "$stderr" == *"cannot read the latest release"* ]]
 }
+
+needed() { (cd -- "$W" && bash .github/scripts/release-needed.sh); }
+
+@test "release needed: first release, unchanged, changed in each released directory, not for other files" {
+  run --separate-stderr needed
+  assert_status 0
+  [ "$output" = yes ]
+  [[ "$stderr" == *"no release yet"* ]]
+
+  git -C "$W" tag fnkcsh-projects-v0.4.7
+  git -C "$W" tag not-a-release-tag
+  mkdir -p -- "$W/docs"
+  echo '# docs' >"$W/docs/x.md"
+  commit_all docs
+  run --separate-stderr needed
+  assert_status 0
+  [ "$output" = no ]
+  [[ "$stderr" == *"as in fnkcsh-projects-v0.4.7"* ]]
+
+  local d
+  for d in server container client extension; do
+    git -C "$W" tag -f fnkcsh-projects-v0.4.8 >/dev/null
+    mkdir -p -- "$W/$d"
+    echo "# $d" >>"$W/$d/changed"
+    commit_all "$d"
+    run --separate-stderr needed
+    [ "$output" = yes ] || {
+      echo "not released: $d"
+      return 1
+    }
+    [[ "$stderr" == *"changed since fnkcsh-projects-v0.4.8"* ]]
+  done
+}
+
+@test "release needed: a server change stays pending until a release tag covers it, whatever is pushed next" {
+  git -C "$W" tag fnkcsh-projects-v0.4.7
+  echo '# server' >>"$W/server/install.sh"
+  commit_all server
+  # its own run did not publish (main moved on): the next push, docs only, still releases it
+  mkdir -p -- "$W/docs"
+  echo '# docs' >"$W/docs/x.md"
+  commit_all docs
+  run --separate-stderr needed
+  [ "$output" = yes ]
+  # a release tag on another branch does not count
+  git -C "$W" checkout -q -b other HEAD~2
+  echo '# elsewhere' >>"$W/server/install.sh"
+  commit_all elsewhere
+  git -C "$W" tag fnkcsh-projects-v0.4.9
+  git -C "$W" checkout -q main
+  run --separate-stderr needed
+  [ "$output" = yes ]
+  [[ "$stderr" == *"since fnkcsh-projects-v0.4.7"* ]]
+}
+
+@test "publish: a push run whose commit is no longer main ends with a notice and publishes nothing" {
+  publish_setup
+  fake_reply -o 0123456789012345678901234567890123456789 -- gh api
+  RELEASE_SUPERSEDED=skip run --separate-stderr publish 0.4.7 "$OUT" "$C"
+  assert_status 0
+  [[ "$output" == *'::notice::main has moved on to 012345678901: 0.4.7'* ]]
+  [[ -z "$(fake_calls gh | grep -E 'release (create|upload|edit)')" ]]
+  # any other value keeps the failure; so does a head of main that is not a commit SHA
+  RELEASE_SUPERSEDED=fail run --separate-stderr publish 0.4.7 "$OUT" "$C"
+  assert_status 1
+  reanswer -o '::error::x' -- gh api
+  RELEASE_SUPERSEDED=skip run --separate-stderr publish 0.4.7 "$OUT" "$C"
+  assert_status 1
+  [[ "$stderr" == *"not a commit SHA"* ]]
+  [[ "$output" != *'::error::x'* ]]
+}
+
+@test "workflows: release.yml releases on push to main only when needed, after CI with the provenance check" {
+  local rel="$REPO_ROOT/.github/workflows/release.yml" ci="$REPO_ROOT/.github/workflows/ci.yml"
+  # triggers: push to main and by hand
+  sed -n '/^on:/,/^permissions:/p' "$rel" | grep -qx '    branches: \[main\]'
+  sed -n '/^on:/,/^permissions:/p' "$rel" | grep -qx '  workflow_dispatch:'
+  # push runs ask release-needed.sh; checks and the release wait for its answer
+  grep -qF 'release="$(.github/scripts/release-needed.sh)"' "$rel"
+  [ "$(grep -c -- "if: needs.decide.outputs.release == 'yes'" "$rel")" -eq 2 ]
+  grep -qx '    needs: \[decide, checks\]' "$rel"
+  grep -qF "RELEASE_SUPERSEDED: \${{ github.event_name == 'push' && 'skip' || 'fail' }}" "$rel"
+  # CI, which release.yml and checks.yml call, has the real provenance check of the template pin
+  sed -n '/^  provenance-pin:/,/^  [a-z]/p' "$ci" | grep -qx '        run: .github/scripts/provenance-pin.sh'
+  sed -n '/^  provenance-pin:/,/^  [a-z]/p' "$ci" | grep -qF 'GH_TOKEN: ${{ github.token }}'
+  grep -qx '    uses: ./.github/workflows/ci.yml' "$REPO_ROOT/.github/workflows/checks.yml"
+}

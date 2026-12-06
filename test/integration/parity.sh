@@ -18,12 +18,10 @@ shopt -s inherit_errexit
 REPO="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 # shellcheck source=test/helpers/versions.bash
 source "$REPO/test/helpers/versions.bash"
-# Node of extension/.nvmrc (type stripping, so the driver runs the extension's TypeScript without a build)
-NODE=node:22.18.0-bookworm@sha256:3266bc9e8bee1acc8a77386eefaf574987d2729b8c5ec35b0dbd6ddbc40b0ce2
-# The environment image of positron-remote's project template (project-template/container.json @ 9ff6fca)
-ENV_IMAGE=ghcr.io/fnkc-stats/r-env@sha256:13f9a16cc0fdae21e96a08d3fb7b1e937360de80991c0318ac7dda512514e24d
-# The published Positron build used by test/integration/connect.sh.
-POSITRON_IMAGE=ghcr.io/fnkc-stats/r-env@sha256:9c100ee5a4d6d6641e6e370a6e8510a70c95b72764dce2575496d2fe0a2f72c2
+# Node, the template's environment and its published Positron build (test/helpers/versions.bash)
+NODE="$TEST_NODE_IMAGE"
+ENV_IMAGE="$TEMPLATE_ENV_IMAGE"
+POSITRON_IMAGE="$TEMPLATE_POSITRON_IMAGE"
 SRV=fnkcsh-it-parity-server
 CLI=fnkcsh-it-parity-client
 NET=fnkcsh-it-parity-net
