@@ -140,5 +140,8 @@ export class HostFault extends Error {
 export function hostError(message: string, code?: string, raw = message): Error {
   const known = code && code in CLASSES ? (code as ErrorCode) : code ? undefined : legacyCode(raw);
   const Class = known && CLASSES[known];
-  return Class ? new Class(message) : new Error(message);
+  const e = Class ? new Class(message) : new Error(message);
+  // The host's own wording, without the client's "host '<name>': " prefix, for callers that read what the host said
+  Object.defineProperty(e, 'hostMessage', { value: raw, enumerable: false, writable: true });
+  return e;
 }

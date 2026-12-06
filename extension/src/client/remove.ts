@@ -62,8 +62,11 @@ export function stillThereNote(check: RemovalCheck, message: string): string | u
  * cannot be asked, the error stays as it was.
  */
 async function explainPartialDelete(e: unknown, cfg: ClientConfig, check: RemovalCheck, host: string, log: Logger): Promise<unknown> {
-  if (!(e instanceof Error) || !/^cannot delete /.test(e.message)) return e;
-  const note = stillThereNote(check, e.message);
+  if (!(e instanceof Error)) return e;
+  // The message carries the client's "host '<name>': " prefix; the host's own wording is on `hostMessage`
+  const said = (e as Error & { hostMessage?: string }).hostMessage ?? e.message;
+  if (!/^cannot delete /.test(said)) return e;
+  const note = stillThereNote(check, said);
   if (note !== undefined) {
     e.message += note;
     return e;

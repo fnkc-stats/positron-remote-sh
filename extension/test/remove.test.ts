@@ -3,8 +3,10 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { lostWork, partialDeleteNote, stillThereNote } from '../src/client/remove.ts';
-import type { RemovalCheck } from '../src/protocol.ts';
+import { deleteProject, lostWork, partialDeleteNote, stillThereNote } from '../src/client/remove.ts';
+import type { ClientConfig } from '../src/client/config.ts';
+import type { Logger } from '../src/log.ts';
+import { CAPABILITIES, PROTOCOL_VERSION, type RemovalCheck } from '../src/protocol.ts';
 import { sshAlias } from '../src/layout.ts';
 import { addSshInclude, connectionOfAlias, INCLUDE_MARKER, pruneSshConfig, removeProjectSshEntries, removeSshConfig, removeSshSetup, sshIncludePresent, withSshEntries, writeSshConfig } from '../src/client/ssh.ts';
 
@@ -209,6 +211,41 @@ test('a partial delete reported by a newer host needs no second look', () => {
   assert.equal(stillThereNote(full, 'cannot delete v2: docker failed; deleted before: c1, v1'), ' Still there: v2, n1.');
   assert.equal(stillThereNote(full, 'cannot delete c1: docker failed; deleted before: nothing'), ' Still there: c1, v1, v2, n1.');
   assert.equal(stillThereNote(full, 'cannot delete c1: docker failed with exit code 1 (details in the server journal)'), undefined);
+});
+
+/** deleteProject through the real SshTransport with a fake `ssh` that answers `fnkc-ctl agent <command>`. */
+async function deleteThroughFakeSsh(replies: { remove: string; check?: string }) {
+  const dir = mkdtempSync(join(tmpdir(), 'partial-'));
+  const oldPath = process.env.PATH;
+  try {
+    const ping = JSON.stringify({ ok: true, result: { version: '1', protocol: PROTOCOL_VERSION, capabilities: CAPABILITIES, user: 'u' } });
+    writeFileSync(join(dir, 'ssh'), `#!/usr/bin/env bash
+case "$*" in
+  *' ping') echo '${ping}';;
+  *' remove-check '*) echo '${replies.check ?? '{"ok":false,"error":"no check"}'}';;
+  *' remove '*) echo '${replies.remove}';;
+esac
+`);
+    chmodSync(join(dir, 'ssh'), 0o755);
+    process.env.PATH = `${dir}:${oldPath}`;
+    const cfg = { hosts: [{ name: 'srv', ssh: 'u@srv' }], sshDir: join(dir, 'ssh-dir'), cacheDir: join(dir, 'cache') } as unknown as ClientConfig;
+    const full = { project: 'study', container: 'c1', volumes: [{ name: 'v1' }, { name: 'v2' }], network: 'n1' } as unknown as RemovalCheck;
+    const log = { info() {}, warn() {}, error() {} } as unknown as Logger;
+    return await deleteProject(cfg, full, 'srv', log).then(() => 'no error', (e: Error) => e.message);
+  } finally {
+    process.env.PATH = oldPath;
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('a partial delete through the real transport gets its note despite the host prefix', async () => {
+  const newer = await deleteThroughFakeSsh({ remove: JSON.stringify({ ok: false, error: 'cannot delete v2: docker failed; deleted before: c1, v1' }) });
+  assert.match(newer, /^host 'srv': cannot delete v2: .* Still there: v2, n1\.$/);
+  const check = JSON.stringify({ ok: true, result: { project: 'study', volumes: [{ name: 'v2' }], network: 'n1' } });
+  const older = await deleteThroughFakeSsh({ remove: JSON.stringify({ ok: false, error: 'cannot delete v2: docker failed' }), check });
+  assert.match(older, /Already deleted: c1, v1\. Still there: v2, n1\.$/);
+  const plain = await deleteThroughFakeSsh({ remove: JSON.stringify({ ok: false, error: 'the project changed' }) });
+  assert.equal(plain, "host 'srv': the project changed");
 });
 
 test('Delete: an edited home file outside the project (C ~/.bashrc) is lost work, so Delete asks the local-work confirmation', () => {
