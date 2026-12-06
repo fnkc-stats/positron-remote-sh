@@ -397,6 +397,64 @@ as_account mkdir -p -m 0700 -- "$lock_dir" ||
 source "$new/server/lib/restic-check.sh"
 warn_if_restic_unavailable
 
+# The sshd drop-in is a host check too, so it comes before the switch: the previous drop-in is kept until sshd -t,
+# the effective policy and the reload have passed, and any of them failing puts it back and stops the install with
+# the active release unchanged. The drop-in names no release, so --rollback has nothing to reconcile in sshd.
+say "Configuring sshd for $ACCOUNT"
+install -d -m 0755 -- "$SSH_DIR/sshd_config.d"
+[[ ! -L "$DROPIN" ]] || die "$DROPIN is a symbolic link"
+# Copies a killed run left behind (not *.conf, so sshd never read them); this run holds the installer lock
+rm -f -- "$DROPIN".prev.*
+saved=''
+if [[ -f "$DROPIN" ]]; then
+  saved="$DROPIN.prev.$$"
+  cp -p -- "$DROPIN" "$saved"
+fi
+HAS_SYSTEMD=0
+if command -v systemctl >/dev/null && [[ -d "$SYSTEMD_RUN" ]]; then HAS_SYSTEMD=1; fi
+reload_sshd() { systemctl reload ssh.service 2>/dev/null || systemctl reload sshd.service; }
+# ssh_refused <message> [reload]: puts the previous drop-in back (or removes the new one when there was none), with
+# "reload" also reloads sshd, which may have read the new one, and stops before anything switched. Called after ||,
+# where errexit is off: every step is checked here.
+ssh_refused() {
+  if [[ -n "$saved" ]]; then
+    mv -Tf -- "$saved" "$DROPIN" || warn "could not put the previous drop-in back from $saved"
+  else
+    rm -f -- "$DROPIN" || warn "could not remove the new drop-in $DROPIN"
+  fi
+  if [[ "${2:-}" == reload ]] && ! reload_sshd; then
+    warn 'could not reload sshd with the previous drop-in either: check it with sudo sshd -t and reload sshd before users connect'
+  fi
+  die "$1; the previous sshd drop-in is back and nothing switched"
+}
+write_file "$DROPIN" 0644 <<EOF_SSH || ssh_refused "could not write $DROPIN"
+# Written by $PREFIX/install.sh: the gateway account $ACCOUNT runs only its forced command.
+Match User $ACCOUNT
+    DisableForwarding yes
+    AllowTcpForwarding no
+    AllowStreamLocalForwarding no
+    AllowAgentForwarding no
+    PermitTunnel no
+    PermitTTY no
+    X11Forwarding no
+Match all
+EOF_SSH
+# A configuration sshd refuses would stop it on its next restart
+sshd -t || ssh_refused 'sshd configuration validation failed (sshd -t)'
+effective="$(sshd -T -C "user=$ACCOUNT,host=localhost,addr=127.0.0.1")" || ssh_refused 'sshd -T failed'
+grep -qx 'disableforwarding yes' <<<"$effective" ||
+  ssh_refused 'the effective sshd policy for the gateway does not disable forwarding (an earlier Match block?)'
+grep -qx 'permituserenvironment no' <<<"$effective" || ssh_refused 'PermitUserEnvironment must be no for the gateway'
+if awk '$1 == "acceptenv" {for (i = 2; i <= NF; i++) if ($i != "LANG" && $i != "LC_*" && $i != "TZ") bad = 1} END {exit !bad}' <<<"$effective"; then
+  ssh_refused 'AcceptEnv may only allow LANG, LC_* and TZ for the gateway'
+fi
+if ((HAS_SYSTEMD)); then
+  reload_sshd || ssh_refused 'could not reload sshd' reload
+else
+  warn "no systemd: reload sshd yourself before users connect"
+fi
+[[ -z "$saved" ]] || rm -f -- "$saved"
+
 # A failure after the switch leaves the new release active: say how to go back (the candidate is no longer dropped)
 CANDIDATE=''
 SWITCHED_FROM=''
@@ -444,49 +502,6 @@ else
   else
     warn "$TRUST_ROOT is missing (no access to GitHub?): no image can be checked for provenance (requireProvenance). On a computer with gh run: gh attestation trusted-root > trusted-root.jsonl, copy the file here and run: sudo FNKC_TRUSTED_ROOT=trusted-root.jsonl $0 (or later: sudo $REFRESH --from trusted-root.jsonl)"
   fi
-fi
-
-say "Configuring sshd for $ACCOUNT"
-install -d -m 0755 -- "$SSH_DIR/sshd_config.d"
-[[ ! -L "$DROPIN" ]] || die "$DROPIN is a symbolic link"
-saved=''
-if [[ -f "$DROPIN" ]]; then
-  saved="$DROPIN.prev.$$"
-  cp -p -- "$DROPIN" "$saved"
-fi
-write_file "$DROPIN" 0644 <<EOF_SSH
-# Written by $PREFIX/install.sh: the gateway account $ACCOUNT runs only its forced command.
-Match User $ACCOUNT
-    DisableForwarding yes
-    AllowTcpForwarding no
-    AllowStreamLocalForwarding no
-    AllowAgentForwarding no
-    PermitTunnel no
-    PermitTTY no
-    X11Forwarding no
-Match all
-EOF_SSH
-# A configuration sshd refuses would stop it on its next restart: the previous drop-in goes back first
-restore_dropin() {
-  if [[ -n "$saved" ]]; then mv -Tf -- "$saved" "$DROPIN"; else rm -f -- "$DROPIN"; fi
-}
-sshd -t || {
-  restore_dropin
-  die 'sshd configuration validation failed (sshd -t); the drop-in was not changed'
-}
-[[ -z "$saved" ]] || rm -f -- "$saved"
-effective="$(sshd -T -C "user=$ACCOUNT,host=localhost,addr=127.0.0.1")" || die 'sshd -T failed'
-grep -qx 'disableforwarding yes' <<<"$effective" ||
-  die 'the effective sshd policy for the gateway does not disable forwarding (an earlier Match block?)'
-grep -qx 'permituserenvironment no' <<<"$effective" || die 'PermitUserEnvironment must be no for the gateway'
-if awk '$1 == "acceptenv" {for (i = 2; i <= NF; i++) if ($i != "LANG" && $i != "LC_*" && $i != "TZ") bad = 1} END {exit !bad}' <<<"$effective"; then
-  die 'AcceptEnv may only allow LANG, LC_* and TZ for the gateway'
-fi
-if command -v systemctl >/dev/null && [[ -d "$SYSTEMD_RUN" ]]; then
-  systemctl reload ssh.service 2>/dev/null || systemctl reload sshd.service ||
-    die 'could not reload sshd; reload it before users connect'
-else
-  warn "no systemd: reload sshd yourself before users connect"
 fi
 
 # Sigstore rotates its keys, and a stale trust root refuses new attestations: a timer refreshes it weekly. The service
