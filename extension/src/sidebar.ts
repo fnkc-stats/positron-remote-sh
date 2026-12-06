@@ -1,5 +1,5 @@
-// The Projects panel: each host with its project containers. Listing never starts anything: a computer whose
-// Docker is not running just says so. Buttons on the items run the same open / stop as the commands.
+// The Projects panel: each host with its project containers. Listing never starts anything: a host that does not
+// answer just says so. Buttons on the items run the same open / stop as the commands.
 import * as vscode from 'vscode';
 import type { ClientConfig } from './client/config.ts';
 import { listProjects } from './client/open.ts';
@@ -11,24 +11,10 @@ export type Item =
   | { kind: 'host'; host: string; ssh?: string; error?: string; unreachable?: boolean; count: number }
   | { kind: 'project'; host: string; container: ContainerInfo };
 
-/**
- * Why this computer's Docker could not list the projects (or `what` else). Only a daemon that does not answer is
- * started by an Open; no access to the socket, a missing docker command or a broken Docker setup are not, so they
- * say what to check. Also used by the Environment Images panel.
- */
-export function localProblem(error: string, what = 'projects'): { description: string; hint?: string } {
-  if (/permission denied|operation not permitted|EACCES|access is denied/i.test(error)) {
-    return { description: 'no access to Docker', hint: 'Your account may not use Docker on this computer (on Linux: '
-      + 'be in the docker group, then log out and in again). Check Setup shows how to fix it.' };
-  }
-  // Colima creates its context at the first start, which an Open does
-  if (/Cannot connect to the Docker daemon|Is the docker daemon running|Docker is not running|daemon is not running|error during connect|docker_engine.*cannot find the file|context "colima-[^"]*": context not found/i.test(error)) {
-    return { description: 'Docker is not running', hint: 'It starts by itself when you open a project here.' };
-  }
-  if (/ENOENT|command not found|is not recognized|context not found|context ".*" does not exist|error loading config|unable to resolve docker endpoint|non-local endpoint|is not installed/i.test(error)) {
-    return { description: 'Docker is not set up', hint: 'Docker or its settings on this computer need fixing. Check Setup shows how.' };
-  }
-  return { description: `cannot list ${what}`, hint: 'Refresh to try again; Check Setup may show why.' };
+/** What a host row says when its listing failed; the tooltip has the whole message. */
+export function hostProblem(h: { ssh?: string; unreachable?: boolean }): string {
+  // A host without an ssh address is Docker on this computer, which v1 does not support (transportFor)
+  return !h.ssh ? 'not supported' : h.unreachable ? 'unreachable' : 'error';
 }
 
 export class ProjectsTree implements vscode.TreeDataProvider<Item> {
@@ -108,9 +94,8 @@ export class ProjectsTree implements vscode.TreeDataProvider<Item> {
       t.contextValue = 'host';
       t.iconPath = new vscode.ThemeIcon(item.ssh ? 'server' : 'device-desktop');
       if (item.error) {
-        const p = item.ssh ? { description: item.unreachable ? 'unreachable' : 'error' } : localProblem(item.error);
-        t.description = p.description;
-        t.tooltip = `${item.error}${p.hint ? `\n\n${p.hint}` : ''}`;
+        t.description = hostProblem(item);
+        t.tooltip = item.error;
         t.collapsibleState = vscode.TreeItemCollapsibleState.None;
       } else {
         t.description = item.ssh ?? 'this computer';

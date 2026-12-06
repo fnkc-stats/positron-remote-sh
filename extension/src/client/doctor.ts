@@ -1,18 +1,16 @@
 // "Check Setup": everything this computer needs, each problem with a concrete fix. Checks only look:
-// they never start Docker or change anything.
+// they never change anything.
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { DockerUnavailable } from '../docker.ts';
 import { Incompatible, UnknownCommand } from '../errors.ts';
 import { run } from '../exec.ts';
 import type { Logger } from '../log.ts';
 import type { ClientConfig, SettingSources } from './config.ts';
-import { DEFAULT_WSL_DISTRO, detectEngine, Engine } from './engine.ts';
 import { localPositron } from './positron.ts';
 import { teamPositronNote } from './variant.ts';
 import { gitSshTarget, INCLUDE_MARKER, parseSshTarget, sshIncludePresent, SSH_ENTRY_DIR, type SshTarget } from './ssh.ts';
-import { LOCAL_IDLE_MINUTES, transportFor } from './transport.ts';
+import { LocalDockerUnsupported, transportFor } from './transport.ts';
 
 export interface Check {
   name: string;
@@ -45,8 +43,6 @@ export interface DoctorOptions {
   platform?: NodeJS.Platform;
   /** Contents of /etc/os-release: which package manager the Linux commands use. */
   osRelease?: string;
-  /** Looks for installed apps (Docker Desktop). */
-  exists?: (path: string) => boolean;
   /** The team's Positron version (variant.ts teamPositron); without it the Positron row shows only this one. */
   teamPositron?: () => Promise<string | undefined>;
 }
@@ -56,7 +52,6 @@ interface Ctx {
   win: boolean;
   mac: boolean;
   packager?: 'apt' | 'dnf';
-  exists: (path: string) => boolean;
 }
 
 /** undefined only when the command does not exist; a command that hangs or cannot start is a failed run. */
@@ -335,11 +330,12 @@ export const TRUST_ROOT_MAX_DAYS = 30;
 async function checkHosts(cfg: ClientConfig, log: Logger, c: Ctx): Promise<Check[]> {
   const out: Check[] = [];
   for (const h of cfg.hosts) {
+    const name = `Server '${h.name}'`;
+    // Docker on this computer is not supported (v1): the host needs the address of a team server
     if (!h.ssh) {
-      out.push(await checkLocalDocker(cfg, c));
+      out.push({ name, ok: false, detail: new LocalDockerUnsupported(h.name).message, fix: GET_CONFIG });
       continue;
     }
-    const name = `Server '${h.name}'`;
     try {
       const p = await transportFor(h, cfg, log).ping();
       const detail = `${h.ssh}: you are '${p.user}', fnkc-ctl ${p.version}`;
@@ -380,60 +376,6 @@ function serverFix(error: unknown, detail: string, target: SshTarget | undefined
   return 'Send this message to the server administrator and ask them to check the FNKC Projects SH gateway';
 }
 
-/** Is Docker installed here? Does not start it: it starts by itself when a project runs here. */
-async function checkLocalDocker(cfg: ClientConfig, c: Ctx): Promise<Check> {
-  const kind = await detectEngine(cfg.engine, c.platform);
-  const engine = new Engine(kind, cfg.engine, cfg.cacheDir);
-  const name = 'Docker on this computer';
-  let problem: unknown;
-  try {
-    await engine.docker.check();
-    return { name, ok: true, detail: `${engine.label}, running` };
-  } catch (e) {
-    problem = e; // not running is fine where it starts by itself; not installed is not
-  }
-  if (kind === 'wsl') return { name, ok: true, detail: `${engine.label}, starts when a project runs here` };
-  if (kind === 'colima') {
-    const docker = await tryRun('docker', ['--version']);
-    return docker?.code === 0
-      ? { name, ok: true, detail: 'Colima, starts when a project runs here' }
-      : { name, ok: false, detail: 'Colima is installed but the docker command is not', fix: 'Install the docker command for Colima', command: 'brew install docker',
-        manual: 'Ask your IT admin, or install Docker Desktop from docker.com/products/docker-desktop instead' };
-  }
-  if (kind === 'docker-desktop') {
-    const installed = c.mac ? c.exists('/Applications/Docker.app')
-      : c.exists(`${process.env.ProgramFiles ?? 'C:\\Program Files'}\\Docker\\Docker\\Docker Desktop.exe`);
-    if (installed) return { name, ok: true, detail: 'Docker Desktop, starts when a project runs here' };
-    return {
-      name, ok: false, detail: 'no Docker found',
-      fix: c.win ? 'Run "FNKC Projects SH: Set Up Docker on This Computer" (Docker in WSL, no Docker Desktop needed)'
-        : 'Install Colima and the docker command (only needed to run projects on this computer)',
-      command: c.mac ? 'brew install colima docker' : undefined,
-      manual: c.mac ? 'Install Docker Desktop from docker.com/products/docker-desktop instead (check whether your organization needs a license for it)' : undefined,
-    };
-  }
-  // Linux: the docker service, which does not start by itself
-  if (problem instanceof DockerUnavailable && problem.reason === 'missing') {
-    const apt = c.packager === 'apt';
-    return {
-      name, ok: false, detail: 'Docker is not installed',
-      fix: apt ? 'Install Docker and allow your account to use it, then log out and back in (only needed to run projects on this computer)'
-        : 'Install Docker Engine (docs.docker.com/engine/install), add yourself to the docker group, then log out and back in',
-      command: apt ? 'sudo apt-get update && sudo apt-get install -y docker.io && sudo usermod -aG docker "$USER"' : undefined,
-      manual: 'Follow docs.docker.com/engine/install for your system, or ask your IT admin',
-    };
-  }
-  if (/permission denied/i.test((problem as Error | undefined)?.message ?? '')) {
-    return {
-      name, ok: false, detail: 'Docker runs, but your account may not use it',
-      fix: 'Add yourself to the docker group, then log out and back in', command: 'sudo usermod -aG docker "$USER"',
-      manual: 'Ask your IT admin to add your account to the docker group',
-    };
-  }
-  return { name, ok: false, detail: 'Docker is not running', fix: 'Start the docker service and have it start at boot', command: 'sudo systemctl enable --now docker',
-    manual: 'Restart the computer; if Docker is still not running, ask your IT admin' };
-}
-
 export const CONFIGURATION_CHECK = 'Configuration';
 export const GET_CONFIG = 'Get config.json from your administrator and choose FNKC Projects SH: Import Configuration… ' +
   '(or put it in ~/.config/fnkc-ctl-sh/config.json)';
@@ -444,7 +386,7 @@ export function checkConfiguration(cfg: ClientConfig): Check {
   if (servers.length) return { name: CONFIGURATION_CHECK, ok: true, detail: `server${servers.length > 1 ? 's' : ''}: ${servers.join(', ')}` };
   return {
     name: CONFIGURATION_CHECK, ok: false,
-    detail: cfg.hosts.length ? 'no server is configured (only this computer)' : 'no configuration yet: no server is configured',
+    detail: cfg.hosts.length ? 'no server is configured (no host has an ssh address)' : 'no configuration yet: no server is configured',
     fix: GET_CONFIG,
   };
 }
@@ -495,7 +437,7 @@ function readOsRelease(): string {
 export async function runChecks(cfg: ClientConfig, log: Logger, opts: DoctorOptions = {}): Promise<Check[]> {
   const platform = opts.platform ?? process.platform;
   const c: Ctx = {
-    platform, win: platform === 'win32', mac: platform === 'darwin', exists: opts.exists ?? existsSync,
+    platform, win: platform === 'win32', mac: platform === 'darwin',
     packager: platform === 'linux' ? linuxPackager(opts.osRelease ?? readOsRelease()) : undefined,
   };
   const [positron, git, agent, gitea, hosts, gpg, locks] = await Promise.all([checkPositron(opts.appRoot, opts.teamPositron),
@@ -522,17 +464,13 @@ export interface SettingLine {
 export function settingLines(cfg: ClientConfig, sources: SettingSources): SettingLine[] {
   const list = (v: string[]) => v.length ? v.join(', ') : 'none';
   const values: Record<string, string> = {
-    hosts: cfg.hosts.length ? cfg.hosts.map((h) => `${h.name} (${h.ssh ?? 'this computer'})`).join(', ') : 'none',
+    hosts: cfg.hosts.length ? cfg.hosts.map((h) => `${h.name} (${h.ssh ?? 'no ssh address'})`).join(', ') : 'none',
     gitRemotes: list(cfg.gitRemotes),
     decryptionHosts: list(cfg.decryptionHosts),
     sshKey: cfg.sshKey ?? 'none found in ~/.ssh',
     gitCryptKey: cfg.gitCryptKey || 'not set (your GPG key is used)',
-    localEngine: cfg.engine.engine ?? 'auto',
-    wslDistro: cfg.engine.wslDistro ?? DEFAULT_WSL_DISTRO,
     envRepository: cfg.envRepository,
     templateRepository: cfg.templateRepository,
-    // Docker on this computer: the client's own default, not the server agent's
-    idleMinutes: String(typeof cfg.local.idleMinutes === 'number' ? cfg.local.idleMinutes : LOCAL_IDLE_MINUTES),
   };
   return Object.entries(values).flatMap(([key, value]) => {
     const s = sources[key];

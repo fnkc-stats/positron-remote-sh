@@ -3,8 +3,8 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { legacySshAlias, sshAlias } from '../src/layout.ts';
-import { addSshInclude, INCLUDE_MARKER, pruneSshConfig, removeProjectSshEntries, removeSshConfig, removeSshSetup, sshIncludePresent, withSshEntries, writeSshConfig } from '../src/client/ssh.ts';
+import { sshAlias } from '../src/layout.ts';
+import { addSshInclude, connectionOfAlias, INCLUDE_MARKER, pruneSshConfig, removeProjectSshEntries, removeSshConfig, removeSshSetup, sshIncludePresent, withSshEntries, writeSshConfig } from '../src/client/ssh.ts';
 
 const project = 'study';
 
@@ -101,22 +101,15 @@ test('SSH entries of deleted projects go: with Delete, and when a listing no lon
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('SSH: an older alias is removed only when its metadata names this project and host', () => {
+test('SSH: an Open writes only its own entry; another project named like positron-remote 0.3\'s alias keeps its entry', () => {
   const dir = mkdtempSync(join(tmpdir(), 'pctl-ssh-'));
   try {
     const open = (p: string, alias: string) => writeSshConfig(dir, p, 'team',
       { port: 4022, project: p, alias, knownHosts: join(dir, 'fnkcsh', `${alias}.known_hosts`), hostKey: 'ssh-ed25519 AAAA' }, false);
-    // On the team server the alias is the repository name: "fnkc-team--study" is also study's legacy alias
     open('fnkc-team--study', 'fnkc-team--study');
     open('study', 'study');
     for (const e of ['conf', 'json', 'known_hosts']) assert.ok(existsSync(join(dir, 'fnkcsh', `fnkc-team--study.${e}`)), `another project's ${e} stays`);
-    // A real entry of fnkc-ctl 0.3 for the same project and host goes
-    rmSync(join(dir, 'fnkcsh'), { recursive: true });
-    mkdirSync(join(dir, 'fnkcsh'));
-    writeFileSync(join(dir, 'fnkcsh', 'fnkc-team--study.json'), JSON.stringify({ project: 'study', host: 'team' }));
-    writeFileSync(join(dir, 'fnkcsh', 'fnkc-team--study.conf'), 'Host fnkc-team--study\n');
-    open('study', 'study');
-    assert.ok(!existsSync(join(dir, 'fnkcsh', 'fnkc-team--study.conf')) && !existsSync(join(dir, 'fnkcsh', 'fnkc-team--study.json')));
+    assert.deepEqual(connectionOfAlias(dir, 'fnkc-team--study'), { project: 'fnkc-team--study', host: 'team' });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -126,26 +119,20 @@ test('Delete: removes only the SSH entries whose metadata names this project and
     const hosts = [{ name: 'team', ssh: 'team.example' }, { name: 'local' }];
     const open = (p: string, host: string, alias: string) => writeSshConfig(dir, p, host,
       { port: 4022, project: p, alias, knownHosts: join(dir, 'fnkcsh', `${alias}.known_hosts`), hostKey: 'ssh-ed25519 AAAA' }, false);
-    // B's current alias on the team server is A's (study's) legacy alias there
-    const b = legacySshAlias('study', 'team');
-    assert.equal(sshAlias(b, 'team', hosts), b);
     open('study', 'team', sshAlias('study', 'team', hosts));
-    open(b, 'team', b);
     // "local-x" here can be project "local-x" on the team server too: a current alias may also be someone else's
     open('local-x', 'team', 'local-x');
-    const del = (p: string, host: string) =>
-      removeProjectSshEntries(dir, join(dir, 'cache'), p, host, [sshAlias(p, host, hosts), legacySshAlias(p, host)]);
+    // An entry whose metadata does not name its own alias (positron-remote 0.3's fnkc-<host>--<project>) is nobody's
+    open('fnkc-team--study', 'team', 'fnkc-team--study');
+    writeFileSync(join(dir, 'fnkcsh', 'fnkc-team--study.json'), JSON.stringify({ project: 'study', host: 'team' }));
+    const del = (p: string, host: string) => removeProjectSshEntries(dir, join(dir, 'cache'), p, host, [sshAlias(p, host, hosts)]);
     await del('study', 'team');
     await del('x', 'local');
     assert.ok(!existsSync(join(dir, 'fnkcsh', 'study.conf')), "study's own entry goes");
-    for (const a of [b, 'local-x']) {
-      for (const e of ['conf', 'json', 'known_hosts']) assert.ok(existsSync(join(dir, 'fnkcsh', `${a}.${e}`)), `another project's ${a}.${e} stays`);
+    for (const a of ['local-x', 'fnkc-team--study']) {
+      for (const e of ['conf', 'json', 'known_hosts']) assert.ok(existsSync(join(dir, 'fnkcsh', `${a}.${e}`)), `${a}.${e} stays`);
     }
-    // A real entry of fnkc-ctl 0.3 for the same project and host goes
-    rmSync(join(dir, 'fnkcsh', `${b}.json`));
-    writeFileSync(join(dir, 'fnkcsh', `${b}.json`), JSON.stringify({ project: 'study', host: 'team' }));
-    await del('study', 'team');
-    assert.ok(!existsSync(join(dir, 'fnkcsh', `${b}.conf`)) && !existsSync(join(dir, 'fnkcsh', `${b}.json`)));
+    assert.equal(connectionOfAlias(dir, 'fnkc-team--study'), undefined, 'no legacy alias is derived from the metadata');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -153,12 +140,13 @@ test('Delete: the ownership check and the removal wait for an Open writing the s
   const dir = mkdtempSync(join(tmpdir(), 'pctl-ssh-'));
   const cache = join(dir, 'cache');
   try {
-    const legacy = legacySshAlias('study', 'team');
+    // A name that two projects can come out with (study on the host 'team', and a project named 'team-study' elsewhere)
+    const legacy = 'team-study';
     const entry = (p: string) => ({ port: 4022, project: p, alias: legacy, knownHosts: join(dir, 'fnkcsh', `${legacy}.known_hosts`), hostKey: 'ssh-ed25519 AAAA' });
-    // study's own legacy entry, which Delete would remove
+    // study's own entry under that name, which Delete would remove
     writeSshConfig(dir, 'study', 'team', entry('study'), false);
     let removal: Promise<void> | undefined;
-    // An Open holds the lock: it replaces that name with project "fnkc-team--study"'s entry meanwhile
+    // An Open holds the lock: it replaces that name with project "team-study"'s entry meanwhile
     await withSshEntries(cache, async () => {
       removal = removeProjectSshEntries(dir, cache, 'study', 'team', [legacy]);
       await new Promise((r) => setTimeout(r, 500));
