@@ -429,6 +429,10 @@ Status: **kept** (same behaviour), **changed** (said how), **dropped** (said why
 
 Helper stdout and stderr independently accept at most 8 MiB each (R74, `server/lib/docker.sh`). The Docker CLI
 writes to private, size-limited files. Excess output is refused before parsing and the helper is removed.
+`docker diff` of the project container is bounded the same way at 8 MiB (R148, `_removal_writable` in
+`server/lib/removal.sh`): it goes straight to a size-limited file, and more output refuses `remove-check` and
+`remove` with "docker diff output exceeded 8388608 bytes; deletion is unavailable" before any path is parsed or
+copied, so a partial change list is never fingerprinted.
 
 | Behaviour | Status | Source | Task | Done |
 | --- | --- | --- | --- | --- |
