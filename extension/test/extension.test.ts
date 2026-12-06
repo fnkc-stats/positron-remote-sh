@@ -541,6 +541,8 @@ test('error messages offer the action that helps with them', async () => {
   assert.deepEqual(labels(hostError("host 'srv': reworded", 'quota')), ['Stop a Project']);
   assert.deepEqual(labels(hostError("host 'srv': reworded", 'capacity')), ['Copy for the Administrator']);
   assert.deepEqual(labels(new LockBusy('operation is busy; timed out waiting for lock')), ['Retry']);
+  // A stale removal check needs a new check, not Check Setup
+  assert.deepEqual(labels(hostError("host 'srv': thesis changed since it was checked: check it again before deleting")), ['Check Again']);
   // A host from before codes: by its wording
   assert.deepEqual(labels(hostError("host 'srv': concurrent project quota reached (2): stop another project (running: a, b)")), ['Stop a Project']);
   assert.deepEqual(labels(hostError("host 'srv': operation is busy; timed out waiting for /x")), ['Retry']);

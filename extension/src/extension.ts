@@ -418,6 +418,8 @@ export function errorActions(e: unknown, retry: () => Promise<void>): { label: s
     return [{ label: 'Stop a Project', run: () => Promise.resolve(vscode.commands.executeCommand('fnkcshProjects.stop')) }];
   }
   if (e instanceof LockBusy) return [{ label: 'Retry', run: retry }];
+  // Delete after the project changed: the fix is a new check, not Check Setup (Retry runs the whole command again)
+  if (/changed since it was checked/.test(message)) return [{ label: 'Check Again', run: retry }];
   // The host failed on its own (internal error, details in its journal): the administrator gets what finds the request
   if (e instanceof HostFault) return [copyForAdministrator(e.report())];
   if (e instanceof ProjectUnreachable && /^Gitea has no repository/.test(message)) {
