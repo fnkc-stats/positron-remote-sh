@@ -116,6 +116,8 @@ export interface ContainerInfo {
   busy?: boolean;
   /** Busy without a window for a day: the user's Positron offers Keep (agent keep) or Stop. */
   notice?: boolean;
+  /** Running, but its memory or idle state was not read within the host's time for metrics (a slow Docker daemon). */
+  metricsMissing?: boolean;
 }
 
 /** A process that is still computing in a project container (agent busy): Stop asks before it ends them. */
