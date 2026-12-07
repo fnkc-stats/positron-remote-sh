@@ -1,0 +1,37 @@
+{
+  "current": {
+    "ok": true,
+    "result": {
+      "version": "0.4.15",
+      "protocol": 1,
+      "minProtocol": 1,
+      "capabilities": [
+        "checkout-query-v1",
+        "content-removal-v1",
+        "discard-replacement-v1",
+        "explicit-snapshot-v1",
+        "image-provenance-v1",
+        "long-running-v1",
+        "project-locks-v1",
+        "qualified-stop-v1",
+        "resumable-init-v1"
+      ],
+      "user": "anna",
+      "requiresProvenance": false
+    }
+  },
+  "previous": {
+    "ok": true,
+    "result": {
+      "version": "0.1.0-dev",
+      "protocol": 1,
+      "minProtocol": 1,
+      "capabilities": [
+        "long-running-v1",
+        "qualified-stop-v1"
+      ],
+      "user": "anna",
+      "requiresProvenance": false
+    }
+  }
+}

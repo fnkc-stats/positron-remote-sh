@@ -18,7 +18,6 @@ if shopt -q inherit_errexit 2>/dev/null; then shopt -s inherit_errexit; fi
 
 FNKC_VERSION="dev" # stamped by the release (R28)
 PROTOCOL=1
-REQUIRED_CAPABILITIES='["content-removal-v1","explicit-snapshot-v1","project-locks-v1","resumable-init-v1","image-provenance-v1","long-running-v1"]'
 
 HOST_NAME_RE='^[A-Za-z0-9][A-Za-z0-9_-]*$'
 # user@host[:port], optionally as ssh://…/ like the extension (parseSshTarget), but the user part must not start
@@ -243,15 +242,15 @@ gateway() {
   return 1
 }
 
-# ping_host <i>: ping and the protocol check (requireCompatible in the extension); G_RESULT is the PingResult
+# ping_host <i>: check the base wire protocol; commands check any capability they use on the returned PingResult.
 ping_host() {
   local i="$1" ok
   gateway "$i" ping || return 1
-  ok="$(printf '%s\n' "$G_RESULT" | jqr -r --argjson p "$PROTOCOL" --argjson caps "$REQUIRED_CAPABILITIES" '
-    (.protocol | type) == "number" and (.minProtocol // .protocol) <= $p and $p <= .protocol
-    and ((.capabilities // []) as $have | all($caps[]; . as $c | $have | any(. == $c)))')" || ok=false
+  ok="$(printf '%s\n' "$G_RESULT" | jqr -r --argjson p "$PROTOCOL" '
+    (.minProtocol // .protocol) as $min
+    | (.protocol | type) == "number" and ($min | type) == "number" and $min <= $p and $p <= .protocol')" || ok=false
   if [ "$ok" != true ]; then
-    G_ERROR="host runs fnkc-ctl $(clean "$(printf '%s\n' "$G_RESULT" | jqr -r '.version // "?" | tostring')") with incompatible protocol/capabilities; upgrade the server before using this client (fnkc $FNKC_VERSION)"
+    G_ERROR="host runs fnkc-ctl $(clean "$(printf '%s\n' "$G_RESULT" | jqr -r '.version // "?" | tostring')") with incompatible protocol; upgrade the server before using this client (fnkc $FNKC_VERSION)"
     G_CODE=incompatible
     return 1
   fi
@@ -347,7 +346,7 @@ stop_on_host() {
   local i="$1"
   shift
   ping_host "$i" || return 1
-  if [ "$#" -eq 2 ] && ! jq -e '(.capabilities // []) | any(. == "qualified-stop-v1")' >/dev/null 2>&1 <<<"$G_RESULT"; then
+  if [ "$#" -eq 2 ] && ! jq -e '.capabilities | type == "array" and any(. == "qualified-stop-v1")' >/dev/null 2>&1 <<<"$G_RESULT"; then
     G_ERROR="host does not support qualified stop; upgrade the server before stopping by repository"
     return 1
   fi

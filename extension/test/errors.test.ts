@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import pingFixtures from '../../test/fixtures/ping-compatibility.json' with { type: 'json' };
 import {
   CodedError, HostCapacity, hostError, ImageRejected, Incompatible, LockBusy, ProvenanceRefused, QuotaExceeded, ReplacementNotReady, UnknownCommand,
 } from '../src/errors.ts';
@@ -54,6 +55,11 @@ test('a host serves every client protocol from its minProtocol to its protocol',
   assert.ok(!serves({ protocol: 1, capabilities: [] }, 1, caps));
   assert.ok(!serves({ capabilities: caps }, 1, caps));
   assert.throws(() => requireCompatible({ version: '0.1', user: 'u', protocol: PROTOCOL_VERSION + 1, minProtocol: PROTOCOL_VERSION + 1 }), Incompatible);
+});
+
+test('the extension accepts the current ping and requires its capabilities on the older host', () => {
+  requireCompatible(pingFixtures.current.result);
+  assert.throws(() => requireCompatible(pingFixtures.previous.result), /missing capabilities: .*image-provenance-v1/);
 });
 
 test('a cached proof belongs to its repository and digest; forgetting it leaves the others', async (t) => {
