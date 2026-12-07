@@ -3,7 +3,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { deleteProject, lostWork, partialDeleteNote, stillThereNote } from '../src/client/remove.ts';
+import { deleteProject, deletedObjects, lostWork, partialDeleteNote, removalReport, stillThereNote, tagNote } from '../src/client/remove.ts';
 import type { ClientConfig } from '../src/client/config.ts';
 import type { Logger } from '../src/log.ts';
 import { CAPABILITIES, PROTOCOL_VERSION, type RemovalCheck } from '../src/protocol.ts';
@@ -248,9 +248,95 @@ test('a partial delete through the real transport gets its note despite the host
   assert.equal(plain, "host 'srv': the project changed");
 });
 
+const cleanGit: NonNullable<RemovalCheck['git']> = {
+  branch: 'main', unpushedCount: 0, unpushed: [], stashes: [], changed: [], untracked: [], ignored: [], regenerable: [], auxiliary: [],
+};
+const emptyCheck: RemovalCheck = { project, fingerprint: '0'.repeat(64), volumes: [], outside: [] };
+
 test('Delete: an edited home file outside the project (C ~/.bashrc) is lost work, so Delete asks the local-work confirmation', () => {
-  const clean = { unpushedCount: 0, unpushed: [], stashes: [], changed: [], untracked: [], ignored: [], regenerable: [], auxiliary: [] };
-  const check = { project: 'study', container: 'c1', volumes: [], git: clean, outside: ['.bashrc'] } as unknown as RemovalCheck;
+  const check = { ...emptyCheck, container: 'c1', git: cleanGit, outside: ['.bashrc'] };
   assert.deepEqual(lostWork(check), ['1 file or folder in the container’s home, outside the project folder']);
   assert.deepEqual(lostWork({ ...check, outside: [] }), []);
+});
+
+test('Delete: lists all loss categories and shows the files and commit details in the report', () => {
+  const commits = Array.from({ length: 50 }, (_, i) => `abc${i.toString(16).padStart(4, '0')} Analysis update ${i + 1}`);
+  const check: RemovalCheck = {
+    ...emptyCheck,
+    container: 'c1',
+    outside: ['.bashrc', 'notes/'],
+    git: {
+      ...cleanGit,
+      noRemoteRefs: true,
+      unpushedCount: 52,
+      unpushed: commits,
+      stashes: ['stash@{0}: analysis', 'stash@{1}: notes'],
+      changed: [{ code: 'AM', path: 'analysis.R' }, { code: 'UU', path: 'conflict.R' }],
+      untracked: ['scratch.R'],
+      ignored: ['data.csv', 'results/'],
+      regenerable: ['renv/library/'],
+      auxiliary: ['.Rhistory'],
+    },
+  };
+  assert.deepEqual(lostWork(check), [
+    '52 commits not pushed to Gitea (the checkout has never seen Gitea’s branches)',
+    '2 stashes',
+    '2 files with uncommitted changes',
+    '1 untracked file or folder',
+    '2 files and folders ignored by .gitignore (never pushed)',
+    '2 files and folders in the container’s home, outside the project folder',
+  ]);
+  const report = removalReport(check, 'srv');
+  assert.match(report, /^# Delete study on srv\?/);
+  assert.match(report, /## Commits not pushed to Gitea\n\n- `abc0000 Analysis update 1`/);
+  assert.match(report, /- `abc0031 Analysis update 50`\n- … and 2 more/);
+  assert.match(report, /## Stashes\n\n- `stash@\{0\}: analysis`\n- `stash@\{1\}: notes`/);
+  assert.match(report, /- `~\/study\/analysis\.R  \(added, staged; modified\)`\n- `~\/study\/conflict\.R  \(merge conflict\)`/);
+  assert.match(report, /## Untracked files and folders\n\n- `~\/study\/scratch\.R`/);
+  assert.match(report, /## Ignored by \.gitignore \(never pushed\)\n\n- `~\/study\/data\.csv`\n- `~\/study\/results\/`/);
+  assert.match(report, /## In the container’s home, outside the project folder\n\n- `~\/\.bashrc`\n- `~\/notes\/`/);
+  assert.match(report, /Editor and system files, not synced with Gitea and not counted as work: `\.Rhistory`/);
+  assert.doesNotMatch(report, /renv\/library/);
+});
+
+test('Delete: an unreadable or non-Git checkout puts the whole project folder at risk', () => {
+  const missing = { ...emptyCheck, git: { ...cleanGit, missing: true, topLevel: ['analysis.R'] } };
+  assert.deepEqual(lostWork(missing), ['the project folder is not a git checkout: 1 entry in it']);
+  const unreadable = { ...emptyCheck, git: { ...cleanGit, error: 'cannot read index', topLevel: ['analysis.R', 'data/'] } };
+  assert.deepEqual(lostWork(unreadable), ['the checkout could not be read (cannot read index): everything in the project folder']);
+  assert.match(removalReport(unreadable, 'srv'), /## Everything in ~\/study\n\n- `~\/study\/analysis\.R`\n- `~\/study\/data\/`/);
+});
+
+test('Delete: the report for a clean checkout still lists every Docker object', () => {
+  const check: RemovalCheck = {
+    ...emptyCheck,
+    container: 'c1',
+    volumes: [{ name: 'v1', kib: 1536 * 1024, holds: 'project files' }, { name: 'v2', holds: 'home files' }],
+    network: 'n1',
+    git: cleanGit,
+  };
+  assert.deepEqual(deletedObjects(check), [
+    'container c1',
+    'volume v1 (1.5 GB): project files',
+    'volume v2: home files',
+    'network n1',
+  ]);
+  assert.deepEqual(deletedObjects({ ...emptyCheck, network: 'n1' }), ['network n1']);
+  const report = removalReport(check, 'srv');
+  assert.match(report, /\*\*No work that is not on Gitea was found\.\*\* The checkout in ~\/study \(branch main\)/);
+  assert.match(report, /## Deleted in both cases\n\n- container c1\n- volume v1 \(1\.5 GB\): project files\n- volume v2: home files\n- network n1/);
+  assert.match(report, /The repository on Gitea is not touched/);
+});
+
+test('Delete: local tags on pushed commits are informational and limited to twenty names', () => {
+  assert.equal(tagNote(emptyCheck), undefined);
+  assert.equal(tagNote({ ...emptyCheck, git: cleanGit }), undefined);
+  assert.equal(tagNote({ ...emptyCheck, git: { ...cleanGit, tags: [] } }), undefined);
+  const tags = Array.from({ length: 22 }, (_, i) => `v${i + 1}`);
+  const check = { ...emptyCheck, git: { ...cleanGit, tags } };
+  const note = `Local tags are removed with the checkout: ${tags.slice(0, 20).join(', ')} and 2 more. ` +
+    'Their commits are on Gitea; a tag itself is there only if it was pushed.';
+  assert.equal(tagNote(check), note);
+  assert.deepEqual(lostWork(check), []);
+  assert.ok(removalReport(check, 'srv').includes(note));
 });
