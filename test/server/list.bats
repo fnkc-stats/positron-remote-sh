@@ -136,6 +136,7 @@ iso_s() {
   run --separate-stderr gateway 'agent list'
   assert_status 0
   [[ "$stderr" == *'memory use not shown'* ]]
+  [[ "$(reply_field '[.result[] | [.project, .running, .metricsMissing]]')" == '[["proj",true,true]]' ]]
 }
 
 @test "list: hostile docker stats lines never reach the reply" {
@@ -252,7 +253,8 @@ SH
   fake_reply -e 'head: cannot open /run/fnkc-idle' -s 1 -- docker exec -- "$NAME"
   run --separate-stderr gateway 'agent list'
   assert_status 0
-  [[ "$(reply_field '[.result[0].container, (.result[0] | has("busy"))]')" == '["fnkcsh-alice-proj",false]' ]]
+  [[ "$(reply_field '[.result[0].container, (.result[0] | has("busy")), (.result[0] | has("metricsMissing"))]')" == '["fnkcsh-alice-proj",false,false]' ]]
+  [[ "$stderr" != *'idle times not shown'* ]]
 }
 
 @test "list: hostile idle file contents only ever give the documented fields" {
@@ -277,6 +279,86 @@ SH
   assert_status 0
   [[ "$(reply_field '.result[0] | [.busy, has("noWindowSince"), (.stopsAt | test("^[0-9]{4}-")), has("notice")]')" == '[true,false,true,false]' ]]
   [[ "$(reply_field '[.. | nulls] | length')" == 0 ]]
+}
+
+# fake_clock <seconds>: `date -u +%s` in the gateway prints $FAKE_DIR/clock (fixtures move it on); other date calls
+# are the real date. timeout calls are logged to $FAKE_DIR/timeouts and run the real timeout.
+fake_clock() {
+  local bin="$BATS_TEST_TMPDIR/gw-bin" real_date real_timeout
+  real_date="$(command -v date)" real_timeout="$(command -v timeout)"
+  printf '%s\n' "$1" >"$FAKE_DIR/clock"
+  printf '#!/bin/bash\nif [[ "$*" == "-u +%%s" ]]; then cat -- %q; exit; fi\nexec %q "$@"\n' \
+    "$FAKE_DIR/clock" "$real_date" >"$bin/date"
+  printf '#!/bin/bash\nprintf "%%s\\n" "$*" >>%q\nexec %q "$@"\n' "$FAKE_DIR/timeouts" "$real_timeout" >"$bin/timeout"
+  chmod +x -- "$bin/date" "$bin/timeout"
+}
+
+# fake_run <script> -- <docker words...>: the scenario runs <script> (bash, FAKE_DIR set).
+fake_run() {
+  local script="$1" d
+  shift 2
+  d="$(fake_dir "$@")"
+  # set_clock <seconds>: replaces the clock file in one step, so a concurrent date never reads it half written.
+  printf '#!/usr/bin/env bash\nset -euo pipefail\n%s\n%s\n' \
+    'set_clock() { echo "$1" >"$FAKE_DIR/clock.$$"; mv -f -- "$FAKE_DIR/clock.$$" "$FAKE_DIR/clock"; }' "$script" >"$d/run"
+  chmod +x -- "$d/run"
+}
+
+@test "list: a slow docker stats spends the metrics budget: identities and running state, marked, no idle reads" {
+  set_config '.idleMinutes = 120'
+  containers "$(ctr "$NAME" alice proj true)" "$(ctr fnkcsh-alice-other alice other true)" \
+    "$(ctr fnkcsh-alice-old alice old false)"
+  fake_clock 1000
+  fake_run 'set_clock 1015; exit 124' -- docker stats
+  run --separate-stderr gateway 'agent list'
+  assert_status 0
+  local want
+  want='[["proj","fnkcsh-alice-proj",true,"running",false,false,true],["other","fnkcsh-alice-other",true,"running",false,false,true],["old","fnkcsh-alice-old",false,"exited",false,false,null]]'
+  [[ "$(reply_field '[.result[] | [.project, .container, .running, .state, has("memory"), has("busy"), .metricsMissing]]')" == "$want" ]]
+  refute grep -q '^docker exec' "$FAKE_DIR/calls.log"
+  grep -qxF -- "-k 5 -- 10 docker stats --no-stream --format {{.Name}}"$'\t'"{{.MemUsage}} -- $NAME fnkcsh-alice-other" \
+    "$FAKE_DIR/timeouts"
+  [[ "$stderr" == *'memory use not shown'* && "$stderr" == *'idle times not shown for every project: the host did not answer within 15 s'* ]]
+}
+
+@test "list: idle reads get only what is left of the budget; a read cut off by it is marked, the others are kept" {
+  set_config '.idleMinutes = 120'
+  containers "$(ctr "$NAME" alice proj true)" "$(ctr fnkcsh-alice-other alice other true)"
+  fake_clock 1000
+  fake_run 'set_clock 1012; printf "%s\t1GiB / 8GiB\nfnkcsh-alice-other\t2GiB / 8GiB\n" "$6"' -- docker stats
+  idle_file "$NAME" $'no_window=0\nbusy=1'
+  fake_reply -s 124 -- docker exec -- fnkcsh-alice-other
+  run --separate-stderr gateway 'agent list'
+  assert_status 0
+  local want='[["proj","1GiB / 8GiB",true,null],["other","2GiB / 8GiB",null,true]]'
+  [[ "$(reply_field '[.result[] | [.project, .memory, .busy, .metricsMissing]]')" == "$want" ]]
+  [[ "$(grep -c -- '^-k 5 -- 3 docker exec -- ' "$FAKE_DIR/timeouts")" == 2 ]]
+  [[ "$stderr" == *'idle times not shown for every project'* && "$stderr" != *'memory use not shown'* ]]
+}
+
+@test "list: with more running containers than readers, reads after the deadline are skipped and marked" {
+  set_config '.idleMinutes = 120'
+  local i all=()
+  for ((i = 0; i < 10; i++)); do all+=("$(ctr "fnkcsh-alice-p$i" alice "p$i" true)"); done
+  containers "${all[@]}"
+  fake_clock 1000
+  fake_reply -o '' -- docker stats
+  # The first eight reads start together; each then takes the rest of the budget.
+  fake_run ': >"$FAKE_DIR/started.$3"
+for ((n = 0; n < 200; n++)); do
+  started=("$FAKE_DIR"/started.*)
+  ((${#started[@]} < 8)) || break
+  sleep 0.05
+done
+set_clock 1015
+printf "no_window=0\nbusy=0\n"' -- docker exec
+  run --separate-stderr gateway 'agent list'
+  assert_status 0
+  [[ "$(reply_field '[.result[] | select(.busy == false and (has("metricsMissing") | not)) | .project] | length')" == 8 ]]
+  [[ "$(reply_field '[.result[] | select(.metricsMissing == true and (has("busy") | not)) | .project]')" == '["p8","p9"]' ]]
+  [[ "$(fake_calls docker | grep -c '^docker exec')" == 8 ]]
+  refute grep -q -- 'fnkcsh-alice-p[89] head' "$FAKE_DIR/calls.log"
+  [[ "$stderr" == *'idle times not shown for every project'* ]]
 }
 
 @test "list: takes no arguments" {

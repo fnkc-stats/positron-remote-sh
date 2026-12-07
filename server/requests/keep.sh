@@ -16,7 +16,11 @@ if [[ -z "$container" || "$(jq -r '.[0].State.Running == true' <<<"$container")"
   fail "$project is not running"
 fi
 
-docker_ok -- exec -- "$name" touch /run/fnkc-keep >/dev/null
+# Touch by the ID that was inspected and owner-checked, not by name, as busy.sh: a container that took the name in
+# between is never the one exec'd (R157, R179).
+id="$(jq -r '.[0].Id // "" | strings' <<<"$container")"
+is_match '[0-9a-f]{64}' "$id" 64 || die "cannot inspect container: unexpected ID from docker"
+docker_ok -- exec -- "$id" touch /run/fnkc-keep >/dev/null
 
 check="${CFG_IDLE_CHECK_SECONDS:-60}"
 now_ms="$(date -u +%s%3N)"

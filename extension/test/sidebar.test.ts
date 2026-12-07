@@ -57,6 +57,13 @@ test('a pending update shows on the running project row until the host shows tha
   assert.ok(!pending.has('stats', 'fnkc-anna-survey'));
   listing = [{ host: 'stats', containers: [box('survey', true)] }];
   assert.equal((await rows())['stats/survey'].description, 'running · 1.4 of 8.0 GB');
+
+  // The host listed its projects but ran out of time for metrics: still listed, marked
+  listing = [{ host: 'stats', containers: [{ ...box('survey', true), memory: undefined, metricsMissing: true }, box('trial', false)] }];
+  r = await rows();
+  assert.equal(r['stats/survey'].description, 'running · usage unknown');
+  assert.match(r['stats/survey'].tooltip!, /too busy to report memory use and idle time/);
+  assert.equal(r['stats/trial'].description, 'stopped');
 });
 
 test('an Open without a pending update clears it', async () => {

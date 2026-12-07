@@ -293,7 +293,7 @@ within() {
   until="$(jq -r .result.until <<<"$output")"
   [[ "$until" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$ ]]
   within "$until" $((3 * 24 * 3600))
-  assert_called docker exec -- "$NAME" touch /run/fnkc-keep
+  assert_called docker exec -- "$ID" touch /run/fnkc-keep
   [[ -f "$LOCKS/project-alice-proj.kernel" ]]
 }
 
@@ -314,6 +314,28 @@ within() {
   inspect_as "$(container false)"
   run --separate-stderr gateway 'agent keep proj'
   [[ "$(reply_field .error)" == '"proj is not running"' ]]
+  refute_docker_verb exec
+}
+
+@test "keep: touches the inspected container ID, never a container that took the name since (R179)" {
+  inspect_as "$(container true)"
+  fake_reply -s 1 -- docker exec -- "$NAME"
+  fake_reply -- docker exec -- "$ID"
+  run --separate-stderr gateway 'agent keep proj'
+  assert_status 0
+  assert_called docker exec -- "$ID" touch /run/fnkc-keep
+  refute grep -qF -- "-- $NAME touch" "$FAKE_DIR/calls.log"
+}
+
+@test "keep: a malformed inspected ID is refused, never exec'd (R179)" {
+  local bad
+  for bad in '' "$NAME" "${ID:1}" "${ID}0" '--privileged' "$(printf 'C%.0s' {1..64})" "${ID:1}"$'\n'; do
+    inspect_as "$(container true '' alice proj "$bad")"
+    run --separate-stderr gateway 'agent keep proj'
+    assert_status 1
+    [[ "$(reply_field .ok)" == false ]]
+    [[ "$(reply_field 'has("result")')" == false ]]
+  done
   refute_docker_verb exec
 }
 
