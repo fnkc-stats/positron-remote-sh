@@ -4,17 +4,21 @@
 #
 #   {"memory": "1.4GiB / 8GiB", "project": "...", "repository": "...", "container": "fnkcsh-<user>-<project>",
 #    "running": true, "state": "running", "image": "<pinned image>", "sshPort": 22,
-#    "busy": false, "noWindowSince": "<ISO>", "stopsAt": "<ISO>", "notice": true}
+#    "busy": false, "noWindowSince": "<ISO>", "stopsAt": "<ISO>", "notice": true, "metricsMissing": true}
 #
 # Only containers that pass the ownership check (find_owned: labels and name) and are named as a project container
 # (isProjectContainer: not the recovery container) are listed, so other users' and spoofed containers never show.
 #
-# memory: `docker stats` of the listed running containers, at most 15 s; a failure only leaves the field out (a
-# warning). image: the pin the container was created from (FNKC_IMAGE_DIGEST), else its Config.Image.
+# Metrics (memory and the idle fields) share one deadline, TELEMETRY_SECONDS after the inventory, so a slow daemon
+# still gets its list well within the client's 30 s: what is not read by then is left out, and each running container
+# whose metrics are missing for that reason (or because docker stats failed) gets "metricsMissing": true (a warning).
+# memory: `docker stats` of the listed running containers, at most STATS_SECONDS of the budget; a failure only leaves
+# the field out. image: the pin the container was created from (FNKC_IMAGE_DIGEST), else its Config.Image.
 # sshPort: 22 for running containers, matching start and the sshd stream used by connect.
 # Idle fields: only where the idle watch runs (idleMinutes > 0), from /run/fnkc-idle of each running container
-# (container/idle-watch.sh), read in parallel with at most eight readers and a 10 s timeout per read.
-# A failed read leaves that container's idle fields out.
+# (container/idle-watch.sh), read in parallel with at most eight readers, each read at most IDLE_READ_SECONDS and never
+# past the deadline. A read that fails otherwise (an old container without the file) leaves that container's idle
+# fields out without the mark.
 #
 # The container is the user's own, so what it prints is untrusted: the idle file is read at most 4 KiB, only
 # "<key>=<1 to 9 digits>" lines count, and jq writes every value. Read-only, no lock (as positron-remote).
@@ -23,6 +27,19 @@ source "$FNKC_LIB/docker.sh"
 
 # Cap on what is read of /run/fnkc-idle (a few short lines when the idle watch writes it).
 readonly IDLE_FILE_BYTES=4096 IDLE_READERS=8
+# The shared metrics budget and the caps of its parts (seconds).
+readonly TELEMETRY_SECONDS=15 STATS_SECONDS=10 IDLE_READ_SECONDS=10
+
+# seconds_left <cap>: the seconds a metrics call may still take (at most <cap>, never past the deadline); 0 when spent.
+seconds_left() {
+  local now left
+  now="$(date -u +%s)"
+  is_uint "$now" || die "list: cannot read the clock"
+  left=$((deadline - now))
+  if ((left > $1)); then left="$1"; fi
+  if ((left < 0)); then left=0; fi
+  printf '%s\n' "$left"
+}
 
 owned="$(find_owned container "$FNKC_USER")"
 projects="$(jq -c --arg prefix "$FNKC_PREFIX-$FNKC_USER-" --arg p "$LABEL_PROJECT" \
@@ -33,22 +50,40 @@ names="$(jq -r '.[] | select(.State.Running == true) | .Name | ltrimstr("/")' <<
 running=()
 [[ -z "$names" ]] || mapfile -t running <<<"$names"
 
-stats=''
+deadline="$(date -u +%s)"
+is_uint "$deadline" || die "list: cannot read the clock"
+deadline=$((deadline + TELEMETRY_SECONDS))
+
+stats='' stats_missing=false
 if ((${#running[@]})); then
   # Memory figures are a convenience: a busy host whose stats are slow still gets its list.
-  docker_capture -t 15 -- stats --no-stream --format $'{{.Name}}\t{{.MemUsage}}' -- "${running[@]}"
+  # The deadline was just set, so only a clock jump leaves less than a second.
+  secs="$(seconds_left "$STATS_SECONDS")"
+  if ((secs < 1)); then secs=1; fi
+  docker_capture -t "$secs" -- stats --no-stream --format $'{{.Name}}\t{{.MemUsage}}' -- "${running[@]}"
   stats="$DOCKER_OUT"
-  ((DOCKER_STATUS == 0)) || warn "memory use not shown: $(_docker_why)"
+  if ((DOCKER_STATUS != 0)); then
+    warn "memory use not shown: $(_docker_why)"
+    stats='' stats_missing=true
+  fi
 fi
 
-# Each worker reads its share of the containers and writes one JSON record per successful read.
+# Each worker reads its share of the containers and writes one JSON record per read: {name: {text}} when it
+# succeeded, {name: {missing: true}} when the deadline passed before or during it, nothing on another failure.
 read_idle_files() {
-  local worker="$1" workers="$2" i name
+  local worker="$1" workers="$2" i name secs
   for ((i = worker; i < ${#running[@]}; i += workers)); do
     name="${running[i]}"
-    docker_capture -t 10 -- exec -- "$name" head -c "$IDLE_FILE_BYTES" -- /run/fnkc-idle
+    secs="$(seconds_left "$IDLE_READ_SECONDS")"
+    if ((secs == 0)); then
+      jq -cn --arg n "$name" '{($n): {missing: true}}'
+      continue
+    fi
+    docker_capture -t "$secs" -- exec -- "$name" head -c "$IDLE_FILE_BYTES" -- /run/fnkc-idle
     if ((DOCKER_STATUS == 0)); then
-      jq -cn --arg n "$name" --arg t "$DOCKER_OUT" '{($n): $t}'
+      jq -cn --arg n "$name" --arg t "$DOCKER_OUT" '{($n): {text: $t}}'
+    elif ((DOCKER_STATUS == 124)); then
+      jq -cn --arg n "$name" '{($n): {missing: true}}'
     fi
   done
 }
@@ -70,12 +105,16 @@ if ((CFG_IDLE_MINUTES > 0 && ${#running[@]} > 0)); then
   ((read_error == 0)) || die "list: could not collect idle files"
   idle_file="$FNKC_REQ_DIR/idle"
   cat -- "${idle_partials[@]}" >"$idle_file"
+  if [[ "$(jq -s 'any(.[] | to_entries[]; .value.missing == true)' -- "$idle_file")" == true ]]; then
+    warn "idle times not shown for every project: the host did not answer within $TELEMETRY_SECONDS s"
+  fi
 fi
 
 now_ms="$(date -u +%s%3N)"
 is_uint "$now_ms" || die "list: cannot read the clock"
 
-jq -c --slurpfile idle "$idle_file" --arg stats "$stats" --argjson now "$now_ms" \
+jq -c --slurpfile idle "$idle_file" --arg stats "$stats" --argjson stats_missing "$stats_missing" \
+  --argjson now "$now_ms" \
   --argjson interval "${CFG_IDLE_CHECK_SECONDS:-60}" --arg lp "$LABEL_PROJECT" --arg lr "$LABEL_REPOSITORY" '
   # Milliseconds since the epoch as Date.toISOString; null outside years 1970 to 9999 (the field is left out).
   def iso($ms):
@@ -109,5 +148,7 @@ jq -c --slurpfile idle "$idle_file" --arg stats "$stats" --argjson now "$now_ms"
         image: (((.Config.Env // []) | map(strings | select(startswith("FNKC_IMAGE_DIGEST="))) | first
             | ltrimstr("FNKC_IMAGE_DIGEST=")) // (.Config.Image | strings) // ""),
         sshPort: (if .State.Running == true then 22 else null end)}
-      + (if $idle_by_name | has($n) then idle_state($idle_by_name[$n]) else {} end)
+      + (if ($idle_by_name[$n].text | type) == "string" then idle_state($idle_by_name[$n].text) else {} end)
+      + (if .State.Running == true and ($stats_missing or $idle_by_name[$n].missing == true)
+          then {metricsMissing: true} else {} end)
     | with_entries(select(.value != null)))' <<<"$projects"
