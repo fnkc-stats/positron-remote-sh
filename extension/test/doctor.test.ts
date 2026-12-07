@@ -65,6 +65,8 @@ function sshKey(home: string, name = 'id_ed25519') {
 }
 
 const GITEA = 'ssh://git@gitea.test:2221/stats';
+const HOST_KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGitea';
+const GREET = "echo \"Hi there, alice! You've successfully authenticated, but Gitea does not provide shell access.\" >&2; exit 1";
 // A host without an ssh address (Docker on this computer, unsupported: reported, nothing runs); without "hosts" nothing is configured yet
 const cfg = (extra: Record<string, unknown> = {}) => clientConfig({ hosts: [{ name: 'local' }], gitRemotes: [GITEA], ...extra });
 const check = (all: Check[], name: string) => {
@@ -129,8 +131,11 @@ test('a computer with everything set up: all checks pass', { skip }, async () =>
       *) echo "Hi there, alice! You've successfully authenticated with the key named test, but Gitea does not provide shell access." >&2; exit 1;; esac`,
     gpg: { stdout: 'sec:u:255:22:ABCDEF:1700000000:::u:::scESC:::+:::23::0:\n' },
     gpgconf: 'case "$1" in --list-components) echo "pinentry:Passphrase Entry:/usr/bin/pinentry-gnome3";; --list-dirs) echo "$HOME/.gnupg";; esac',
+    // Gitea's host key is trusted, so Open can copy it into the container
+    'ssh-keygen': { stdout: `# Host [gitea.test]:2221 found: line 1\n[gitea.test]:2221 ${HOST_KEY}\n` },
   });
   sshKey(home);
+  writeFileSync(join(home, '.ssh', 'known_hosts'), `[gitea.test]:2221 ${HOST_KEY}\n`);
   const c = cfg({ hosts: [{ name: 'stats', ssh: 'fnkc@stats.test' }] });
   const all = await runChecks(c, quiet, { appRoot: positronApp(dir), platform: 'linux', osRelease: UBUNTU });
   assert.deepEqual(all.filter((x) => !x.ok), []);
@@ -268,6 +273,45 @@ test('Gitea: an unknown or changed host key is not reported as a network problem
   computer({ ssh: { code: 255, stderr: 'ssh: connect to host gitea.test port 2221: Operation timed out\n' } });
   g = check(await runChecks(cfg(), quiet, { platform: 'linux', osRelease: UBUNTU }), 'Gitea (gitea.test)');
   assert.match(g.fix!, /network \(VPN\?\)/);
+});
+
+test('Gitea: what ssh accepts but the project container cannot follow is named with the address and file to set', { skip }, async () => {
+  // A Host alias in ~/.ssh/config: ssh -T passes, git in the container would look up "gitea" itself
+  const alias = (config: string) => `case "$1" in -G) printf '${config}';; *) ${GREET};; esac`;
+  computer({ ssh: alias('hostname 10.0.0.5\\nport 2222\\nuserknownhostsfile ~/.ssh/known_hosts\\n'), 'ssh-keygen': { stdout: `[10.0.0.5]:2222 ${HOST_KEY}\n` } });
+  let g = check(await runChecks(cfg({ gitRemotes: ['ssh://git@gitea/stats'] }), quiet, { platform: 'linux', osRelease: UBUNTU }), 'Gitea (gitea)');
+  assertClear(g, 'linux');
+  assert.equal(g.ok, false);
+  assert.match(g.detail, /your key is accepted, but your ssh config sends ssh for gitea elsewhere \(HostName 10\.0\.0\.5, Port 2222\)/);
+  assert.match(g.fix!, /Git Remotes to the address ssh connects to, ssh:\/\/git@10\.0\.0\.5:2222\/stats/);
+  // The scp form keeps its path
+  g = check(await runChecks(cfg({ gitRemotes: ['git@gitea:stats'] }), quiet, { platform: 'linux', osRelease: UBUNTU }), 'Gitea (gitea)');
+  assert.match(g.fix!, /ssh:\/\/git@10\.0\.0\.5:2222\/stats,/);
+
+  // HostKeyAlias and a custom UserKnownHostsFile are carried: the key is found where ssh keeps it
+  computer({
+    ssh: alias(`hostname gitea.test\\nport 2221\\nhostkeyalias gitea-key\\nuserknownhostsfile ${join(root, 'team_known_hosts')}\\n`),
+    'ssh-keygen': `[ "$2" = gitea-key ] && [ "$4" = ${sq(join(root, 'team_known_hosts'))} ] && echo "gitea-key ${HOST_KEY}"`,
+  });
+  writeFileSync(join(root, 'team_known_hosts'), `gitea-key ${HOST_KEY}\n`);
+  g = check(await runChecks(cfg(), quiet, { platform: 'linux', osRelease: UBUNTU }), 'Gitea (gitea.test)');
+  assert.deepEqual([g.ok, g.detail], [true, 'your key is accepted']);
+
+  // ssh trusts the key from a source Open cannot read (KnownHostsCommand): the file to trust it in, and how
+  const { home } = computer({ ssh: alias('hostname gitea.test\\nport 2221\\nuserknownhostsfile ~/.ssh/known_hosts\\n'), 'ssh-keygen': { code: 1 } });
+  g = check(await runChecks(cfg(), quiet, { platform: 'linux', osRelease: UBUNTU }), 'Gitea (gitea.test)');
+  assertClear(g, 'linux');
+  assert.equal(g.ok, false);
+  assert.match(g.detail, /Open cannot find the Gitea host key for \[gitea\.test\]:2221/);
+  assert.equal(g.command, `ssh -T -o UserKnownHostsFile=${join(home, '.ssh', 'known_hosts')} -p 2221 git@gitea.test`);
+  assert.match(g.fix!, /compare the fingerprint/);
+
+  // No ssh-keygen: said, not thrown
+  computer({ ssh: alias('hostname gitea.test\\nport 2221\\n') });
+  mkdirSync(join(process.env.HOME!, '.ssh'), { recursive: true });
+  writeFileSync(join(process.env.HOME!, '.ssh', 'known_hosts'), `[gitea.test]:2221 ${HOST_KEY}\n`);
+  g = check(await runChecks(cfg(), quiet, { platform: 'linux', osRelease: UBUNTU }), 'Gitea (gitea.test)');
+  assert.match(g.detail, /ssh-keygen could not be run/);
 });
 
 test('ssh-agent: no agent, an agent without keys, and no key at all each get their own fix', { skip }, async () => {

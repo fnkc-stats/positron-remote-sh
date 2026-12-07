@@ -10,6 +10,7 @@ import type { ClientConfig, SettingSources } from './config.ts';
 import { localPositron } from './positron.ts';
 import { teamPositronNote } from './variant.ts';
 import { gitSshTarget, INCLUDE_MARKER, parseSshTarget, sshIncludePresent, SSH_ENTRY_DIR, type SshTarget } from './ssh.ts';
+import { endpointKeyName, knownHostsFiles, resolveSshEndpoint, targetKeyName, trustedKeys, uncarried } from './ssh-endpoint.ts';
 import { LocalDockerUnsupported, transportFor } from './transport.ts';
 
 export interface Check {
@@ -184,13 +185,9 @@ function isDefaultKnownHosts(file: string): boolean {
  * its HostName and Port, or to its HostKeyAlias (stored as is), possibly in another UserKnownHostsFile (ssh -G).
  */
 async function forgetHostKey(t: SshTarget, platform: NodeJS.Platform): Promise<string> {
-  const r = await tryRun('ssh', ['-G', ...(t.port ? ['-p', t.port] : []), t.dest]);
-  const opt = (k: string) => r?.code === 0 ? new RegExp(`^${k} (.+)$`, 'm').exec(r.stdout)?.[1].trim() : undefined;
-  const alias = opt('hostkeyalias');
-  const host = opt('hostname') ?? t.dest.split('@').pop()!;
-  const port = opt('port') ?? t.port;
-  const file = opt('userknownhostsfile')?.split(/\s+/)[0];
-  const entry = alias ?? (port && port !== '22' ? `"[${host}]:${port}"` : host);
+  const e = await resolveSshEndpoint(t);
+  const file = e.userKnownHosts[0];
+  const entry = e.hostKeyAlias ?? (e.port !== '22' ? `"[${e.host}]:${e.port}"` : e.host);
   const custom = file && !isDefaultKnownHosts(file) ? ` -f ${quotePath(file, platform)}` : '';
   return `ssh-keygen${custom} -R ${entry}`;
 }
@@ -217,6 +214,44 @@ async function hostKeyFix(text: string, t: SshTarget, what: string, connect: str
   return undefined;
 }
 
+/**
+ * Gitea accepted the key with this computer's ssh config; git in the project container has none of it. A HostName or
+ * Port from ~/.ssh/config cannot be carried there, and Open copies the host key only from the known_hosts files ssh
+ * checks (ssh -G) or ~/.ssh/known_hosts: both are said here rather than at the first Open.
+ */
+async function giteaCarried(remote: string, t: SshTarget, name: string, sshDir: string, c: Ctx): Promise<Check> {
+  const e = await resolveSshEndpoint(t);
+  const moved = uncarried(t, e);
+  if (moved.length) {
+    const user = t.dest.includes('@') ? `${t.dest.split('@')[0]}@` : '';
+    const path = /^ssh:\/\/[^/]+(\/.*)?$/.exec(remote)?.[1] ?? `/${remote.replace(/^[^:]*:/, '')}`;
+    const address = `ssh://${user}${e.host}${e.port !== '22' ? `:${e.port}` : ''}${path}`;
+    return {
+      name, ok: false,
+      detail: `your key is accepted, but your ssh config sends ssh for ${targetKeyName(t)} elsewhere (${moved.join(', ')});`
+        + ' git in the project container uses the address in gitRemotes as it is',
+      fix: `Set FNKC Projects SH -> Git Remotes to the address ssh connects to, ${address}, or remove that Host entry from`
+        + ' ~/.ssh/config; then run Check Setup again',
+    };
+  }
+  const own = join(sshDir, 'known_hosts');
+  const files = knownHostsFiles(e, sshDir);
+  let keys: string;
+  try {
+    keys = await trustedKeys(e, files, targetKeyName(t));
+  } catch {
+    return { name, ok: false, detail: 'ssh-keygen could not be run: Open needs it to copy the Gitea host key', ...installOpenSsh(c) };
+  }
+  if (keys) return { name, ok: true, detail: 'your key is accepted' };
+  return {
+    name, ok: false,
+    detail: `your key is accepted, but Open cannot find the Gitea host key for ${endpointKeyName(e)} in ${files.join(', ') || own}`,
+    fix: `Trust the key in ${own}: connect once in a terminal, compare the fingerprint ssh shows with the one from the admin, then answer yes`,
+    command: `ssh -T -o UserKnownHostsFile=${quotePath(own, c.platform)} ${t.port ? `-p ${t.port} ` : ''}${t.dest}`,
+    manual: 'Ask the admin to compare the fingerprint with you',
+  };
+}
+
 /** Gitea answers "Hi there, <name>! You've successfully authenticated..." to ssh -T. */
 async function checkGitea(cfg: ClientConfig, c: Ctx): Promise<Check[]> {
   const out: Check[] = [];
@@ -229,7 +264,7 @@ async function checkGitea(cfg: ClientConfig, c: Ctx): Promise<Check[]> {
     const name = `Gitea (${t.dest.split('@').pop()})`;
     const hostKey = r && await hostKeyFix(text, t, 'Gitea', `ssh -T ${t.port ? `-p ${t.port} ` : ''}${t.dest}`, c.platform);
     if (!r) out.push({ name, ok: false, detail: 'the ssh command was not found', ...installOpenSsh(c) });
-    else if (/successfully authenticated/i.test(text)) out.push({ name, ok: true, detail: 'your key is accepted' });
+    else if (/successfully authenticated/i.test(text)) out.push(await giteaCarried(remote, t, name, cfg.sshDir, c));
     else if (hostKey) out.push({ name, ok: false, ...hostKey });
     else if (/permission denied/i.test(text)) {
       out.push({ name, ok: false, detail: 'your key is not accepted', fix: 'Add your public key (.pub) in Gitea: Settings -> SSH / GPG Keys' });

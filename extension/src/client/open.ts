@@ -18,6 +18,7 @@ import { localPositron, type PositronClient } from './positron.ts';
 import { type ProjectSource, projectSource, readProjectRevision } from './project.ts';
 import { type OpenStart, resolveStart, type StartDeps, TransferCancelled } from './start.ts';
 import { addSshInclude, type ContainerSsh, containerSshArgs, gitSshTarget, pruneSshConfig, SSH_ENTRY_DIR, sshIncludePresent, withSshEntries, writeSshConfig } from './ssh.ts';
+import { containerGitKeys } from './ssh-endpoint.ts';
 import { NoAnswer, type Transport, transportFor } from './transport.ts';
 
 export interface OpenOptions {
@@ -202,11 +203,9 @@ async function prepareContainer(
 
   const gitTarget = gitSshTarget(src.urls[0]);
   if (gitTarget) {
-    const hostname = gitTarget.dest.split('@').pop()!;
-    const lookup = gitTarget.port ? `[${hostname}]:${gitTarget.port}` : hostname;
-    const trusted = await run('ssh-keygen', ['-F', lookup, '-f', join(cfg.sshDir, 'known_hosts')]);
-    if (trusted.code !== 0) throw new Error(`verify and trust the Gitea host key for ${lookup} on this computer first`);
-    const installed = await run('ssh', [...containerSshArgs(c), 'umask 077; cat > ~/.ssh/known_hosts'], { input: trusted.stdout, signal });
+    // Where ssh on this computer keeps the key (ssh -G), under the name git in the container looks up
+    const trusted = await containerGitKeys(gitTarget, cfg.sshDir, signal);
+    const installed = await run('ssh', [...containerSshArgs(c), 'umask 077; cat > ~/.ssh/known_hosts'], { input: trusted, signal });
     if (installed.code !== 0) throw new Error('could not install trusted git host keys');
   }
   log.info(`Cloning into ${projectFolder(src.name)} in the container (an existing checkout is kept as it is)`);
