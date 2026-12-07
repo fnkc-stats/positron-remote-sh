@@ -9,7 +9,7 @@ import { type ClientConfig, clientConfig, clientConfigPath, readClientConfigFile
   settingSources, type SettingValues, withSettings } from './client/config.ts';
 import { type BuildRun, buildOptions, buildRequest, CannotBuild, checkBuildRights, finishBuild, positronReleases, startBuild, WatchStopped } from './client/build.ts';
 import { busyProcesses, type HostListing, type HostStop, keepProject, listProjects, openProject, type OpenResult, SshIncludeDeclined, stopProject } from './client/open.ts';
-import { checkRemoval, deletedObjects, deleteProject, lostWork, nothingLost, removalReport, tagNote } from './client/remove.ts';
+import { checkRemoval, deletedObjects, deleteProject, lostWork, nothingLost, RemovalNetworkError, removalReport, tagNote } from './client/remove.ts';
 import { NoPositronImage, teamPositron, teamPositronNote } from './client/variant.ts';
 import { pinImage, ProjectUnreachable } from './client/project.ts';
 import { downloadRelease, latestRelease, newer, RELEASE_REPOSITORY, serverReadiness, type ServerState } from './client/update.ts';
@@ -249,7 +249,8 @@ async function deleteFlow(project: string, host: string, repository: string) {
   const removed = await Promise.resolve(vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Deleting ${project}` },
     () => deleteProject(cfg, check, host, log))).finally(() => tree.refresh());
   output.info(`Deleted ${project} on ${host}: ${removed.join(', ')}`);
-  vscode.window.showInformationMessage(`${project} is deleted on '${host}' (${removed.length} Docker objects: container, volumes, network). ${kept}`);
+  const count = `${removed.length} Docker object${removed.length === 1 ? '' : 's'}`;
+  vscode.window.showInformationMessage(`${project} is deleted on '${host}' (${count}). ${kept}`);
 }
 
 /** Asked before the first Open adds its line to ~/.ssh/config. */
@@ -418,7 +419,12 @@ export function errorActions(e: unknown, retry: () => Promise<void>): { label: s
     return [{ label: 'Stop a Project', run: () => Promise.resolve(vscode.commands.executeCommand('fnkcshProjects.stop')) }];
   }
   if (e instanceof LockBusy) return [{ label: 'Retry', run: retry }];
-  // Delete after the project changed: the fix is a new check, not Check Setup (Retry runs the whole command again)
+  // Run the whole delete command again to check the remaining network and ask for confirmation.
+  if (e instanceof RemovalNetworkError) {
+    const checkAgain = { label: 'Check Again', run: retry };
+    return e.cause instanceof HostFault ? [checkAgain, copyForAdministrator(e.cause.report())] : [checkAgain];
+  }
+  // A stale delete preview also needs a fresh check and confirmation.
   if (/changed since it was checked/.test(message)) return [{ label: 'Check Again', run: retry }];
   // The host failed on its own (internal error, details in its journal): the administrator gets what finds the request
   if (e instanceof HostFault) return [copyForAdministrator(e.report())];

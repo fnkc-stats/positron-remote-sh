@@ -290,7 +290,7 @@ _removal_cleanup() {
 
 removal_inspect() {
   local user="${1-}" project="${2-}" sizes="${3-}" parent="${4-}" name net container='' volumes image='' dir
-  local content root='' network='' fingerprint v pvol recovery stale helper
+  local content root='' network='' network_only_id='' fingerprint v pvol recovery stale helper
   local -a mounts=()
   check_user "$user"
   check_project "$project"
@@ -332,14 +332,17 @@ removal_inspect() {
     [[ "$REMOVAL_NETWORK_ID" =~ ^[0-9a-f]{64}$ ]] || die "cannot inspect network: unexpected output from docker"
     network="$net"
   fi
-  [[ -n "$container" || -n "$stale" || "$volumes" != '[]' ]] || refuse "there is no project $project on this host"
+  if [[ -z "$container" && -z "$stale" && "$volumes" == '[]' ]]; then
+    [[ -n "$REMOVAL_NETWORK_ID" ]] || refuse "there is no project $project on this host"
+    network_only_id="$REMOVAL_NETWORK_ID"
+  fi
 
   helper=''
   if [[ -n "$container" ]]; then
     provenance_container_marked "$container"
     [[ "$PROVENANCE_OK" != true ]] || helper="$image"
   fi
-  [[ -n "$helper" ]] || helper="$(images_trusted_environment)"
+  [[ -n "$helper" || -n "$network_only_id" ]] || helper="$(images_trusted_environment)"
   if [[ -n "$parent" ]]; then
     [[ -d "$parent" ]] || die "removal_inspect: no folder $parent"
     dir="$(mktemp -d -- "$parent/removal.XXXXXX")"
@@ -378,7 +381,7 @@ removal_inspect() {
   # Large values (the git lists) come from files, never from the command line.
   jq -c --arg project "$project" --arg container "${container:+$name}" --arg network "$network" --arg pvol "$pvol" \
     --argjson sizes "$sizes" --arg content "$content" --arg root "$root" --arg id "$image" \
-    --arg stale "$REMOVAL_STALE_ID" \
+    --arg stale "$REMOVAL_STALE_ID" --arg networkOnlyId "$network_only_id" \
     --slurpfile volumes "$dir/volumes" --slurpfile outside "$dir/outside" '
     .sizes as $z | $volumes[0] as $volumes
     | (if .git == null and any($volumes[]; .name == $pvol) then
@@ -397,6 +400,7 @@ removal_inspect() {
         + (if $content != "" then {content: $content} else {} end)
         + (if $root != "" then {root: $root} else {} end)
         + (if $container != "" then {id: $id} else {} end)
+        + (if $networkOnlyId != "" then {networkId: $networkOnlyId} else {} end)
         + (if $stale != "" then {stale: $stale} else {} end))}' <"$dir/parsed" >"$dir/check"
   fingerprint="$(jq -cS '.doc' <"$dir/check" | sha256sum)"
   fingerprint="${fingerprint%% *}"

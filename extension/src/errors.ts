@@ -112,12 +112,14 @@ function journalTime(d: Date): string {
  */
 export class HostFault extends Error {
   readonly host: string;
+  readonly hostMessage: string;
   readonly request: string;
   readonly started: Date;
   readonly ended: Date;
-  constructor(message: string, host: string, request: string, started: Date, ended: Date) {
+  constructor(message: string, host: string, request: string, started: Date, ended: Date, hostMessage = message) {
     super(message);
     this.host = host;
+    this.hostMessage = hostMessage;
     this.request = request;
     this.started = started;
     this.ended = ended;

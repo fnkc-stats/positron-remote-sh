@@ -16,6 +16,11 @@ export async function checkRemoval(cfg: ClientConfig, project: string, host: str
   return transport(cfg, host, log).removalCheck(checkProject(project));
 }
 
+/** A delete reached its last step and the checked network remains. The project may be gone from the panel. */
+export class RemovalNetworkError extends Error {
+  constructor(cause: Error) { super(cause.message, { cause }); }
+}
+
 /**
  * Deletes what `check` listed (the host refuses if the project changed since) and the project's SSH entries here: only
  * those whose metadata names this project and host, checked and removed under the SSH entries lock.
@@ -67,14 +72,13 @@ async function explainPartialDelete(e: unknown, cfg: ClientConfig, check: Remova
   const said = (e as Error & { hostMessage?: string }).hostMessage ?? e.message;
   if (!/^cannot delete /.test(said)) return e;
   const note = stillThereNote(check, said);
-  if (note !== undefined) {
-    e.message += note;
-    return e;
+  if (note !== undefined) e.message += note;
+  else {
+    try {
+      e.message += partialDeleteNote(check, await checkRemoval(cfg, check.project, host, log));
+    } catch { /* the original error says enough */ }
   }
-  try {
-    e.message += partialDeleteNote(check, await checkRemoval(cfg, check.project, host, log));
-  } catch { /* the original error says enough */ }
-  return e;
+  return check.network && said.startsWith(`cannot delete ${check.network}: `) ? new RemovalNetworkError(e) : e;
 }
 
 /** The work that would be lost, as short lines ("2 unpushed commits"); none: everything is on Gitea. */
