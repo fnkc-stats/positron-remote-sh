@@ -1311,6 +1311,8 @@ function watchLongRunning(ctx: vscode.ExtensionContext) {
   const check = async () => {
     let listings;
     try { listings = await listProjects(config(), quiet); } catch { return; }
+    // A host that could not be listed is retried by the next check; it never rejects inside the timer
+    listings = listings.filter((l) => !l.error && Array.isArray(l.containers));
     const today = new Date().toISOString().slice(0, 10);
     for (const l of listings) {
       for (const c of l.containers) {
