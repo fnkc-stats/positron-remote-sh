@@ -454,6 +454,12 @@ extension took the simple confirmation and the edit was lost. A top-level direct
 because a path below it changed is not reported itself; the paths below it decide, with the generated-path
 exclusions unchanged. Delete, admin preview and offboarding share this inspection.
 
+If a partial deletion leaves only the project's network (R160), `remove-check` verifies its name and ownership
+labels and reports it without looking for an environment image or running a read helper. The fingerprint includes
+the inspected network ID, so a replacement under the same name requires a new check and confirmation.
+The extension's network deletion error offers **Check Again** using the original project and host even after
+the Projects panel refreshes. The new confirmation lists the objects from that fresh check.
+
 | Behaviour | Status | Source | Task | Done |
 | --- | --- | --- | --- | --- |
 | `remove-check` report via the unchanged `REMOVAL_SCRIPT` in a `read` helper container | kept | `removal-inspection.ts` | R17 | done (R17, `server/lib/removal.sh`, `server/requests/remove-check.sh`): the script byte for byte (a test pins its hash), `parseRemovalOutput`, `outsideProject` and `writableContent` in jq and bash; without a container the newest trusted environment image reads the volumes; capability `content-removal-v1`; Git diagnostics come from the helper's report and Docker stderr stays in the journal (R136); with `requireProvenance` (R103) the helper runs the container's image only with its current mark, else a verified trusted image, else deletion is refused |

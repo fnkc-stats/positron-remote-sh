@@ -89,7 +89,7 @@ export class SshTransport implements Transport {
     if (!reply.ok && reply.imageMissing) throw new EnvironmentImageMissing(reply.imageMissing);
     if (!reply.ok && reply.checkoutPins) throw new CheckoutPinsOther(reply.checkoutPins);
     if (!reply.ok && !reply.code && isHostFault(reply.error)) {
-      throw new HostFault(`host '${this.host.name}': ${reply.error}`, this.host.name, words[0], started, new Date());
+      throw new HostFault(`host '${this.host.name}': ${reply.error}`, this.host.name, words[0], started, new Date(), reply.error);
     }
     if (!reply.ok) throw hostError(`host '${this.host.name}': ${reply.error}`, reply.code, reply.error);
     return reply.result;

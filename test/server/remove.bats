@@ -687,6 +687,45 @@ stale() {
   [[ "$(field .error)" == "cannot delete $B-net: docker failed with exit code 1 (details in the server journal); deleted before: $B, $B-data, $B-library, $B-project" ]]
 }
 
+@test "remove: a network-only retry deletes just the checked network" {
+  network
+  check
+  [[ "$FP" =~ ^[0-9a-f]{64}$ ]]
+  [[ "$(reply_field '.result | del(.fingerprint)')" == "$(jq -cn --arg net "$B-net" '{project: "proj", volumes: [], network: $net, outside: []}')" ]]
+  run --separate-stderr gateway "agent remove proj $FP"
+  assert_status 0
+  [[ "$(reply_field .result)" == "$(jq -cn --arg net "$B-net" '{removed: [$net]}')" ]]
+  assert_called docker network rm -- "$NID"
+  refute grep -qE '^docker (rm|volume rm|image|run|diff|cp) ' "$FAKE_DIR/calls.log"
+}
+
+@test "remove: a replacement network invalidates the network-only fingerprint" {
+  network
+  check
+  NID="$(printf 'd%.0s' {1..64})"
+  network
+  run --separate-stderr gateway "agent remove proj $FP"
+  assert_status 1
+  [[ "$(field .error)" == 'proj changed since it was checked: check it again before deleting' ]]
+  refute_removed
+}
+
+@test "remove-check: a network-only remainder must have the caller's labels and expected name" {
+  network
+  local net="$FAKE_DIR/obj/network/$B-net" original
+  original="$(<"$net")"
+  jq '.Labels["fnkcsh.user"] = "bob"' <<<"$original" >"$net"
+  run --separate-stderr gateway 'agent remove-check proj'
+  assert_status 1
+  [[ "$(field .error)" == "refusing network not owned by this user/project: $B-net" ]]
+
+  jq '.Name += ".other"' <<<"$original" >"$net"
+  run --separate-stderr gateway 'agent remove-check proj'
+  assert_status 1
+  [[ "$(field .error)" == "refusing network not owned by this user/project: $B-net" ]]
+  refute_removed
+}
+
 @test "ping: advertises content-removal-v1" {
   run --separate-stderr gateway 'agent ping'
   assert_status 0

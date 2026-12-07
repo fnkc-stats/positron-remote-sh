@@ -641,6 +641,61 @@ test('Check for Updates: the installed version is the newest, or there is no rel
   }
 });
 
+test('Delete checks and confirms again when only the network remains after a partial deletion', async (t) => {
+  vscode.ui.reset();
+  t.after(() => vscode.ui.reset());
+  vscode.ui.settings = { hosts: [{ name: 'team', ssh: 'gateway@gateway.example.test' }] };
+  const project = 'network-retry';
+  const container = 'fnkcsh-analyst-network-retry';
+  const network = `${container}-net`;
+  const volumes = [{ name: `${container}-project`, holds: 'the project folder' }];
+  const firstFingerprint = 'a'.repeat(64);
+  const secondFingerprint = 'b'.repeat(64);
+  const requests: string[][] = [];
+  const confirmations: string[] = [];
+  vscode.ui.warning = (_message, buttons, options) => {
+    assert.ok(options?.modal);
+    confirmations.push(options.detail ?? '');
+    return buttons.find((b) => b === 'Delete Project');
+  };
+  const showError = t.mock.method(vscode.window, 'showErrorMessage', async (message: string, ...actions: string[]) => {
+    assert.match(message, /deleted before: .* Still there: fnkcsh-analyst-network-retry-net\.$/);
+    assert.deepEqual(actions, ['Check Again', 'Copy for the Administrator', 'Show Log']);
+    return 'Check Again';
+  });
+  const childProcess: typeof import('node:child_process') = require('node:child_process');
+  const spawn = childProcess.spawn;
+  t.mock.method(childProcess, 'spawn', (file: string, args: string[], options: import('node:child_process').SpawnOptions) => {
+    if (file !== 'ssh') return spawn(file, args, options);
+    const request = args.slice(args.indexOf('agent') + 1);
+    const [command] = request;
+    let response: unknown;
+    if (command === 'ping') response = { ok: true, result: { protocol: PROTOCOL_VERSION, capabilities: CAPABILITIES, version: 'test', user: 'analyst' } };
+    else if (command === 'list') response = { ok: true, result: [] };
+    else {
+      requests.push(request);
+      if (command === 'remove-check') {
+        const remaining = requests.length === 1 ? { container, volumes, fingerprint: firstFingerprint } : { volumes: [], fingerprint: secondFingerprint };
+        response = { ok: true, result: { project, network, outside: [], ...remaining } };
+      } else {
+        assert.equal(command, 'remove');
+        response = requests.length === 2 ? { ok: false, error: `cannot delete ${network}: docker failed with exit code 1 (details in the server journal); deleted before: ${container}, ${volumes[0].name}` }
+          : { ok: true, result: { removed: [network] } };
+      }
+    }
+    return spawn(process.execPath, ['-e', `process.stdout.write(${JSON.stringify(JSON.stringify(response))})`], options);
+  });
+
+  await vscode.commands.executeCommand('fnkcshProjects.deleteItem', { kind: 'project', host: 'team', container: { project, running: false } });
+  assert.equal(showError.mock.callCount(), 1);
+  assert.deepEqual(requests, [['remove-check', project], ['remove', project, firstFingerprint], ['remove-check', project], ['remove', project, secondFingerprint]]);
+  assert.equal(confirmations.length, 2);
+  assert.match(confirmations[0], /• container /);
+  assert.doesNotMatch(confirmations[1], /• (container|volume) /);
+  assert.ok(confirmations[1].includes(`• network ${network}`));
+  assert.ok(vscode.ui.shown.some((notice) => notice.kind === 'info' && /\(1 Docker object\)/.test(notice.message)));
+});
+
 test('error messages offer the action that helps with them', async () => {
   const { errorActions } = await import('../src/extension.ts');
   const { hostError, LockBusy } = await import('../src/errors.ts');
