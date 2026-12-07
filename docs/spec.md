@@ -199,11 +199,18 @@ Raw stdin (`src/image-store.ts` header): parts, each `<size in bytes>\n` then th
 manifest or index the pinned digest names; for an index, the manifest for the host's architecture; the config; each
 distinct layer in manifest order. Each part is checked against its digest and size before the next is read. Bounds
 (reference/lifecycle.md «Upload and storage bounds»): manifest ≤ 4 MiB, compressed image ≤ 32 GiB,
-`maxUnpackedImage`, `maxImageStorage`, `imageReserve`; 60 s idle and 4 h overall read deadlines; one upload at a time
-(lock `image-upload`, others wait up to 1 h and say so on stderr). An image already present answers
+`maxUnpackedImage`, `maxImageStorage`, `imageReserve`. An image already present answers
 `{"installed":true}` without reading the stream. The client's stream (`uploadStream` in
 `extension/src/client/image-download.ts`) is pinned by `test/fixtures/upload/`: `extension/test/upload-stream.test.ts`
 checks that it writes `upload.stream` byte for byte, `test/server/install-image.bats` that the host installs it (R114).
+
+| Phase | Server | Extension allowance within one 7 h SSH deadline (R161) |
+| --- | --- | --- |
+| Queue | One upload at a time (lock `image-upload`), with a progress message on stderr while waiting | 1 h, matching the server's lock timeout |
+| Receive | 60 s idle waiting for data or EOF, with a separate overall read deadline | 4 h, matching the server's overall read deadline |
+| Finalize | Verify architecture and unpacked size, wait up to 35 min for the `image-store` lock, run `docker load` with a 30 min timeout, and check and record the loaded image | 2 h of allowance for these steps and SSH overhead after the queue and receive budgets |
+
+The extension uses the full deadline on every host and can cancel the SSH request in any phase.
 
 ### connect
 

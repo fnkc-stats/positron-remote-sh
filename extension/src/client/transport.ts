@@ -10,6 +10,10 @@ import type { ClientConfig, HostConfig } from './config.ts';
 import { type ImageUpload, uploadStream } from './image-download.ts';
 import { parseSshTarget, type SshTarget } from './ssh.ts';
 
+// docs/spec.md «install-image stream»: queue, receive, then verify and load. Older hosts use the same
+// budgets without advertising them, so the SSH deadline includes all three phases from the start.
+const INSTALL_IMAGE_TIMEOUT_MS = (1 + 4 + 2) * 3600_000;
+
 export interface Transport {
   readonly host: HostConfig;
   /** The server to jump through to reach containers; none for this computer. */
@@ -71,7 +75,7 @@ export class SshTransport implements Transport {
     // The agent's progress messages ("==> ..." / "Warning: ...") are passed on as they arrive
     const started = new Date();
     const r = await run('ssh', args, {
-      input, signal: this.signal, timeoutMs: words[0] === 'install-image' ? 4 * 3600_000 : words[0] === 'start' ? 30 * 60_000 : words[0] === 'stop' || words[0].startsWith('remove') ? 10 * 60_000 : 30_000,
+      input, signal: this.signal, timeoutMs: words[0] === 'install-image' ? INSTALL_IMAGE_TIMEOUT_MS : words[0] === 'start' ? 30 * 60_000 : words[0] === 'stop' || words[0].startsWith('remove') ? 10 * 60_000 : 30_000,
       onStderr: (line) => {
         const m = /^(==>|Warning:)\s*(.*)$/.exec(line);
         if (m?.[1] === '==>') this.log.info(`[${this.host.name}] ${m[2]}`);
