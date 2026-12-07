@@ -260,13 +260,15 @@ resum() {
   [ ! -e "$BATS_TEST_TMPDIR/b/SHA256SUMS" ]
 }
 
-@test "build: the shipped fnkc refuses a missing capability that the extension fixture does not require" {
-  # Leave the declaration in HEAD intact. Only the staged gateway's actual reply drops the capability.
-  sed -i '/^caps=/s/capabilities/capabilities | grep -vx project-locks-v1/' "$W/server/requests/ping.sh"
-  commit_all 'omit a CLI capability from ping'
+@test "build: the shipped fnkc refuses a protocol the extension fixture accepts" {
+  # The staged server and the extension fixture speak only protocol 2. The shipped CLI still speaks 1.
+  sed -i -e 's/^FNKC_PROTOCOL=1$/FNKC_PROTOCOL=2/' -e 's/^FNKC_MIN_PROTOCOL=1$/FNKC_MIN_PROTOCOL=2/' \
+    "$W/server/requests/ping.sh"
+  commit_all 'stage a server that speaks protocol 2 only'
+  printf '{"protocol":2,"capabilities":["long-running-v1"]}\n' >"$IN/compat.json"
   run --separate-stderr build
   assert_status 1
-  [[ "$stderr" == *'with incompatible protocol/capabilities'* ]]
+  [[ "$stderr" == *'with incompatible protocol'* ]]
   [[ "$stderr" == *'the shipped fnkc cannot use the staged server'* ]]
   [ ! -e "$OUT/SHA256SUMS" ]
 }

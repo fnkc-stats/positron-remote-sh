@@ -185,7 +185,8 @@ info` от имени служебной учётной записи) и тол�
    agent ping` (с ключом, добавленным через `admin add-user`) печатает `{"ok":true,"result":{"version":…,
    "protocol":…,"minProtocol":…,"capabilities":[…],…}}`; сравните с `fnkcsh-projects-compat.json` выпуска
    расширения: его `protocol` должен быть не меньше `minProtocol` и не больше `protocol` сервера, а каждая строка его
-   `capabilities` — быть в `capabilities` сервера. То же для всех серверов сразу: `fnkc doctor`.
+   `capabilities` — быть в `capabilities` сервера. `fnkc doctor` проверяет совместимость протокола с
+   терминальным клиентом на всех настроенных серверах.
 
 **Откат образа с сервером Positron** делается в positron-remote (его workflow `positron-promote.yml`); проекты получают
 прежний образ при следующем открытии (работающие — после остановки).

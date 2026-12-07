@@ -6,6 +6,9 @@ setup() {
   load '../helpers/common'
   setup_fakes
   FNKC="$REPO_ROOT/client/fnkc"
+  local ping_fixtures="$REPO_ROOT/test/fixtures/ping-compatibility.json"
+  PING_CURRENT="$(jq -c .current -- "$ping_fixtures")"
+  PING_PREVIOUS="$(jq -c .previous -- "$ping_fixtures")"
   export HOME="$BATS_TEST_TMPDIR/home"
   mkdir -p -- "$HOME/.config/fnkc-ctl-sh" "$HOME/.ssh"
   unset FNKC_CTL_SH_CONFIG USERPROFILE
@@ -42,10 +45,6 @@ reply() {
   [ -z "${4:-}" ] || printf '%s\n' "$4" >"$FAKE_DIR/replies/$1/$2.status"
   [ -z "${5:-}" ] || printf '%s\n' "$5" >"$FAKE_DIR/replies/$1/$2.stderr"
 }
-PING_OK='{"ok":true,"result":{"version":"1.0.0","protocol":1,"minProtocol":1,"user":"anna","capabilities":["content-removal-v1","explicit-snapshot-v1","project-locks-v1","resumable-init-v1","image-provenance-v1","long-running-v1"]}}'
-# ping_qualified <destination>: the compatible reply with the optional qualified stop capability.
-ping_qualified() { reply "$1" ping "$(jq -c '.result.capabilities += ["qualified-stop-v1"]' <<<"$PING_OK")"; }
-
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=4)
 
 @test "the client's PROJECT_RE is the server's project pattern, anchored" {
@@ -191,7 +190,8 @@ SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o 
 @test "stop: pings, stops on every host and reports each outcome" {
   config '{"hosts":[{"name":"one","ssh":"fnkc@one.example"},{"name":"two","ssh":"fnkc@two.example"},{"name":"three","ssh":"fnkc@three.example"},{"name":"four","ssh":"fnkc@four.example"}]}'
   local d
-  for d in one two three four; do reply "fnkc@$d.example" ping "$PING_OK"; done
+  reply fnkc@one.example ping "$PING_PREVIOUS"
+  for d in two three four; do reply "fnkc@$d.example" ping "$PING_CURRENT"; done
   reply fnkc@one.example stop '{"ok":true,"result":{"stopped":true,"outcome":"stopped"}}'
   reply fnkc@two.example stop '{"ok":true,"result":{"stopped":true,"outcome":"already-stopped"}}'
   reply fnkc@three.example stop '{"ok":true,"result":{"stopped":false}}'
@@ -208,7 +208,7 @@ SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o 
 
 @test "stop: owner/name uses the first git remote's server, and a mismatch stays running" {
   config '{"hosts":[{"name":"one","ssh":"fnkc@one.example"}],"gitRemotes":["ssh://git@git.example:2221/team","https://other.example/team"]}'
-  ping_qualified fnkc@one.example
+  reply fnkc@one.example ping "$PING_PREVIOUS"
   reply fnkc@one.example stop '{"ok":true,"result":{"stopped":false,"outcome":"other-repository"}}'
   run "$FNKC" stop 'a.ivanova/thesis.git'
   assert_status 0
@@ -218,7 +218,7 @@ SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o 
 
 @test "stop: accepts Git URLs and maps a Gitea page using the matching git remote" {
   config '{"hosts":[{"name":"one","ssh":"fnkc@one.example"}],"gitRemotes":["ssh://git@first.example/team","git@GIT.example:other"]}'
-  ping_qualified fnkc@one.example
+  reply fnkc@one.example ping "$PING_PREVIOUS"
   reply fnkc@one.example stop '{"ok":true,"result":{"stopped":true,"outcome":"stopped"}}'
   run "$FNKC" stop 'https://git.example:3000/team/thesis/src/branch/main?display=source'
   assert_status 0
@@ -233,8 +233,8 @@ SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o 
 
 @test "stop: qualified stop skips hosts without the capability and still stops on supported hosts" {
   two_hosts
-  reply fnkc@one.example ping "$PING_OK"
-  ping_qualified fnkc@two.example
+  reply fnkc@one.example ping "$(jq -c '.result.capabilities -= ["qualified-stop-v1"]' <<<"$PING_PREVIOUS")"
+  reply fnkc@two.example ping "$PING_CURRENT"
   reply fnkc@two.example stop '{"ok":true,"result":{"stopped":true,"outcome":"stopped"}}'
   run "$FNKC" stop 'ssh://git@git.example/team/thesis.git'
   assert_status 1
@@ -261,9 +261,9 @@ SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o 
 
 @test "stop: a busy or unreachable host makes exit 1, the others still stop" {
   config '{"hosts":[{"name":"one","ssh":"fnkc@one.example"},{"name":"two","ssh":"fnkc@two.example"},{"name":"three","ssh":"fnkc@three.example"}]}'
-  reply fnkc@one.example ping "$PING_OK"
+  reply fnkc@one.example ping "$PING_CURRENT"
   reply fnkc@one.example stop '{"ok":false,"error":"thesis is busy: try again","code":"busy"}' 1
-  reply fnkc@three.example ping "$PING_OK"
+  reply fnkc@three.example ping "$PING_CURRENT"
   reply fnkc@three.example stop '{"ok":true,"result":{"stopped":true,"outcome":"stopped"}}'
   run "$FNKC" stop thesis
   assert_status 1
@@ -274,10 +274,10 @@ SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o 
 
 @test "stop: an incompatible host gets no stop request" {
   config '{"hosts":[{"name":"one","ssh":"fnkc@one.example"}]}'
-  reply fnkc@one.example ping '{"ok":true,"result":{"version":"0.1.0","protocol":1,"user":"anna","capabilities":["content-removal-v1"]}}'
+  reply fnkc@one.example ping '{"ok":true,"result":{"version":"0.1.0","user":"anna"}}'
   run "$FNKC" stop thesis
   assert_status 1
-  assert_output_contains "incompatible protocol/capabilities"
+  assert_output_contains "incompatible protocol"
   reply fnkc@one.example ping '{"ok":true,"result":{"version":"9.0.0","protocol":3,"minProtocol":2,"user":"anna","capabilities":[]}}'
   run "$FNKC" stop thesis
   assert_status 1
@@ -366,14 +366,14 @@ SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o 
   fake_reply -e "OpenSSH_9.9p1" -- ssh -V
   : >"$HOME/.ssh/id_ed25519.pub"
   config '{"hosts":[{"name":"one","ssh":"fnkc@one.example"}]}'
-  reply fnkc@one.example ping "$PING_OK"
+  reply fnkc@one.example ping "$PING_PREVIOUS"
   run "$FNKC" doctor
   assert_status 0
   assert_output_contains "ok    ssh: OpenSSH_9.9p1"
   assert_output_contains "ok    git: git version 2.47.0"
   assert_output_contains "ok    Configuration: 1 host(s)"
   assert_output_contains "ok    SSH key: $HOME/.ssh/id_ed25519"
-  assert_output_contains "ok    host one: fnkc-ctl 1.0.0 as anna at fnkc@one.example"
+  assert_output_contains "ok    host one: fnkc-ctl 0.1.0-dev as anna at fnkc@one.example"
   [[ "$output" != *FAIL* ]]
 }
 
@@ -386,7 +386,7 @@ SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o 
   reply fnkc@a.example ping '' 255 'Host key verification failed.'
   reply fnkc@b.example ping '' 255 '@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@'
   reply fnkc@c.example ping '' 255 'fnkc@c.example: Permission denied (publickey).'
-  reply fnkc@d.example ping '{"ok":true,"result":{"version":"0.1.0","protocol":1,"user":"anna","capabilities":[]}}'
+  reply fnkc@d.example ping '{"ok":true,"result":{"version":"0.1.0","protocol":2,"user":"anna","capabilities":[]}}'
   run "$FNKC" doctor
   assert_status 1
   assert_output_contains "FAIL  SSH key"
