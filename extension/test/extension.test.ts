@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { after, before, mock, test } from 'node:test';
 import { CAPABILITIES, PROTOCOL_VERSION } from '../src/protocol.ts';
-import { SETTING_KEYS } from '../src/client/config.ts';
+import { clientConfig, SETTING_KEYS } from '../src/client/config.ts';
 import * as vscode from './fake-vscode.ts';
 
 const ROOT = join(__dirname, '..', '..');
@@ -347,6 +347,8 @@ test('Open hands the project SSH alias and Linux folder to Remote SSH', async (t
 
   const replies: Record<string, unknown> = {
     ping: { protocol: PROTOCOL_VERSION, capabilities: [...CAPABILITIES, 'checkout-query-v1'], version: 'test', user: 'analyst' },
+    // The long-running check (20 s after activation) may list the host while this test runs
+    list: [],
     checkout: { checkout: 'present', repository, image, revision },
     start: { container: 'fnkcsh-analyst-handoff', image, revision, created: false, sshPort: 22, hostKey },
   };
@@ -427,6 +429,8 @@ async function openEncrypted(t: import('node:test').TestContext, project: string
 
   const replies: Record<string, unknown> = {
     ping: { protocol: PROTOCOL_VERSION, capabilities: [...CAPABILITIES, 'checkout-query-v1'], version: 'test', user: 'analyst' },
+    // The long-running check (20 s after activation) may list the host while this test runs
+    list: [],
     checkout: { checkout: 'present', repository, image, revision },
     start: { container: `fnkcsh-analyst-${project}`, image, revision, created: false, sshPort: 22, hostKey },
   };
@@ -452,6 +456,22 @@ async function openEncrypted(t: import('node:test').TestContext, project: string
   assert.deepEqual(vscode.ui.shown.filter((item) => item.kind === 'error'), []);
   return { commands, opened: vscode.ui.ran.some((call) => call.id === 'vscode.openFolder') };
 }
+
+// R181: a list reply without its containers once crashed the long-running check's timer (an unhandled rejection)
+test('a host whose list reply has no containers is listed as an error, not as a crash', async (t) => {
+  const { listProjects } = await import('../src/client/open.ts');
+  const childProcess: typeof import('node:child_process') = require('node:child_process');
+  const spawn = childProcess.spawn;
+  t.mock.method(childProcess, 'spawn', (file: string, args: string[], options: import('node:child_process').SpawnOptions) => {
+    if (file !== 'ssh') return spawn(file, args, options);
+    return spawn(process.execPath, ['-e', `process.stdout.write(${JSON.stringify(JSON.stringify({ ok: true }))})`], options);
+  });
+  const quiet = { info: () => {}, warn: () => {} };
+  const [l] = await listProjects(clientConfig({ hosts: [{ name: 'team', ssh: 'gateway@gateway.example.test:2221' }], cacheDir: work }), quiet);
+  assert.equal(l.error, "host 'team': its list reply has no containers");
+  assert.equal(l.unreachable, undefined);
+  assert.deepEqual(l.containers, []);
+});
 
 const UNLOCK = /git-crypt unlock/;
 const pressCancel = () => vscode.ui.cancels.forEach((press) => press());
