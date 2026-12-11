@@ -583,6 +583,7 @@ environment would drop restic's settings). Changed from `ctl/server/`:
 | Release on every change of `ctl/` in main | changed: `release.yml` runs on every push to main and releases when `server/`, `container/`, `client/` or `extension/` differ from the newest release tag merged into main (`.github/scripts/release-needed.sh`), so a change whose own run did not publish goes out with the next push; also by hand (`workflow_dispatch` on main, always releases). A push run whose commit is no longer the head of main ends with a notice (`RELEASE_SUPERSEDED=skip`) | `extension.yml` | R28, R82 | done |
 | Build checks that the staged server serves the bundled extension and `fnkc` | The build runs the staged gateway's `ping` before packaging and checks its reply against both clients' requirements | `.github/scripts/build-release.sh` | R107 | done |
 | The published `fnkc` reports the release version | The build stamps `client/fnkc` before hashing it. Verification checks `fnkc --version`. | `.github/scripts/build-release.sh`, `.github/scripts/verify-release.sh` | R116 | done |
+| The published `.vsix` ran in an editor | The release installs the stamped `fnkcsh-projects.vsix` it attests and publishes into the minimum VS Code from `engines.vscode` and checks its version, activation and commands before attestation (`FNKC_SMOKE_VSIX`, `FNKC_SMOKE_VERSION`); CI checks the development package the same way | `.github/workflows/release.yml`, `extension/test/vsix/` | R166 | done |
 | Install and upgrade from the built server archive | The CI fixture checks the archive checksums, extracts two builds, and tests fresh install, upgrade, rollback and switch recovery in Ubuntu. | `test/integration/install.sh`, `.github/scripts/build-release.sh` | R84 | done |
 | CI unit tests | Static lint and three Linux bats shards run in parallel. The shards build the same pinned test image used by local Docker-backed lint and cover missing installer dependencies. Windows Git Bash uses the same bats revision. | `.github/workflows/ci.yml`, `lint.sh`, `test/helpers/` | R125 | done |
 | Local client tests | With bats installed, `./lint.sh` runs the client tests natively, including on macOS with BSD chmod and Bash 3.2. | `lint.sh`, `test/helpers/` | R77 | done |
@@ -602,7 +603,7 @@ environment would drop restic's settings). Changed from `ctl/server/`:
   level, as committed, exec bits kept, owner 0, sorted, mtime of the commit, so the same commit gives the same bytes;
   `server/VERSION` stamped to the version, which `ping` and the journal's `ctl` field report; only names
   `server/install.sh` accepts, no links), `fnkc` (executable `client/fnkc` with the release version stamped),
-  `fnkcsh-projects.vsix` (package version stamped),
+  `fnkcsh-projects.vsix` (package version stamped, then installed and activated in VS Code before attestation),
   `fnkcsh-projects-compat.json` (`{"protocol": …, "capabilities": […]}`: the extension's `PROTOCOL_VERSION` and
   `CAPABILITIES` from `protocol.ts`, compared by the extension with each server's `ping`), `<asset>.sha256` and
   `SHA256SUMS`. Each of the four assets gets a build provenance attestation

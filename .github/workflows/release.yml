@@ -11,7 +11,8 @@
 # release (.github/scripts/release-needed.sh), so a change whose own run did not publish is released by the next
 # push; also started by hand from main (Actions -> Release -> Run workflow), which always releases. First the same
 # checks as CI (ci.yml), including the real provenance check of the template pin's Positron build. The build
-# checks that both shipped clients can use the staged server before packaging. Publishing releases only the
+# checks that both shipped clients can use the staged server before packaging, and the stamped .vsix is installed
+# and activated in VS Code before attestation. Publishing releases only the
 # newest commit of main, through a draft checked after upload, and makes it the latest release only if it is newer;
 # a push run whose commit is no longer the head of main ends with a notice, since the newer push has its own run.
 name: Release
@@ -117,6 +118,16 @@ jobs:
           .github/scripts/build-release.sh "$VERSION" extension/dist/fnkcsh-projects-compat.json \
             extension/dist/fnkcsh-projects.vsix "$RUNNER_TEMP/release"
           cat -- "$RUNNER_TEMP/release/notes.md" >>"$GITHUB_STEP_SUMMARY"
+      # CI smoke-tested the development package; the release stamps the version and packages again, so the
+      # exact asset that is attested and published is installed and activated here first (VS Code only;
+      # Positron-specific checks belong in a step of their own).
+      - name: Install and activate the release VSIX in the minimum supported VS Code
+        shell: bash
+        working-directory: extension
+        env:
+          FNKC_SMOKE_VSIX: ${{ runner.temp }}/release/fnkcsh-projects.vsix
+          FNKC_SMOKE_VERSION: ${{ steps.version.outputs.version }}
+        run: xvfb-run -a npm run test:vsix
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |

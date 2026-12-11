@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,7 +8,11 @@ import { downloadAndUnzipVSCode, resolveCliArgsFromVSCodeExecutablePath, runTest
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const root = resolve(testDir, '../..');
-const vsix = join(root, 'dist/fnkcsh-projects.vsix');
+// The package under test: the development build by default; the release passes the stamped asset it publishes
+// (FNKC_SMOKE_VSIX) and the version stamped into it (FNKC_SMOKE_VERSION).
+const vsix = resolve(process.env.FNKC_SMOKE_VSIX || join(root, 'dist/fnkcsh-projects.vsix'));
+const expectedVersion = process.env.FNKC_SMOKE_VERSION ?? '';
+assert.ok(!process.env.FNKC_SMOKE_VSIX || expectedVersion, 'FNKC_SMOKE_VSIX needs FNKC_SMOKE_VERSION');
 const files = execFileSync('unzip', ['-Z1', vsix], { encoding: 'utf8' }).trim().split(/\r?\n/);
 assert.deepEqual(files.sort(), [
   '[Content_Types].xml',
@@ -21,7 +25,9 @@ assert.deepEqual(files.sort(), [
   'extension/readme.md',
 ], 'VSIX contents');
 
-const manifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+// The manifest inside the package, not the checkout's: the release stamps the version before packaging.
+const manifest = JSON.parse(execFileSync('unzip', ['-p', vsix, 'extension/package.json'], { encoding: 'utf8' }));
+if (expectedVersion) assert.equal(manifest.version, expectedVersion, 'VSIX manifest version');
 const version = /^(?:\^|~)?(\d+\.\d+\.\d+)$/.exec(manifest.engines.vscode)?.[1];
 assert.ok(version, `Cannot select the minimum VS Code for ${manifest.engines.vscode}`);
 
@@ -51,7 +57,12 @@ try {
     extensionDevelopmentPath: driver,
     extensionTestsPath: join(testDir, 'suite.cjs'),
     launchArgs: profileArgs,
-    extensionTestsEnv: { FNKC_CTL_SH_CONFIG: config, FNKC_SMOKE_EXTENSIONS_DIR: extensions, HOME: profile },
+    extensionTestsEnv: {
+      FNKC_CTL_SH_CONFIG: config,
+      FNKC_SMOKE_EXTENSIONS_DIR: extensions,
+      FNKC_SMOKE_VERSION: manifest.version,
+      HOME: profile,
+    },
   });
 } finally {
   await rm(profile, { recursive: true, force: true });
