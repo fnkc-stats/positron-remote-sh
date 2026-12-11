@@ -543,3 +543,21 @@ needed() { (cd -- "$W" && bash .github/scripts/release-needed.sh); }
   sed -n '/^  provenance-pin:/,/^  [a-z]/p' "$ci" | grep -qF 'GH_TOKEN: ${{ github.token }}'
   grep -qx '    uses: ./.github/workflows/ci.yml' "$REPO_ROOT/.github/workflows/checks.yml"
 }
+
+@test "workflows: release.yml smoke-tests the stamped .vsix it publishes, after building and before attesting" {
+  local rel="$REPO_ROOT/.github/workflows/release.yml" smoke build attest
+  smoke="$(grep -n -- 'name: Install and activate the release VSIX' "$rel" | cut -d: -f1)"
+  build="$(grep -n -- 'name: Build the release' "$rel" | cut -d: -f1)"
+  attest="$(grep -n -- 'uses: actions/attest-build-provenance@' "$rel" | cut -d: -f1)"
+  [ -n "$smoke" ] && [ "$build" -lt "$smoke" ] && [ "$smoke" -lt "$attest" ]
+  # the step tests the asset in the release directory with the stamped version, not the development package
+  sed -n "$smoke,$((attest - 1))p" "$rel" >"$BATS_TEST_TMPDIR/step"
+  grep -qF 'FNKC_SMOKE_VSIX: ${{ runner.temp }}/release/fnkcsh-projects.vsix' "$BATS_TEST_TMPDIR/step"
+  grep -qF 'FNKC_SMOKE_VERSION: ${{ steps.version.outputs.version }}' "$BATS_TEST_TMPDIR/step"
+  grep -qx '        run: xvfb-run -a npm run test:vsix' "$BATS_TEST_TMPDIR/step"
+  # the runner takes the package and the expected version from the environment and checks both
+  grep -qF 'process.env.FNKC_SMOKE_VSIX' "$REPO_ROOT/extension/test/vsix/run.mjs"
+  grep -qF 'assert.equal(manifest.version, expectedVersion' "$REPO_ROOT/extension/test/vsix/run.mjs"
+  grep -qF "FNKC_SMOKE_VSIX needs FNKC_SMOKE_VERSION" "$REPO_ROOT/extension/test/vsix/run.mjs"
+  grep -qF 'process.env.FNKC_SMOKE_VERSION' "$REPO_ROOT/extension/test/vsix/suite.cjs"
+}
