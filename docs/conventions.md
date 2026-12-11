@@ -122,6 +122,9 @@ setup() {
 
 `./lint.sh` runs the server tests in a pinned Linux container (`test/helpers/Dockerfile`: bash 5, flock, GNU tar,
 jq, git, bats), natively on a Linux machine with bats and flock; client tests run natively when bats is installed.
+In the container the server test files are split into one shard per CPU Docker has, each in its own container, so
+the run time falls with the CPUs given to Docker (colima: `colima start --cpu 6 --memory 4`); `FNKC_LINT_JOBS=N`
+caps the shards and the parallel shellcheck processes.
 One file while iterating: `bats test/server/core.bats` on Linux, or
 `docker run --rm -v "$PWD:/repo:ro" fnkc-sh-test:<tag> test/server/core.bats` after a first `./lint.sh`.
 

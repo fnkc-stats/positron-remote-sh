@@ -3,8 +3,11 @@
 # src/agent.ts keep). The container's idle watch reads /run/fnkc-keep. Result: {"until": "<ISO time>"}, now plus
 # 3 days of idle checks (4320 × idleCheckSeconds, default 60 s). A project that does not run is an error.
 # Capability long-running-v1 is declared by busy.sh.
+# shellcheck source=server/lib/request.sh
 source "$FNKC_LIB/request.sh"
+# shellcheck source=server/lib/docker.sh
 source "$FNKC_LIB/docker.sh"
+# shellcheck source=server/lib/lock.sh
 source "$FNKC_LIB/lock.sh"
 
 project="$1"

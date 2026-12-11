@@ -10,7 +10,9 @@
 # running project, a recovery container, a restored-archive volume or an object under the project's names that is
 # not the user's is refused. `remove <project> <fingerprint>` deletes only what this answer described.
 # fnkc-capabilities: content-removal-v1
+# shellcheck source=server/lib/request.sh
 source "$FNKC_LIB/request.sh"
+# shellcheck source=server/lib/removal.sh
 source "$FNKC_LIB/removal.sh"
 
 project="$1"

@@ -6,7 +6,9 @@
 # The container's `fnkc-projects busy` prints "<pid> <cpu> <what>" per line; the container is the user's own, so its
 # output is untrusted text: lines that do not have that form are dropped, and jq writes every value.
 # fnkc-capabilities: long-running-v1
+# shellcheck source=server/lib/request.sh
 source "$FNKC_LIB/request.sh"
+# shellcheck source=server/lib/docker.sh
 source "$FNKC_LIB/docker.sh"
 
 # The account inside environment containers (CONTAINER_USER).

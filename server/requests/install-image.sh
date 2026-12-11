@@ -7,8 +7,11 @@
 # at a time: the image-upload lock, waited for up to an hour with a message on stderr; the image is checked again
 # under it, since the upload just finished may have been this one. The stream is read without the host lock, so
 # other projects keep starting meanwhile; only docker load takes the image-store lock (image-store.sh).
+# shellcheck source=server/lib/request.sh
 source "$FNKC_LIB/request.sh"
+# shellcheck source=server/lib/images.sh
 source "$FNKC_LIB/images.sh"
+# shellcheck source=server/lib/image-store.sh
 source "$FNKC_LIB/image-store.sh"
 
 # How long an upload waits for another one (UPLOAD_QUEUE_MS).

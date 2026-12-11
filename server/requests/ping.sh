@@ -3,6 +3,7 @@
 # version, protocol, minProtocol, capabilities, user, requiresProvenance, and trustRootRefreshed (the trust root's
 # mtime, ISO) when provenance is required. Capabilities are those the installed request files declare
 # ("# fnkc-capabilities: …", request.sh), so a host advertises only what it has.
+# shellcheck source=server/lib/request.sh
 source "$FNKC_LIB/request.sh"
 
 FNKC_PROTOCOL=1

@@ -12,9 +12,13 @@
 # Under the project lock, so a stop waits for a start in progress. A container under the name that is not the
 # user's (labels and name, own_object) is refused before any docker stop.
 # fnkc-capabilities: qualified-stop-v1
+# shellcheck source=server/lib/request.sh
 source "$FNKC_LIB/request.sh"
+# shellcheck source=server/lib/docker.sh
 source "$FNKC_LIB/docker.sh"
+# shellcheck source=server/lib/lock.sh
 source "$FNKC_LIB/lock.sh"
+# shellcheck source=server/lib/stop.sh
 source "$FNKC_LIB/stop.sh"
 
 # repository_key <url>: what sameRepository compares: lowercase host and path without surrounding "/" and ".git",
@@ -70,8 +74,8 @@ if [[ -n "$repository" ]]; then
   fi
 fi
 
-running="$(jq -r '.[0].State.Running == true' <<<"$container")"
-if [[ "$running" != true ]]; then
+is_running="$(jq -r '.[0].State.Running == true' <<<"$container")"
+if [[ "$is_running" != true ]]; then
   jq -cn '{stopped: true, outcome: "already-stopped"}'
   exit 0
 fi

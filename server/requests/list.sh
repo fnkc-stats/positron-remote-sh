@@ -22,7 +22,9 @@
 #
 # The container is the user's own, so what it prints is untrusted: the idle file is read at most 4 KiB, only
 # "<key>=<1 to 9 digits>" lines count, and jq writes every value. Read-only, no lock (as positron-remote).
+# shellcheck source=server/lib/request.sh
 source "$FNKC_LIB/request.sh"
+# shellcheck source=server/lib/docker.sh
 source "$FNKC_LIB/docker.sh"
 
 # Cap on what is read of /run/fnkc-idle (a few short lines when the idle watch writes it).
@@ -46,9 +48,9 @@ projects="$(jq -c --arg prefix "$FNKC_PREFIX-$FNKC_USER-" --arg p "$LABEL_PROJEC
   'map(select((.Name | ltrimstr("/")) == $prefix + .Config.Labels[$p]))' <<<"$owned")"
 
 # Names passed is_owned, so each is a valid container name on one line.
-names="$(jq -r '.[] | select(.State.Running == true) | .Name | ltrimstr("/")' <<<"$projects")"
+running_names="$(jq -r '.[] | select(.State.Running == true) | .Name | ltrimstr("/")' <<<"$projects")"
 running=()
-[[ -z "$names" ]] || mapfile -t running <<<"$names"
+[[ -z "$running_names" ]] || mapfile -t running <<<"$running_names"
 
 deadline="$(date -u +%s)"
 is_uint "$deadline" || die "list: cannot read the clock"
