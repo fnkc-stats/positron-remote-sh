@@ -297,6 +297,23 @@ test('Gitea: what ssh accepts but the project container cannot follow is named w
   g = check(await runChecks(cfg(), quiet, { platform: 'linux', osRelease: UBUNTU }), 'Gitea (gitea.test)');
   assert.deepEqual([g.ok, g.detail], [true, 'your key is accepted']);
 
+  // ProxyJump / ProxyCommand: a note, the check still passes; "none" is no proxy
+  for (const [line, kind] of [['proxyjump bastion.test', 'ProxyJump'], ['proxycommand corp-proxy-cmd', 'ProxyCommand']]) {
+    computer({
+      ssh: alias(`hostname gitea.test\\nport 2221\\n${line}\\nuserknownhostsfile ${join(root, 'team_known_hosts')}\\n`),
+      'ssh-keygen': `echo "gitea.test ${HOST_KEY}"`,
+    });
+    writeFileSync(join(root, 'team_known_hosts'), `gitea.test ${HOST_KEY}\n`);
+    g = check(await runChecks(cfg(), quiet, { platform: 'linux', osRelease: UBUNTU }), 'Gitea (gitea.test)');
+    assert.equal(g.ok, true);
+    assert.match(g.detail, new RegExp(`^your key is accepted; note: .* through ${kind}, git in the project container connects directly`));
+    assert.ok(!g.detail.includes('bastion') && !g.detail.includes('corp-proxy-cmd'));
+  }
+  computer({ ssh: alias(`hostname gitea.test\\nport 2221\\nproxyjump none\\nproxycommand none\\nuserknownhostsfile ${join(root, 'team_known_hosts')}\\n`), 'ssh-keygen': `echo "gitea.test ${HOST_KEY}"` });
+  writeFileSync(join(root, 'team_known_hosts'), `gitea.test ${HOST_KEY}\n`);
+  g = check(await runChecks(cfg(), quiet, { platform: 'linux', osRelease: UBUNTU }), 'Gitea (gitea.test)');
+  assert.equal(g.detail, 'your key is accepted');
+
   // ssh trusts the key from a source Open cannot read (KnownHostsCommand): the file to trust it in, and how
   const { home } = computer({ ssh: alias('hostname gitea.test\\nport 2221\\nuserknownhostsfile ~/.ssh/known_hosts\\n'), 'ssh-keygen': { code: 1 } });
   g = check(await runChecks(cfg(), quiet, { platform: 'linux', osRelease: UBUNTU }), 'Gitea (gitea.test)');

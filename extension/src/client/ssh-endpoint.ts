@@ -12,6 +12,8 @@ export interface SshEndpoint {
   host: string;
   port: string;
   hostKeyAlias?: string;
+  /** ProxyJump / ProxyCommand ssh -G reports (the command itself is not kept); git in the container cannot use them. */
+  proxy?: 'ProxyJump' | 'ProxyCommand';
   /** UserKnownHostsFile and GlobalKnownHostsFile as ssh -G prints them; empty when ssh -G gave no answer. */
   userKnownHosts: string[];
   globalKnownHosts: string[];
@@ -31,10 +33,14 @@ export async function resolveSshEndpoint(t: SshTarget, signal?: AbortSignal): Pr
   const host = opt('hostname');
   const port = opt('port');
   const alias = opt('hostkeyalias');
+  const jump = opt('proxyjump');
+  const command = opt('proxycommand');
   return {
     host: host && /^[A-Za-z0-9][A-Za-z0-9.:_-]*$/.test(host) ? host.toLowerCase() : targetHost(t),
     port: port && /^\d{1,5}$/.test(port) ? port : (t.port ?? '22'),
     ...(alias && alias !== 'none' ? { hostKeyAlias: alias } : {}),
+    ...(jump && jump !== 'none' ? { proxy: 'ProxyJump' as const }
+      : command && command !== 'none' ? { proxy: 'ProxyCommand' as const } : {}),
     userKnownHosts: list('userknownhostsfile'),
     globalKnownHosts: list('globalknownhostsfile'),
   };

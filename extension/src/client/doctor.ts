@@ -242,7 +242,12 @@ async function giteaCarried(remote: string, t: SshTarget, name: string, sshDir: 
   } catch {
     return { name, ok: false, detail: 'ssh-keygen could not be run: Open needs it to copy the Gitea host key', ...installOpenSsh(c) };
   }
-  if (keys) return { name, ok: true, detail: 'your key is accepted' };
+  if (keys) {
+    // Not a failure: the server's network may well reach Gitea, but only this computer's ssh goes through the proxy
+    const note = e.proxy ? `; note: your ssh config reaches Gitea through ${e.proxy}, git in the project container`
+      + " connects directly from the server's network: make sure the server can reach it" : '';
+    return { name, ok: true, detail: `your key is accepted${note}` };
+  }
   return {
     name, ok: false,
     detail: `your key is accepted, but Open cannot find the Gitea host key for ${endpointKeyName(e)} in ${files.join(', ') || own}`,
