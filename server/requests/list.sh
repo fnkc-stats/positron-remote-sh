@@ -45,10 +45,19 @@ owned="$(find_owned container "$FNKC_USER")"
 projects="$(jq -c --arg prefix "$FNKC_PREFIX-$FNKC_USER-" --arg p "$LABEL_PROJECT" \
   'map(select((.Name | ltrimstr("/")) == $prefix + .Config.Labels[$p]))' <<<"$owned")"
 
-# Names passed is_owned, so each is a valid container name on one line.
-names="$(jq -r '.[] | select(.State.Running == true) | .Name | ltrimstr("/")' <<<"$projects")"
-running=()
-[[ -z "$names" ]] || mapfile -t running <<<"$names"
+# Names passed is_owned, so each is a valid container name. Idle files are read by the ID that was inspected and
+# owner-checked, not by name, as busy.sh: a container that took the name in between is never the one exec'd (R157,
+# R180). @tsv escapes tabs and line breaks, so a hostile ID stays on its line and fails the check.
+rows="$(jq -r '.[] | select(.State.Running == true) | [(.Name | ltrimstr("/")), (.Id // "" | tostring)] | @tsv' \
+  <<<"$projects")"
+running=() running_ids=()
+if [[ -n "$rows" ]]; then
+  while IFS=$'\t' read -r name id; do
+    is_match '[0-9a-f]{64}' "$id" 64 || die "cannot inspect containers: unexpected ID from docker"
+    running+=("$name")
+    running_ids+=("$id")
+  done <<<"$rows"
+fi
 
 deadline="$(date -u +%s)"
 is_uint "$deadline" || die "list: cannot read the clock"
@@ -79,7 +88,7 @@ read_idle_files() {
       jq -cn --arg n "$name" '{($n): {missing: true}}'
       continue
     fi
-    docker_capture -t "$secs" -- exec -- "$name" head -c "$IDLE_FILE_BYTES" -- /run/fnkc-idle
+    docker_capture -t "$secs" -- exec -- "${running_ids[i]}" head -c "$IDLE_FILE_BYTES" -- /run/fnkc-idle
     if ((DOCKER_STATUS == 0)); then
       jq -cn --arg n "$name" --arg t "$DOCKER_OUT" '{($n): {text: $t}}'
     elif ((DOCKER_STATUS == 124)); then
