@@ -18,10 +18,17 @@ set_config() {
   jq "$@" "$GW_CONFIG" >"$GW_CONFIG.new" && mv -- "$GW_CONFIG.new" "$GW_CONFIG"
 }
 
+# cid <name>: the 64-hex ID the fake docker gives the container of that name.
+cid() {
+  local sum
+  sum="$(printf '%s' "$1" | sha256sum)"
+  printf '%s\n' "${sum:0:64}"
+}
+
 # ctr <name> <user> <project> <running> [jq filter]: one container as docker container inspect shows it.
 ctr() {
-  jq -cn --arg name "/$1" --arg user "$2" --arg project "$3" --argjson running "$4" '
-    {Id: ("id-" + ($name | ltrimstr("/"))), Name: $name,
+  jq -cn --arg name "/$1" --arg id "$(cid "$1")" --arg user "$2" --arg project "$3" --argjson running "$4" '
+    {Id: $id, Name: $name,
       State: {Running: $running, Status: (if $running then "running" else "exited" end)},
       Config: {Image: "sha256:1111", Env: ["PATH=/usr/bin"],
         Labels: {"fnkcsh.managed": "1", "fnkcsh.user": $user, "fnkcsh.project": $project}},
@@ -36,9 +43,9 @@ containers() {
   fake_reply -o "$all" -- docker container inspect
 }
 
-# idle_file <container> <text>: what docker exec ... head /run/fnkc-idle prints.
+# idle_file <container> <text>: what docker exec ... head /run/fnkc-idle prints (exec is by the container's ID).
 idle_file() {
-  fake_reply -o "$2" -- docker exec -- "$1"
+  fake_reply -o "$2" -- docker exec -- "$(cid "$1")"
 }
 
 # iso_s <ISO time>: seconds since the epoch.
@@ -90,7 +97,32 @@ iso_s() {
   [[ "$(reply_field '.result[0].memory')" == '"1MiB / 4GiB"' ]]
   assert_called docker stats --no-stream --format $'{{.Name}}\t{{.MemUsage}}' -- "$NAME"
   [[ "$(fake_calls docker | grep -c '^docker exec')" -eq 1 ]]
-  assert_called docker exec -- "$NAME" head -c 4096 -- /run/fnkc-idle
+  assert_called docker exec -- "$(cid "$NAME")" head -c 4096 -- /run/fnkc-idle
+}
+
+@test "list: idle files are read by the inspected ID, never by name; an unexpected ID is an error" {
+  set_config '.idleMinutes = 30'
+  containers "$(ctr "$NAME" alice proj true)"
+  fake_reply -o '' -- docker stats
+  idle_file "$NAME" 'no_window=0'
+  run --separate-stderr gateway 'agent list'
+  assert_status 0
+  assert_called docker exec -- "$(cid "$NAME")" head -c 4096 -- /run/fnkc-idle
+  refute grep -q -- "^docker exec -- $NAME " "$FAKE_DIR/calls.log"
+
+  local bad
+  for bad in '"id-short"' '"'"$(cid "$NAME" | tr a-f A-F)"'"' '"'"$(cid "$NAME")"'\tx"' '"'"$(cid "$NAME")"'\nx"' \
+    '""' 'null' '7' '"-'"$(cid x | cut -c2-)"'"'; do
+    : >"$FAKE_DIR/calls.log"
+    rm -rf -- "$FAKE_DIR/docker/ps" "$FAKE_DIR/docker/container"
+    # docker ps lists a valid ID; only what inspect says is hostile.
+    fake_reply -o 'id-a' -- docker ps
+    fake_reply -o "[$(ctr "$NAME" alice proj true ".Id = $bad")]" -- docker container inspect
+    run --separate-stderr gateway 'agent list'
+    assert_status 1
+    [[ "$(reply_field .error)" == '"internal error: list failed (status 1)"' ]]
+    refute grep -q '^docker exec' "$FAKE_DIR/calls.log"
+  done
 }
 
 @test "list: containers gone between ps and inspect are skipped" {
@@ -187,18 +219,18 @@ iso_s() {
   containers "$(ctr "$NAME" alice proj true)" "$(ctr fnkcsh-alice-other alice other true)" \
     "$(ctr fnkcsh-alice-slow alice slow true)"
   fake_reply -o '' -- docker stats
-  fake_reply -o 'no_window=0' -s 124 -- docker exec -- fnkcsh-alice-slow
+  fake_reply -o 'no_window=0' -s 124 -- docker exec -- "$(cid fnkcsh-alice-slow)"
 
   local fixture
-  fixture="$(fake_dir docker exec -- "$NAME")/run"
+  fixture="$(fake_dir docker exec -- "$(cid "$NAME")")/run"
   cat >"$fixture" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 shopt -s inherit_errexit
 
 case "$3" in
-  fnkcsh-alice-proj) self=proj peer=other busy=1 ;;
-  fnkcsh-alice-other) self=other peer=proj busy=0 ;;
+  "$(cat -- "$FAKE_DIR/proj.id")") self=proj peer=other busy=1 ;;
+  "$(cat -- "$FAKE_DIR/other.id")") self=other peer=proj busy=0 ;;
   *) exit 99 ;;
 esac
 : >"$FAKE_DIR/$self.started"
@@ -213,7 +245,9 @@ done
 exit 1
 SH
   chmod +x -- "$fixture"
-  cp -- "$fixture" "$(fake_dir docker exec -- fnkcsh-alice-other)/run"
+  cp -- "$fixture" "$(fake_dir docker exec -- "$(cid fnkcsh-alice-other)")/run"
+  cid "$NAME" >"$FAKE_DIR/proj.id"
+  cid fnkcsh-alice-other >"$FAKE_DIR/other.id"
 
   run --separate-stderr gateway 'agent list'
   assert_status 0
@@ -327,7 +361,7 @@ fake_run() {
   fake_clock 1000
   fake_run 'set_clock 1012; printf "%s\t1GiB / 8GiB\nfnkcsh-alice-other\t2GiB / 8GiB\n" "$6"' -- docker stats
   idle_file "$NAME" $'no_window=0\nbusy=1'
-  fake_reply -s 124 -- docker exec -- fnkcsh-alice-other
+  fake_reply -s 124 -- docker exec -- "$(cid fnkcsh-alice-other)"
   run --separate-stderr gateway 'agent list'
   assert_status 0
   local want='[["proj","1GiB / 8GiB",true,null],["other","2GiB / 8GiB",null,true]]'
@@ -357,7 +391,7 @@ printf "no_window=0\nbusy=0\n"' -- docker exec
   [[ "$(reply_field '[.result[] | select(.busy == false and (has("metricsMissing") | not)) | .project] | length')" == 8 ]]
   [[ "$(reply_field '[.result[] | select(.metricsMissing == true and (has("busy") | not)) | .project]')" == '["p8","p9"]' ]]
   [[ "$(fake_calls docker | grep -c '^docker exec')" == 8 ]]
-  refute grep -q -- 'fnkcsh-alice-p[89] head' "$FAKE_DIR/calls.log"
+  refute grep -q -e "$(cid fnkcsh-alice-p8) head" -e "$(cid fnkcsh-alice-p9) head" "$FAKE_DIR/calls.log"
   [[ "$stderr" == *'idle times not shown for every project'* ]]
 }
 
