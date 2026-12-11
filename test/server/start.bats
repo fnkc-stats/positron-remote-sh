@@ -18,7 +18,7 @@ setup() {
   cp -R -- "$REPO_ROOT/container" "$BATS_TEST_TMPDIR/container"
   LOCKS="$BATS_TEST_TMPDIR/locks"
   set_config --arg d "$LOCKS" --arg s "$BATS_TEST_TMPDIR/staging" \
-    '.lockDir = $d | .imageStagingDir = $s | .requireProvenance = false'
+    '.lockDir = $d | .imageStagingDir = $s | .requireProvenance = false | .skipExtensions = []'
   NAME=fnkcsh-alice-proj
   REPO=ghcr.io/fnkc-stats/r-env
   IMAGE="$REPO@sha256:$(printf 'd%.0s' {1..64})"
@@ -290,6 +290,81 @@ sshd_t() {
   assert_status 0
   [[ "$(reply_field .result.created)" == false && "$(reply_field .result.hostKey)" == "\"$HOST_KEY\"" ]]
   [[ "$(docker_verbs)" == 'container exec image info ps run volume ' ]]
+}
+
+# --- extensions volume (server/lib/extensions.sh, its own tests in extensions.bats) --------------------------------
+
+EXT_VOL=fnkcsh-ext-alice-proj-x64-222222222222
+
+# ext_helpers <state> [owner status]: docker run answers the extensions helpers (the state check prints <state>, the
+# ownership step exits with [owner status]) and the checkout reader as before (no checkout, 44).
+ext_helpers() {
+  set_config '.skipExtensions = ["ms-python."]'
+  printf '%s' "$1" >"$FAKE_DIR/ext-state"
+  printf '%s' "${2:-0}" >"$FAKE_DIR/ext-owner"
+  script "$(fake_dir docker run)" '
+ext=0
+for a; do [[ "$a" != fnkcsh.helper=ext ]] || ext=1; done
+((ext)) || exit 44
+for a; do
+  case "$a" in
+    "f=/ext/.fnkc-ctl;"*) cat -- "$FAKE_DIR/ext-state"; exit 0 ;;
+    "chown 1000:1000 /ext"*) exit "$(cat -- "$FAKE_DIR/ext-owner")" ;;
+  esac
+done
+exit 0'
+}
+
+# ext_calls: the extensions helpers' and the other lifecycle calls, one verb per line.
+ext_calls() {
+  sed -nE 's/^docker (run --rm --name fnkcsh\.ext\.|create |start |volume inspect -- fnkcsh-ext-).*$/\1/p' \
+    "$FAKE_DIR/calls.log" | sed -E 's/^run .*/ext/; s/^volume .*/ext-volume/; s/ $//' | uniq | tr '\n' ' '
+}
+
+@test "start: with skipExtensions the extensions volume is checked before create and start; a reconnect runs no helper" {
+  ext_helpers "$PVERSION;ms-python."
+  start
+  assert_status 0
+  [[ "$(ext_calls)" == 'ext-volume ext create start ' ]]
+  grep -qE "^docker run --rm --name fnkcsh\.ext\.alice\.proj\.[0-9a-f]{12} .* -v $EXT_VOL:/ext:ro --entrypoint sh $ID " \
+    "$FAKE_DIR/calls.log"
+  [ "$(grep -c '^docker run --rm --name fnkcsh\.ext\.' "$FAKE_DIR/calls.log")" -eq 1 ]
+  # A stopped container: its volume ensured (labelled) and checked again before docker start
+  local setup
+  setup="$(setup_of_create)"
+  : >"$FAKE_DIR/calls.log"
+  inspect_as "$(ctr false "$setup")"
+  fake_reply -o "$(ctr true "$setup")" -n 2 -- docker container inspect -- "$NAME"
+  start
+  assert_status 0
+  [[ "$(ext_calls)" == 'ext-volume ext start ' ]]
+  # Running and unchanged: no helper touches the live volume
+  : >"$FAKE_DIR/calls.log"
+  inspect_as "$(ctr true "$setup")"
+  start
+  assert_status 0
+  refute grep -q 'fnkcsh\.ext\.' "$FAKE_DIR/calls.log"
+}
+
+@test "start: an extensions volume that cannot be given to the analyst fails the start before anything is created" {
+  ext_helpers 'other' 125
+  start
+  assert_status 1
+  [[ "$(reply_field .error)" == '"could not give the extensions volume to the analyst: exit status 125"' ]]
+  [[ "$stderr" == *'Preparing Positron extensions for your containers'* ]]
+  refute_docker_verb 'create|start'
+}
+
+@test "start: an extensions preparation that fails only warns; the container is created and started" {
+  ext_helpers 'other'
+  local d
+  d="$(fake_dir docker run)"
+  sed -i 's/^exit 0$/echo "could not install x.y" >\&2; exit 1/' "$d/run"
+  start
+  assert_status 0
+  [[ "$(reply_field .result.created)" == true ]]
+  [[ "$stderr" == *'Warning: could not prepare extensions: could not install x.y; starting without preparing'* ]]
+  [[ "$(ext_calls)" == 'ext-volume ext create start ' ]]
 }
 
 # --- update pending ---------------------------------------------------------------------------------------------
