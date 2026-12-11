@@ -37,7 +37,8 @@
 #   5. provenance before any create (requireProvenance; provenance.sh provenance_verify with the request's proof:
 #      code provenance-refused, none for a missing proof); only then is a stopped changed container set aside under
 #      the recovery name (replace.sh), so that the new one is created under the project's name;
-#   6. volumes, network, docker create (new container), the container scripts copied into the stopped container,
+#   6. volumes, the extensions volume prepared (extensions.sh; not for a reconnect), network, docker create (new
+#      container), the container scripts copied into the stopped container,
 #      then under the host lock the key recheck, admission (capacity.sh, codes quota and capacity) and docker start;
 #   7. readiness: up to READY_CHECKS checks READY_POLL_SECONDS apart (the container runs, its host key can be read,
 #      its entrypoint finished the setup and `sshd -t` passes); a failure ends with the tail of the container's log.
@@ -51,7 +52,6 @@
 # updatePending true. sshPort is 22: connect streams through `docker exec … sshd -i` and nothing is published
 # (docs/spec.md «connect»).
 #
-# Not here yet: the extensions helper (R56).
 # project-locks-v1: under the project lock; explicit-snapshot-v1: the container scripts (snapshot.R) copied on start.
 # resumable-init-v1: a ready initialization (.fnkc-init/ready) counts as the checkout (step 2), so an interrupted
 # clone resumes with its own repository and revision (container/fnkc-projects.sh init).
@@ -66,6 +66,8 @@ source "$FNKC_LIB/lock.sh"
 source "$FNKC_LIB/images.sh"
 # shellcheck source=server/lib/container.sh
 source "$FNKC_LIB/container.sh"
+# shellcheck source=server/lib/extensions.sh
+source "$FNKC_LIB/extensions.sh"
 # shellcheck source=server/lib/replace.sh
 source "$FNKC_LIB/replace.sh"
 # shellcheck source=server/lib/checkout.sh
@@ -474,6 +476,16 @@ fi
 if [[ "$action" == create || "$action" == replace ]]; then
   ensure_volumes "$FNKC_USER" "$project" "$(project_volume "$FNKC_USER" "$project" project)" \
     "$(project_volume "$FNKC_USER" "$project" data)" "$(project_volume "$FNKC_USER" "$project" library)" "$ext"
+elif [[ "$action" == start ]]; then
+  # The helpers mount it by name: one removed meanwhile is created again with the project's labels.
+  ensure_volumes "$FNKC_USER" "$project" "$ext"
+fi
+# Only before a container starts (new, replaced or stopped): a running one keeps its server's extensions as they are,
+# and a reconnect never waits for the helpers or touches the live volume.
+if [[ "$action" != reconnect ]]; then
+  prepare_extensions "$FNKC_USER" "$project" "$ENV_ID" "$arch" "$ext" "$version" "$commit"
+fi
+if [[ "$action" == create || "$action" == replace ]]; then
   network_id="$(ensure_network "$FNKC_USER" "$project")"
   info "Creating the container of $project"
   id="$(create_container "$setup" "$revision" "$ENV_ID" "$network_id")"

@@ -31,7 +31,8 @@ setup() {
   STAGING="$BATS_TEST_TMPDIR/staging"
   REPO=ghcr.io/fnkc-stats/r-env
   set_config --arg d "$LOCKS" --arg s "$STAGING" --arg r "$REPO" \
-    '.lockDir = $d | .imageStagingDir = $s | .requireProvenance = false | .allowedImages = [$r] | .imageReserve = "1k"'
+    '.lockDir = $d | .imageStagingDir = $s | .requireProvenance = false | .allowedImages = [$r] | .imageReserve = "1k"
+    | .skipExtensions = []'
   NAME=fnkcsh-alice-proj
   IMAGE="$REPO@sha256:$(printf 'd%.0s' {1..64})"
   ID="sha256:$(printf 'a%.0s' {1..64})"
