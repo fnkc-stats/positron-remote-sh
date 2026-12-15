@@ -595,9 +595,13 @@ environment would drop restic's settings). Changed from `ctl/server/`:
   `container/`, `client/` or `extension/` changed since the newest release tag merged into main, or no release yet);
   started by hand, it always releases. Runs CI (`ci.yml` as a reusable workflow, with the `provenance-pin` job) first,
   then builds from the same commit. Version
-  `<major.minor of extension/package.json>.<run number>` (`.github/scripts/release-version.sh`, tested in CI; a
-  package version or run number outside the release version format stops the release before anything is built); tag
-  `fnkcsh-projects-v<version>` on this repository.
+  `<major.minor of extension/package.json>.<patch>`, the patch 1 + the highest published tag
+  `fnkcsh-projects-v<major>.<minor>.<patch>` (0 when none; other major.minor versions and tags with a suffix do not
+  count), computed in the job that builds, so versions have no gaps (R175: the run number skipped the numbers of runs
+  that released nothing). A draft release has no tag yet, so the next run takes its number and completes it; runs
+  are serialised and a superseded push run publishes nothing, so two runs never publish one number
+  (`.github/scripts/release-version.sh`, tested in CI; a package version outside the release version format stops
+  the release before anything is built); tag `fnkcsh-projects-v<version>` on this repository.
 - Assets (`.github/scripts/build-release.sh`): `fnkc-ctl-sh-server.tar.gz` (`server/` and `container/` at the top
   level, as committed, exec bits kept, owner 0, sorted, mtime of the commit, so the same commit gives the same bytes;
   `server/VERSION` stamped to the version, which `ping` and the journal's `ctl` field report; only names

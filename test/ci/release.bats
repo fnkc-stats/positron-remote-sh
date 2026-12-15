@@ -31,10 +31,15 @@ setup() {
 
 build() { bash "$W/.github/scripts/build-release.sh" "${1-0.4.7}" "$IN/compat.json" "$IN/x.vsix" "${2-$OUT}"; }
 verify() { bash "$W/.github/scripts/verify-release.sh" "$@"; }
-# version_of <package version, as JSON> <run number>: release-version.sh on a package.json with that version
+# version_of <package version, as JSON>: release-version.sh in $W on a package.json with that version
 version_of() {
   printf '{"name":"x","version":%s}\n' "$1" >"$IN/package.json"
-  bash "$W/.github/scripts/release-version.sh" "$IN/package.json" "$2"
+  (cd -- "$W" && bash "$W/.github/scripts/release-version.sh" "$IN/package.json")
+}
+# tag <name>...: lightweight release tags in $W
+tag() {
+  local t
+  for t in "$@"; do git -C "$W" tag -- "$t"; done
 }
 publish() { bash "$W/.github/scripts/publish-release.sh" "$@"; }
 # reanswer <fake_reply args> -- <name> [word...]: replace a scenario's whole answer (fake_reply keeps files it is
@@ -59,52 +64,100 @@ resum() {
   )
 }
 
-@test "version: major.minor of package.json and the run number" {
-  run --separate-stderr version_of '"0.4.0"' 123
+@test "version: no release tag yet starts the patch at 0" {
+  run --separate-stderr version_of '"0.4.7"'
   assert_status 0
-  [ "$output" = 0.4.123 ]
-  run --separate-stderr version_of '"1.12.7"' 1
+  [ "$output" = 0.4.0 ]
+  run --separate-stderr version_of '"1.12.0"'
   assert_status 0
-  [ "$output" = 1.12.1 ]
+  [ "$output" = 1.12.0 ]
+}
+
+@test "version: 1 + the highest published patch of the major.minor, compared as numbers, without gaps" {
+  tag fnkcsh-projects-v0.4.0 fnkcsh-projects-v0.4.2 fnkcsh-projects-v0.4.10 fnkcsh-projects-v0.4.9
+  git -C "$W" tag -a -m annotated -- fnkcsh-projects-v0.4.11
+  run --separate-stderr version_of '"0.4.0"'
+  assert_status 0
+  [ "$output" = 0.4.12 ]
+  # a tag on a commit that is not in HEAD still holds its number
+  git -C "$W" checkout -q -b side
+  git -C "$W" commit -q --allow-empty -m side
+  tag fnkcsh-projects-v0.4.20
+  git -C "$W" checkout -q main
+  run --separate-stderr version_of '"0.4.3"'
+  assert_status 0
+  [ "$output" = 0.4.21 ]
+}
+
+@test "version: tags of another major.minor do not count" {
+  tag fnkcsh-projects-v0.5.7 fnkcsh-projects-v1.4.9 fnkcsh-projects-v0.40.3 fnkcsh-projects-v10.4.8 fnkcsh-projects-v0.3.99
+  run --separate-stderr version_of '"0.4.0"'
+  assert_status 0
+  [ "$output" = 0.4.0 ]
+  run --separate-stderr version_of '"0.5.0"'
+  assert_status 0
+  [ "$output" = 0.5.8 ]
+}
+
+@test "version: pre-release, malformed and foreign tags do not count; a draft has no tag and keeps its number" {
+  tag fnkcsh-projects-v0.4.1
+  tag fnkcsh-projects-v0.4.9-rc.1 fnkcsh-projects-v0.4.8-draft fnkcsh-projects-v0.4.07 fnkcsh-projects-v0.4.5x \
+    'fnkcsh-projects-v0.4.6.1' v0.4.50 other-v0.4.60 fnkcsh-projects-v0.4.x fnkcsh-projects-v0.4.1234567890
+  run --separate-stderr version_of '"0.4.0"'
+  assert_status 0
+  [ "$output" = 0.4.2 ]
+  # a draft release of 0.4.2 left by a failed run has no git tag: the next run builds 0.4.2 again and completes it
+  run --separate-stderr version_of '"0.4.0"'
+  [ "$output" = 0.4.2 ]
 }
 
 @test "version: the extension's own package.json makes a release version" {
-  run --separate-stderr bash "$W/.github/scripts/release-version.sh" "$REPO_ROOT/extension/package.json" 5
+  run --separate-stderr bash -c 'cd -- "$1" && bash .github/scripts/release-version.sh "$2"' _ "$W" "$REPO_ROOT/extension/package.json"
   assert_status 0
-  [[ "$output" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.5$ ]]
+  [[ "$output" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.0$ ]]
 }
 
 @test "version: a bad package version fails" {
   local v
   for v in '"0.4"' '"0.4.0-rc.1"' '"v0.4.0"' '"01.4.0"' '" 0.4.0"' '"0.4.0\n1.2.3"' '""' 'null' '4' '["0.4.0"]'; do
-    run --separate-stderr version_of "$v" 123
+    run --separate-stderr version_of "$v"
     assert_status 1
     [ -z "$output" ]
     [[ "$stderr" == *"bad version"* ]]
   done
-  run --separate-stderr bash "$W/.github/scripts/release-version.sh" "$IN/missing.json" 123
+  run --separate-stderr bash "$W/.github/scripts/release-version.sh" "$IN/missing.json"
   assert_status 1
   [ -z "$output" ]
 }
 
-@test "version: a bad run number fails" {
-  local r
-  for r in '' 0 012 -1 1.5 ' 1' '1 ' $'1\n2' 1234567890 abc; do
-    run --separate-stderr version_of '"0.4.0"' "$r"
-    assert_status 1
-    [ -z "$output" ]
-    [[ "$stderr" == *"bad run number"* ]]
-  done
-  run --separate-stderr bash "$W/.github/scripts/release-version.sh" "$IN/compat.json"
+@test "version: a patch past the release version format, a missing repository or extra arguments fail" {
+  tag fnkcsh-projects-v0.4.999999999
+  run --separate-stderr version_of '"0.4.0"'
+  assert_status 1
+  [ -z "$output" ]
+  [[ "$stderr" == *"bad release version"* ]]
+  printf '{"version":"0.4.0"}\n' >"$IN/package.json"
+  run --separate-stderr bash -c 'cd -- "$1" && GIT_CEILING_DIRECTORIES="$1" bash "$2" "$3"' _ "$IN" "$W/.github/scripts/release-version.sh" "$IN/package.json"
+  assert_status 1
+  [ -z "$output" ]
+  [[ "$stderr" == *"cannot list the release tags"* ]]
+  run --separate-stderr bash "$W/.github/scripts/release-version.sh" "$IN/package.json" 123
   assert_status 1
   [[ "$stderr" == *usage* ]]
 }
 
-@test "version: release.yml computes the version with release-version.sh before building" {
+@test "version: release.yml computes the version with release-version.sh before building, after a checkout with tags" {
   local wf="$REPO_ROOT/.github/workflows/release.yml"
-  grep -q -- 'version="$(.github/scripts/release-version.sh extension/package.json "$RUN_NUMBER")"' "$wf"
-  # the version step comes before the extension is built
-  [ "$(grep -n -- 'release-version\.sh' "$wf" | cut -d: -f1)" -lt "$(grep -n -- 'name: Build the extension' "$wf" | cut -d: -f1)" ]
+  grep -q -- 'version="$(.github/scripts/release-version.sh extension/package.json)"' "$wf"
+  run grep -q -- 'run_number' "$wf"
+  assert_status 1
+  # the version step comes before the extension is built, in the job that builds, whose checkout fetches all tags
+  local v b c
+  v="$(grep -n -- 'release-version\.sh' "$wf" | cut -d: -f1)"
+  b="$(grep -n -- 'name: Build the extension' "$wf" | cut -d: -f1)"
+  c="$(grep -n -- '^  release:' "$wf" | cut -d: -f1)"
+  [ "$v" -lt "$b" ] && [ "$c" -lt "$v" ]
+  sed -n "${c},${v}p" -- "$wf" | grep -q -- 'fetch-depth: 0'
 }
 
 @test "build: the assets, checksums and a bundle with server/ and container/ at the top level" {

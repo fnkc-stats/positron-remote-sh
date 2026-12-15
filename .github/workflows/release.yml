@@ -5,7 +5,7 @@
 #   fnkcsh-projects-compat.json  what the extension needs from servers (protocol, capabilities; compared with ping)
 #   <asset>.sha256, SHA256SUMS   checksums
 # each asset with a build provenance attestation (gh attestation verify <file> --repo <this repository>).
-# Version: <major.minor of extension/package.json>.<run number>, so every release is newer than the one before.
+# Version: <major.minor of extension/package.json>.<1 + the highest published patch of that major.minor>, without gaps.
 #
 # Runs on every push to main and releases when server/, container/, client/ or extension/ differ from the newest
 # release (.github/scripts/release-needed.sh), so a change whose own run did not publish is released by the next
@@ -83,12 +83,10 @@ jobs:
       - name: Version
         id: version
         shell: bash
-        env:
-          RUN_NUMBER: ${{ github.run_number }}
         run: |
           set -euo pipefail
           shopt -s inherit_errexit
-          version="$(.github/scripts/release-version.sh extension/package.json "$RUN_NUMBER")"
+          version="$(.github/scripts/release-version.sh extension/package.json)"
           echo "version=$version" >>"$GITHUB_OUTPUT"
           echo "Release $version"
       - name: Build the extension
