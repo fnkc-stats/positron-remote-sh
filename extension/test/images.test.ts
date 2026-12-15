@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { clientConfig } from '../src/client/config.ts';
 import {
-  buildLinks, cleanupPlan, versionsToDelete, cleanupText, digestsIn, type HostImages, listPublished, overview, overviewText, parseTag, type PublishedImage,
+  buildLinks, type HostImages, listPublished, overview, overviewText, parseTag, type PublishedImage,
   type RegistryListing, removalCommand, templatePins,
 } from '../src/client/images.ts';
 import { ImagesTree, type ImageItem } from '../src/images-view.ts';
@@ -255,43 +255,6 @@ test('the overview: environments with their Positron servers, joined with templa
   assert.match(text, /R 4\.6 {3}template template-r-4\.6: pins an older environment/);
   assert.match(text, / {6}Positron 2026\.07\.1-5 +2026-11-20/);
   assert.match(text, /On old: 'old' runs an older fnkc-ctl/);
-});
-
-test('cleanup: unused and old enough, an environment with its servers, never what is kept, pinned or used', () => {
-  const o = sample();
-  const plan = cleanupPlan(o, { now: NOW });
-  assert.deepEqual(plan.removals.map((r) => [r.digest.slice(7, 8), r.reason]), [
-    ['2', "not the team's Positron (2026.11.1-4), unused"],
-    ['0', 'not the newest, not pinned, unused'],
-    ['3', 'its environment goes'],
-    ['6', 'server built in (from before environments), unused'],
-    ['4', 'its environment is not in the registry'],
-  ]);
-  assert.deepEqual(plan.removals.find((r) => r.digest === sha('6'))?.tags, [`4.6-${A}-50-1`, `4.6-${A}-50-1-amd64`], 'with the tags of its architectures');
-  assert.deepEqual(plan.removals.find((r) => r.digest === sha('2'))?.tags, [`positron-2026.06.1-6-${hex('b')}`, `sha256-${hex('2')}`], 'with its attestation');
-  assert.deepEqual(plan.blockers, ['the containers on old could not be counted']);
-  assert.match(cleanupText(plan), /Not safe to apply now:\n {2}the containers on old could not be counted/);
-  // Pins of projects (--keep) protect an environment and the team's server on it
-  const keep = digestsIn(`thesis/container.json: "image": "${REPO}@${sha('0')}"`);
-  assert.deepEqual(cleanupPlan(o, { now: NOW, keep }).removals.map((r) => r.digest.slice(7, 8)), ['2', '6', '4']);
-  // Younger than --older-than: nothing goes
-  assert.deepEqual(cleanupPlan(o, { now: NOW, olderThanDays: 365 }).removals, []);
-  // A tag that could not be read may be the layer that keeps an environment in use: nothing is applied
-  const unread = cleanupPlan({ ...o, registry: { ...o.registry, problems: ['positron-x: 429 Too Many Requests'] } }, { now: NOW });
-  assert.match(unread.blockers.join('\n'), /1 tag could not be read/);
-});
-
-test('cleanup deletes no registry version that still carries a kept tag', () => {
-  const plan = { blockers: [], removals: [{ reference: 'r', digest: sha('1'), what: 'X', reason: '', tags: ['X', 'X-amd64', 'X-arm64'] }] };
-  const v = (id: number, name: string, tags: string[]) => ({ id, name, metadata: { container: { tags } } });
-  const { remove, skip } = versionsToDelete(plan, [
-    v(1, sha('1'), ['X']),
-    v(2, sha('a'), ['X-amd64', 'Y-amd64']), // Y reproduced amd64: the manifest is shared
-    v(3, sha('b'), ['X-arm64']),
-    v(4, sha('c'), ['Y', 'Y-arm64']),
-  ]);
-  assert.deepEqual(remove.map((x) => x.id), [1, 3]);
-  assert.deepEqual(skip.map((x) => x.id), [2]);
 });
 
 const manifest = JSON.parse(readFileSync(join(__dirname, '..', '..', 'package.json'), 'utf8'));

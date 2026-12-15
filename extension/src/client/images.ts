@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import type { Logger } from '../log.ts';
 import { imageManifest, isIndex, MANIFEST_TYPES } from '../oci.ts';
 import type { ContainerInfo, HostImage } from '../protocol.ts';
-import { gh, imageRepository } from './build.ts';
+import { imageRepository } from './build.ts';
 import type { ClientConfig } from './config.ts';
 import { Registry } from './image-download.ts';
 import type { HostListing } from './open.ts';
@@ -436,76 +436,6 @@ export async function loadOverview(
   return overview(registry, templates, hosts, listed, templatesError, { teamPositron: team });
 }
 
-// ---- Cleanup of the registry (the old CLI's images cleanup; no command calls it now, only tests) ----
-
-/** One image to delete from the registry, with all its tags (and those of its architectures). */
-export interface Removal {
-  reference: string;
-  digest: string;
-  tags: string[];
-  what: string;
-  reason: string;
-}
-
-export interface CleanupPlan {
-  removals: Removal[];
-  /** Why the plan must not be applied as it is (sources that could not be read). */
-  blockers: string[];
-}
-
-/** Digests (hex) named anywhere in a text, e.g. a list of the pins of all projects. */
-export const digestsIn = (text: string) => new Set([...text.matchAll(/sha256[:-]([0-9a-f]{64})/g)].map((m) => m[1]));
-
-/**
- * What can go from the registry: unused images (ImageRow.unused, LayerRow.unused) at least `olderThanDays` old,
- * except those in `keep` (pins of projects, which the overview does not see: it reads only the templates). An
- * environment goes with all its layers. Never the newest environment of a series, or anything a template pins or a
- * container on a reachable host uses.
- */
-export function cleanupPlan(o: Overview, opts: { olderThanDays?: number; keep?: Set<string>; now?: number } = {}): CleanupPlan {
-  const now = opts.now ?? Date.now();
-  const min = opts.olderThanDays ?? 30;
-  const keep = opts.keep ?? new Set<string>();
-  const old = (img: PublishedImage) => ageDays(img.created, now) >= min;
-  const kept = (img: PublishedImage) => keep.has(digestOf(img.digest) ?? '');
-  const removal = (img: PublishedImage, what: string, reason: string): Removal => ({
-    reference: img.reference, digest: img.digest, what, reason, tags: [img.tag, ...(img.alsoTags ?? []), ...(img.archTags ?? []),
-      ...(img.attestationTag ? [img.attestationTag] : [])],
-  });
-  const removals: Removal[] = [];
-  for (const g of o.series) {
-    for (const r of g.rows) {
-      const name = r.kind === 'environment' ? `R ${g.series} environment of ${dayOf(r.created)}` : `${r.tag} (${dayOf(r.created)})`;
-      if (r.unused && old(r) && !kept(r) && !r.layers.some(kept)) {
-        removals.push(removal(r, name, r.kind === 'legacy' ? 'server built in (from before environments), unused' : 'not the newest, not pinned, unused'));
-        for (const l of r.layers) removals.push(removal(l, `Positron ${l.positron} on the ${name}`, 'its environment goes'));
-        continue;
-      }
-      for (const l of r.layers) {
-        // A kept environment keeps the team's server, or its projects would not open
-        if (l.unused && old(l) && !kept(l) && !(kept(r) && l.positron === o.teamPositron)) removals.push(removal(l, `Positron ${l.positron} on the ${name}`, `not the team's Positron (${o.teamPositron ?? '?'}), unused`));
-      }
-    }
-    for (const l of g.orphans) if (l.unused && old(l) && !kept(l)) removals.push(removal(l, `Positron ${l.positron} (R ${g.series})`, 'its environment is not in the registry'));
-  }
-  const blockers = o.unchecked.map((h) => `the containers on ${h} could not be counted`);
-  if (o.registry.error) blockers.push(`the registry could not be read: ${o.registry.error}`);
-  // An unreadable tag may be what makes an image look unused (a layer whose environment is pinned)
-  const n = o.registry.problems.length;
-  if (n) blockers.push(`${n} tag${n === 1 ? '' : 's'} could not be read (see 'Tags that could not be read'; try again, or remove a broken tag by hand)`);
-  if (o.templatesError) blockers.push(`the templates could not be read: ${o.templatesError}`);
-  for (const g of o.series) if (g.template?.error) blockers.push(`template ${g.template.repository}: ${g.template.error}`);
-  return { removals, blockers };
-}
-
-export function cleanupText(plan: CleanupPlan): string {
-  const lines = plan.removals.length ? [`To remove from the registry (${plan.removals.length}):`] : ['Nothing to remove from the registry.'];
-  for (const r of plan.removals) lines.push(`  ${r.what}: ${r.reason}`, `      ${r.reference}`);
-  if (plan.removals.length) lines.push('', 'Only the templates and the hosts are checked: pass the pins of all projects with --keep <file> (any text with sha256 digests).');
-  if (plan.blockers.length) lines.push('', 'Not safe to apply now:', ...plan.blockers.map((b) => `  ${b}`));
-  return lines.join('\n');
-}
-
 // ---- Words and links shared by the panel and the command line ----
 
 export function sizeText(bytes: number): string {
@@ -582,49 +512,3 @@ export const TEMPLATE_STATE: Record<SeriesGroup['templateState'], string> = {
   unknown: 'pin unknown',
   none: 'no template',
 };
-
-export interface PackageVersion { id: number; name: string; metadata?: { container?: { tags?: string[] } } }
-
-/**
- * The GHCR versions of the plan's images. A version that also carries a tag the plan keeps (a rebuild reproduced
- * one architecture byte for byte, so a kept image shares that manifest) is skipped, not deleted.
- */
-export function versionsToDelete(plan: CleanupPlan, versions: PackageVersion[]): { remove: PackageVersion[]; skip: PackageVersion[] } {
-  const tags = new Set(plan.removals.flatMap((r) => r.tags));
-  const digests = new Set(plan.removals.map((r) => r.digest));
-  const remove: PackageVersion[] = [];
-  const skip: PackageVersion[] = [];
-  for (const v of versions) {
-    const vt = v.metadata?.container?.tags ?? [];
-    if (!digests.has(v.name) && !vt.some((t) => tags.has(t))) continue;
-    (vt.every((t) => tags.has(t)) ? remove : skip).push(v);
-  }
-  return { remove, skip };
-}
-
-/**
- * Deletes the plan's images from the registry with gh (an administrator with the right to delete packages:
- * gh auth refresh -s delete:packages). Each image goes with all its tags; returns what was deleted.
- */
-export async function applyCleanup(cfg: ClientConfig, plan: CleanupPlan, log: Logger): Promise<string[]> {
-  if (plan.blockers.length) throw new Error(`not applied: ${plan.blockers.join('; ')}`);
-  const owner = cfg.envRepository.split('/')[0];
-  const path = async () => {
-    for (const kind of ['orgs', 'users']) {
-      const p = `/${kind}/${owner}/packages/container/r-env/versions`;
-      if (await gh(['api', `${p}?per_page=1`]).then(() => true, () => false)) return p;
-    }
-    throw new Error(`cannot list the packages of ${owner} with gh (gh auth refresh -s read:packages,delete:packages)`);
-  };
-  const base = await path();
-  const versions = (JSON.parse(await gh(['api', '--paginate', '--slurp', `${base}?per_page=100`])) as PackageVersion[][]).flat();
-  const { remove, skip } = versionsToDelete(plan, versions);
-  for (const v of skip) log.warn(`kept ${v.name}: also tagged ${(v.metadata?.container?.tags ?? []).join(', ')}, which stay`);
-  const deleted: string[] = [];
-  for (const v of remove) {
-    await gh(['api', '-X', 'DELETE', `${base}/${v.id}`]);
-    deleted.push(`${v.name} (${(v.metadata?.container?.tags ?? []).join(', ') || 'untagged'})`);
-    log.info(`deleted ${v.name}`);
-  }
-  return deleted;
-}
